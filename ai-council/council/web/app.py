@@ -2052,7 +2052,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                 "description": "Несколько нейросетей отвечают, проверяют друг друга и выносят общее решение",
                 "start_url": "/?source=app", "scope": "/", "display": "standalone",
                 "display_override": ["standalone", "minimal-ui"], "orientation": "any",
-                "background_color": "#f7f8fb", "theme_color": "#ffffff", "categories": ["productivity", "business"],
+                "background_color": "#f4f5f3", "theme_color": "#ffffff", "categories": ["productivity", "business"],
                 "icons": icons,
                 "shortcuts": [sc("Новый вопрос", "Новый", "/?source=app"), sc("Архив", "Архив", "/#/archive")]}
         return Response(json.dumps(body, ensure_ascii=False), media_type="application/manifest+json",

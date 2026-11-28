@@ -14,8 +14,29 @@ from pathlib import Path
 from . import brand
 from .view import View, md_to_html, readable_flaw
 
-TURQUOISE = "#00a596"   # ромб «решения» из логотипа (темнее фирменного #00C7B5 — читается при печати)
-INK = "#18233d"
+TURQUOISE = "#1f7a45"   # «решение принято» — зелёный (имя прежнее: в коде так называется цвет решения)
+INK = "#15171a"
+FONT_DIR = Path(__file__).resolve().parent.parent / "web" / "static" / "fonts"
+_FONT_CSS: str | None = None
+
+
+def _font_faces() -> str:
+    """Шрифт интерфейса (Golos Text) — встроенным в отчёт: PDF не загружает внешние файлы (безопасность), а скачанный
+    HTML открывается и без сети. Кириллица и латиница — отдельными наборами знаков (~110 КБ на отчёт)."""
+    global _FONT_CSS
+    if _FONT_CSS is None:
+        # один файл на толщину (латиница и кириллица склеены): с наборами по unicode-range программа печати PDF
+        # путала знаки
+        out = []
+        for w, wcss in (("400", "400"), ("500", "500"), ("600", "600 800")):
+            try:
+                b64 = base64.b64encode((FONT_DIR / f"golos-text-{w}.woff2").read_bytes()).decode("ascii")
+            except OSError:
+                continue
+            out.append(f'@font-face {{ font-family: "Golos Text"; font-weight: {wcss}; '
+                       f'src: url(data:font/woff2;base64,{b64}) format("woff2"); }}')
+        _FONT_CSS = "\n".join(out)
+    return _FONT_CSS
 
 CSS = """
 @page {
@@ -28,11 +49,12 @@ CSS = """
                   vertical-align: top; padding-top: 4mm; }
 }
 @page :first { @top-left { content: none; } @top-right { content: none; } }
-:root { --font: "Inter", "DejaVu Sans", "Segoe UI", Roboto, Arial, sans-serif;
+FONTFACES
+:root { --font: "Golos Text", "Inter", "DejaVu Sans", "Segoe UI", Roboto, Arial, sans-serif;
   --mono: "JetBrains Mono", "DejaVu Sans Mono", Consolas, monospace;
-  --ink: #18233d; --muted: #586379; --soft: #7a8396; --line: #dfe3ec; --tint: #f5f6fa; --tint2: #eceff5;
+  --ink: #15171a; --muted: #5d6268; --soft: #868b91; --line: #e2e4e0; --tint: #f4f5f3; --tint2: #eceeea;
   --accent: #4f46e5; --accent-soft: #eef0ff; --dec: TURQ; --dec-soft: #e3f6f3;
-  --ok: #13773f; --warn: #8a5200; --warn-soft: #fcf1da; --bad: #b8283a; --bad-soft: #fce8ea; }
+  --ok: #1f7a45; --warn: #8f5600; --warn-soft: #f6ecda; --bad: #b3261e; --bad-soft: #f8e5e3; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { font-family: var(--font); color: var(--ink); font-size: 9.8pt; line-height: 1.5; margin: 0; background: #fff;
@@ -311,9 +333,10 @@ def _accent_soft(hex_color: str) -> str:
 def _theme() -> dict[str, str]:
     """Цвета отчёта: фирменный цвет из настроек — акцент; без своего цвета ромб решения бирюзовый, как в логотипе."""
     b = brand.current()
-    custom = b.color.lower() != brand.DEFAULT_COLOR.lower()
-    return {"accent": b.color, "accent_soft": _accent_soft(b.color),
-            "dec": b.color if custom else TURQUOISE, "dec_soft": _accent_soft(b.color) if custom else "#e3f6f3"}
+    custom = not brand.is_default_color(b.color)
+    color = b.color if custom else brand.DEFAULT_COLOR
+    return {"accent": color, "accent_soft": _accent_soft(color) if custom else "#eceeea",
+            "dec": b.color if custom else TURQUOISE, "dec_soft": _accent_soft(b.color) if custom else "#e5f1e8"}
 
 
 # ------------------------------------------------------------------ части отчёта
@@ -939,7 +962,7 @@ def _css(title: str = "") -> str:
     b = brand.current()
     t = _theme()
     footer = (b.footer_text or b.title).replace("\\", "").replace('"', "'")
-    return (CSS.replace("TURQ", t["dec"]).replace("--dec-soft: #e3f6f3", f"--dec-soft: {t['dec_soft']}")
+    return (CSS.replace("TURQ", t["dec"]).replace("--dec-soft: #e3f6f3", f"--dec-soft: {t['dec_soft']}").replace("FONTFACES", _font_faces())
             .replace("--accent: #4f46e5", f"--accent: {t['accent']}").replace("--accent-soft: #eef0ff", f"--accent-soft: {t['accent_soft']}")
             .replace('"FOOTER"', f'"{footer}"').replace('"BRANDTEXT"', f'"{_q(b.title)}"')
             .replace('"DOCTITLE"', f'"{_q(_short(title, 70))}"'))

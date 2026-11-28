@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#18233d" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
   <title>Совет нейросетей</title>
   <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
   <link rel="icon" href="/static/brand/icon.svg" type="image/svg+xml">
@@ -21,7 +21,7 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-mark" viewBox="0 0 512 512"><path style="fill:var(--logo-seg)" d="M 437.0602,387.8834 A 224,224 0 0 1 279.6843,478.7444 Q 267.7233,479.6930 267.0952,467.7095 L 263.9551,407.7917 Q 263.3270,395.8081 275.2690,394.6676 A 140,140 0 0 0 366.4552,342.0213 Q 373.4139,332.2495 383.4779,338.7851 L 433.7982,371.4635 Q 443.8622,377.9991 437.0602,387.8834 Z"/><path style="fill:var(--logo-seg)" d="M 232.3157,478.7444 A 224,224 0 0 1 74.9398,387.8834 Q 68.1378,377.9991 78.2018,371.4635 L 128.5221,338.7851 Q 138.5861,332.2495 145.5448,342.0213 A 140,140 0 0 0 236.7310,394.6676 Q 248.6730,395.8081 248.0449,407.7917 L 244.9048,467.7095 Q 244.2767,479.6930 232.3157,478.7444 Z"/><path style="fill:var(--logo-seg)" d="M 51.2556,346.8610 A 224,224 0 0 1 51.2556,165.1390 Q 56.4145,154.3061 67.1066,159.7540 L 120.5670,186.9934 Q 131.2591,192.4413 126.2758,203.3537 A 140,140 0 0 0 126.2758,308.6463 Q 131.2591,319.5587 120.5670,325.0066 L 67.1066,352.2460 Q 56.4145,357.6939 51.2556,346.8610 Z"/><path style="fill:var(--logo-seg)" d="M 74.9398,124.1166 A 224,224 0 0 1 232.3157,33.2556 Q 244.2767,32.3070 244.9048,44.2905 L 248.0449,104.2083 Q 248.6730,116.1919 236.7310,117.3324 A 140,140 0 0 0 145.5448,169.9787 Q 138.5861,179.7505 128.5221,173.2149 L 78.2018,140.5365 Q 68.1378,134.0009 74.9398,124.1166 Z"/><path style="fill:var(--logo-seg-l)" d="M 279.6843,33.2556 A 224,224 0 0 1 437.0602,124.1166 Q 443.8622,134.0009 433.7982,140.5365 L 383.4779,173.2149 Q 373.4139,179.7505 366.4552,169.9787 A 140,140 0 0 0 275.2690,117.3324 Q 263.3270,116.1919 263.9551,104.2083 L 267.0952,44.2905 Q 267.7233,32.3070 279.6843,33.2556 Z"/><rect style="fill:var(--logo-dec)" x="365" y="217" width="78" height="78" rx="13" transform="rotate(45 404 256)"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 512 512"><rect x="78" y="78" width="356" height="356" rx="44" style="fill:none;stroke:var(--logo-seg);stroke-width:44"/><path d="M168 220H344M168 300H272" style="fill:none;stroke:var(--logo-seg);stroke-width:44;stroke-linecap:round"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V11M10 20V5M16 20v-6M21 20H3"/></symbol>
@@ -68,9 +68,8 @@
     <!-- ============================================================ новый вопрос -->
     <section id="empty" class="view compose" aria-labelledby="composeTitle">
       <header class="page-head">
-        <h1 id="composeTitle">Задайте вопрос</h1>
-        <p class="lead">Несколько моделей независимо ответят, проверят ответы друг друга и подготовят общий вывод.
-          <button type="button" class="link" id="howBtn" aria-expanded="false" aria-controls="howBox">Как работает совет</button></p>
+        <div class="head-line"><h1 id="composeTitle">Новый вопрос</h1>
+          <button type="button" class="link" id="howBtn" aria-expanded="false" aria-controls="howBox">Как работает совет</button></div>
         <div id="howBox" class="how-box muted small" hidden>
           Каждая модель вслепую пишет свой вариант. Потом модели анонимно критикуют чужие варианты, авторы их дорабатывают,
           и все голосуют — свой вариант оценить нельзя. Председатель (одна из моделей) пишет итог: берёт лучший вариант и
@@ -88,38 +87,39 @@
             </div>
 
             <div id="dropzone" class="qbox">
-              <label for="question" class="label q-label">Ваш вопрос</label>
+              <label for="question" class="label q-label sr-only">Ваш вопрос</label>
               <textarea id="question" rows="5" required
-                placeholder="Опишите задачу — чем подробнее, тем лучше ответ. Например: какой стек выбрать для MVP интернет-магазина с бюджетом 1 млн ₽?"></textarea>
+                placeholder="Опишите задачу. Например: какой стек выбрать для MVP интернет-магазина с бюджетом 1 млн ₽?"></textarea>
               <ul id="attList" class="att-list" aria-label="Вложения"></ul>
               <div class="qbox-tools">
                 <button type="button" id="attachBtn" class="chip-btn"><svg class="ic" aria-hidden="true"><use href="#i-clip"/></svg>Файлы</button>
                 <button type="button" id="micBtn" class="chip-btn mic" hidden><svg class="ic" aria-hidden="true"><use href="#i-mic"/></svg><span id="micText">Голосом</span></button>
-                <span class="qbox-hint hint" id="uploadHint">Картинки, PDF, Word, Excel. Скриншот можно вставить: Ctrl+V</span>
+                <span class="qbox-hint hint" id="uploadHint">PDF, Word, Excel, картинки · Ctrl+V — скриншот</span>
                 <input id="fileInput" type="file" multiple hidden>
               </div>
               <div class="drop-overlay" aria-hidden="true">Отпустите, чтобы приложить файлы</div>
             </div>
 
+            <div class="section-label" aria-hidden="true">Режим</div>
             <fieldset class="modes" id="modeSeg">
-              <legend class="label">Какой ответ нужен?</legend>
+              <legend class="sr-only">Какой ответ нужен?</legend>
               <label class="mode-card"><input type="radio" name="mode" value="debate">
-                <span class="mode-txt"><b>Подробное обсуждение</b><small>Решения, критика, доработка, голосование. Для важных вопросов.</small></span>
+                <span class="mode-txt"><b>Подробное обсуждение</b><small>решения, критика, голосование</small></span>
                 <span class="mode-meta" data-meta="debate"></span></label>
               <label class="mode-card"><input type="radio" name="mode" value="research">
-                <span class="mode-txt"><b>Исследование</b><small>Проверка фактов по источникам. Покажем, что известно, что спорно и что требует уточнения.</small></span>
+                <span class="mode-txt"><b>Исследование</b><small>факты по источникам: известно, спорно, неясно</small></span>
                 <span class="mode-meta" data-meta="research"></span></label>
               <label class="mode-card"><input type="radio" name="mode" value="selection">
-                <span class="mode-txt"><b>Отбор</b><small>Сравнить много объектов (заводы, поставщики, продукты) по признакам: таблица, где у каждой цифры — источник и цитата; ранг по вашим весам.</small></span>
+                <span class="mode-txt"><b>Отбор</b><small>много компаний или товаров — таблица с цитатами</small></span>
                 <span class="mode-meta" data-meta="selection"></span></label>
               <label class="mode-card"><input type="radio" name="mode" value="quick">
-                <span class="mode-txt"><b>Быстрый ответ</b><small>Решения и голосование, без критики. Быстрее и дешевле.</small></span>
+                <span class="mode-txt"><b>Быстрый ответ</b><small>без критики, быстрее и дешевле</small></span>
                 <span class="mode-meta" data-meta="quick"></span></label>
               <label class="mode-card"><input type="radio" name="mode" value="creative">
-                <span class="mode-txt"><b>Креатив</b><small>Названия, концепции, идеи, слоганы. Много смелых вариантов, ремикс и шорт-лист лучших.</small></span>
+                <span class="mode-txt"><b>Креатив</b><small>названия, идеи, слоганы</small></span>
                 <span class="mode-meta" data-meta="creative"></span></label>
               <label class="mode-card"><input type="radio" name="mode" value="evaluate">
-                <span class="mode-txt"><b>Сравнить ваши варианты</b><small>Вы даёте варианты — совет их обсуждает и выбирает лучший (или говорит, что ни один не подходит).</small></span>
+                <span class="mode-txt"><b>Сравнить ваши варианты</b><small>совет выбирает лучший из ваших</small></span>
                 <span class="mode-meta" data-meta="evaluate"></span></label>
             </fieldset>
             <small id="modeHint" class="sr-only" aria-live="polite"></small>
@@ -197,8 +197,8 @@
 
           <div class="compose-side">
             <div class="advise-bar">
-              <button type="button" id="adviseBtn" class="secondary">Предложить состав для этой задачи</button>
-              <small class="hint">Необязательно: советник разберёт вопрос и подберёт модели, роли и настройки под выбранный режим — вы выберете, что применить. Обычно $0,05–0,3, отдельно от бюджета заседания.</small>
+              <button type="button" id="adviseBtn" class="link" title="Советник разберёт вопрос и подберёт модели, роли и настройки под выбранный режим; вы выберете, что применить. Обычно $0,05–0,3, отдельно от бюджета заседания.">Подобрать состав под задачу</button>
+              <small class="hint">необязательно · ≈ $0,05–0,3</small>
             </div>
             <section id="adviceBox" class="card advice" hidden aria-live="polite"></section>
             <details id="params" class="params card">

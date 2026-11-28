@@ -846,7 +846,7 @@ async function initForm() {
     uploadCfg = config.upload;
     $("fileInput").accept = uploadCfg.accept.join(",");
     const touch = matchMedia("(pointer: coarse)").matches;  // на телефоне Ctrl+V не подсказываем
-    $("uploadHint").textContent = `Картинки, PDF, Word, Excel — до ${uploadCfg.max_files} файлов по ${uploadCfg.max_mb} МБ.${touch ? "" : " Скриншот можно вставить: Ctrl+V"}`;
+    $("uploadHint").textContent = `PDF, Word, Excel, картинки · до ${uploadCfg.max_files} по ${uploadCfg.max_mb} МБ${touch ? "" : " · Ctrl+V — скриншот"}`;
   }
   lineup = { models: {}, extra: [], web: defaultWeb() }; freshCustom = false;
   renderMembers();

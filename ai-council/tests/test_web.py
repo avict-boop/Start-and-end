@@ -217,7 +217,11 @@ def test_balance_endpoint(client, monkeypatch):
         calls.append(1)
         return 12.5
 
+    async def no_limit(self):  # без выхода в сеть: лимит ключа тоже подменён
+        return None
+
     monkeypatch.setattr("council.web.app.OpenRouterClient.balance", fake_balance)
+    monkeypatch.setattr("council.web.app.OpenRouterClient.key_limit", no_limit)
     assert client.get("/api/balance").json() == {"has_key": True, "balance": 12.5, "key_limit": None}
     client.get("/api/balance")
     assert len(calls) == 1  # кэш на минуту

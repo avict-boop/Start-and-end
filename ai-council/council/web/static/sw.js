@@ -17,9 +17,9 @@ self.addEventListener("activate", (e) => {
 });
 
 const OFFLINE = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Нет связи — Совет нейросетей</title><body style="font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:16px;text-align:center;color:#18233d;background:#f7f8fb">
+<title>Нет связи — Совет нейросетей</title><body style="font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:16px;text-align:center;color:#15171a;background:#f4f5f3">
 <div><h1 style="font-size:1.3rem">Нет связи с сервером</h1><p>Проверьте интернет. Заседания на сервере продолжаются — результат не потеряется.</p>
-<button onclick="location.reload()" style="font:inherit;padding:.7rem 1.4rem;border:0;border-radius:12px;background:#4f46e5;color:#fff">Повторить</button></div>`;
+<button onclick="location.reload()" style="font:inherit;padding:.7rem 1.4rem;border:0;border-radius:6px;background:#15171a;color:#fff">Повторить</button></div>`;
 
 self.addEventListener("fetch", (e) => {
   const req = e.request;

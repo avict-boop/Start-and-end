@@ -187,25 +187,26 @@ def login_page(error: str = "", user: str = "") -> str:
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f7f8fb">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f4f5f3">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Совет">
 <title>Вход — Совет нейросетей</title><style>
-:root {{ --bg:#f7f8fb; --surface:#fff; --text:#18233d; --muted:#586379; --line:#c9d0dd; --accent:#4f46e5; --bad:#b8283a; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0f1729; --surface:#18233d; --text:#e8ecf5; --muted:#9aa6bf; --line:#3e4d71;
-  --accent:#818cf8; --bad:#ff8a96; }} }}
+:root {{ --bg:#f4f5f3; --surface:#fff; --text:#15171a; --muted:#5d6268; --line:#cbcfc9; --accent:#15171a; --accent-text:#fff; --bad:#b3261e; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0f1012; --surface:#17181b; --text:#ecedee; --muted:#a3a7ac; --line:#3b3e43;
+  --accent:#ecedee; --accent-text:#0f1012; --bad:#f08a82; }} }}
+@font-face {{ font-family:"Golos Text"; font-weight:400 900; src:url("/static/fonts/golos-text-cyrillic-500-normal.woff2") format("woff2"); }}
 * {{ box-sizing: border-box; }}
 body {{ margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:var(--bg); color:var(--text);
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px env(safe-area-inset-right) 16px env(safe-area-inset-left); }}
-form {{ width:100%; max-width:360px; background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:28px 24px;
+  font: 16px/1.5 "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px env(safe-area-inset-right) 16px env(safe-area-inset-left); }}
+form {{ width:100%; max-width:360px; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:28px 24px;
   box-shadow: 0 12px 40px rgb(24 35 61 / .1); }}
 .brand {{ display:flex; gap:10px; align-items:center; font-weight:700; font-size:1.1rem; margin-bottom:18px; }}
 .brand img {{ width:40px; height:40px; border-radius:10px; }}
 label {{ display:block; font-weight:600; font-size:.9rem; margin:12px 0 4px; }}
-input {{ width:100%; font:inherit; font-size:16px; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--text); }}
+input {{ width:100%; font:inherit; font-size:16px; padding:12px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); }}
 input:focus {{ outline:2px solid var(--accent); outline-offset:1px; }}
-button {{ width:100%; margin-top:20px; min-height:50px; border:0; border-radius:14px; background:var(--accent); color:#fff; font:inherit; font-weight:650; font-size:1.05rem; }}
+button {{ width:100%; margin-top:20px; min-height:48px; border:0; border-radius:6px; background:var(--accent); color:var(--accent-text); font:inherit; font-weight:600; font-size:1rem; }}
 .err {{ color:var(--bad); font-weight:600; margin:10px 0 0; }}
 .hint {{ color:var(--muted); font-size:.85rem; margin:14px 0 0; }}
 </style></head><body>

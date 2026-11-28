@@ -11,7 +11,12 @@ from pathlib import Path
 log = logging.getLogger("council.reports")
 
 DEFAULT_TITLE = "Совет нейросетей"
-DEFAULT_COLOR = "#4f46e5"  # индиго логотипа
+DEFAULT_COLOR = "#15171a"  # чернила — акцент нового оформления
+LEGACY_COLORS = ("#4f46e5",)  # прежний цвет по умолчанию (индиго): сохранённый как есть — тоже «свой цвет не задан»
+
+
+def is_default_color(color: str) -> bool:
+    return (color or "").lower() in (DEFAULT_COLOR.lower(), *LEGACY_COLORS)
 
 
 @dataclass

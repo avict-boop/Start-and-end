@@ -26,13 +26,13 @@ from .view import View, md_to_html, readable_flaw
 FONT = "Calibri"           # есть в Word на Windows и Mac; LibreOffice подставляет метрически совместимый Carlito
 MONO = "Consolas"
 MATH = "Cambria Math"
-INK = "18233D"
-MUTED = "586379"
-LINE = "DFE3EC"
-TINT = "F5F6FA"
-WARN, WARN_SOFT = "8A5200", "FCF1DA"
-BAD, BAD_SOFT = "B8283A", "FCE8EA"
-OK = "13773F"
+INK = "15171A"
+MUTED = "5D6268"
+LINE = "E2E4E0"
+TINT = "F4F5F3"
+WARN, WARN_SOFT = "8F5600", "F6ECDA"
+BAD, BAD_SOFT = "B3261E", "F8E5E3"
+OK = "1F7A45"
 
 
 def _hex(c: str) -> str:
@@ -125,9 +125,10 @@ TABLE_STYLE = f"""<w:style {nsdecls('w')} w:type="table" w:customStyle="1" w:sty
 def _setup(doc, kind: str, title: str) -> dict[str, str]:
     """Стили, поля A4, свойства документа. Возвращает цвета темы."""
     b = brand.current()
-    custom = b.color.lower() != brand.DEFAULT_COLOR.lower()
-    theme = {"accent": _hex(b.color), "accent_soft": _hex(_accent_soft(b.color)),
-             "dec": _hex(b.color if custom else TURQUOISE), "dec_soft": _hex(_accent_soft(b.color)) if custom else "E3F6F3"}
+    custom = not brand.is_default_color(b.color)
+    color = b.color if custom else brand.DEFAULT_COLOR
+    theme = {"accent": _hex(color), "accent_soft": _hex(_accent_soft(color)) if custom else "ECEEEA",
+             "dec": _hex(b.color if custom else TURQUOISE), "dec_soft": _hex(_accent_soft(b.color)) if custom else "E5F1E8"}
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Cm(21), Cm(29.7)
     sec.left_margin = sec.right_margin = Cm(2)
