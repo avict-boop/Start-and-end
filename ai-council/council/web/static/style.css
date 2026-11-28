@@ -41,6 +41,7 @@
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --rail: 248px;
   --tabbar-h: 60px;
+  --head-h: 52px;             /* высота шапки на телефоне (без выреза экрана) */
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: light;
 }
@@ -66,6 +67,8 @@
 /* ------------------------------------------------------------ база */
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* без «пружины» при прокрутке за край: шапка и нижняя панель не отрываются от экрана */
+html, body { overscroll-behavior-y: none; }
 html, body { margin: 0; }
 body {
   background: var(--bg); color: var(--text);
@@ -226,8 +229,11 @@ main { min-width: 0; padding: 2rem clamp(1rem, 3vw, 2.5rem) 3rem; max-width: 118
 
 @media (max-width: 899px) {
   .app { grid-template-columns: minmax(0, 1fr); align-content: start; }  /* короткая страница не растягивает шапку */
-  .rail { position: sticky; top: 0; z-index: 20; height: auto; flex-direction: row; align-items: center; justify-content: space-between;
-    padding: .55rem 1rem; padding-top: max(.55rem, env(safe-area-inset-top)); border-right: 0; border-bottom: 1px solid var(--line);
+  /* шапка закреплена у верхнего края (fixed, а не sticky): на iPhone при прокрутке за край страница пружинит, и
+     «липкая» шапка уезжала вниз вместе с ней */
+  .rail { position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: var(--head-h); flex-direction: row; align-items: center;
+    justify-content: space-between; padding: 0 max(1rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
+    padding-top: env(safe-area-inset-top, 0px); box-sizing: content-box; border-right: 0; border-bottom: 1px solid var(--line);
     background: var(--surface); }  /* без backdrop-filter: иначе нижняя панель (fixed) привязывается к шапке */
   .brand { padding: 0; font-size: .98rem; }
   .recent { display: none; }
@@ -241,7 +247,9 @@ main { min-width: 0; padding: 2rem clamp(1rem, 3vw, 2.5rem) 3rem; max-width: 118
   .nav-item[aria-current="page"] .ic { background: var(--accent-soft); border-radius: var(--radius-sm); padding: 2px 12px; width: 47px; box-sizing: content-box; height: 23px; margin: -2px 0; }
   .upd-dot { position: absolute; top: 6px; right: calc(50% - 18px); }
   .hide-sm { display: none; }
-  main { padding: 1.1rem 1rem calc(var(--tabbar-h) + 1.5rem + var(--safe-b)); }
+  main { padding: calc(var(--head-h) + env(safe-area-inset-top, 0px) + 1px + 1.1rem) 1rem calc(var(--tabbar-h) + 1.5rem + var(--safe-b)); }
+  html { scroll-padding-top: calc(var(--head-h) + env(safe-area-inset-top, 0px) + 12px); }  /* переходы по якорям — не под шапку */
+  .set-tabs { top: calc(var(--head-h) + env(safe-area-inset-top, 0px) + 1px); }  /* вкладки настроек — под шапкой */
   h1 { font-size: 1.4rem; }
   .page-head { margin-bottom: 1rem; }
   .lead { font-size: .95rem; }
