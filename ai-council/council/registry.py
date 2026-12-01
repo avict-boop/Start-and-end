@@ -85,7 +85,7 @@ def update(runs_dir: str | Path, market: str, tasks: set[str], session: str, ent
     """Дописать в реестр всех кандидатов заседания с их статусом. Возвращает, сколько записей обновлено."""
     reg = load(runs_dir, market)
     # уже известные по названию — та же запись, даже если сайт появился только сейчас
-    by_name = {S.full_name_key(n): k for k, r in reg.items() for n in r.get("names") or []}
+    by_name = {x: k for k, r in reg.items() for n in r.get("names") or [] for x in [S.full_name_key(n)] if len(x) >= 6}
     day = time.strftime("%Y-%m-%d")
     n = 0
     for e in entities:
@@ -104,6 +104,10 @@ def update(runs_dir: str | Path, market: str, tasks: set[str], session: str, ent
         r["sessions"] = list(dict.fromkeys([*(r.get("sessions") or []), session]))[-MAX_SESSIONS:]
         sc = e.get("screen") or {}
         if e.get("status") or sc:
+            # итог прежнего заседания храним отдельно: при продолжении этого же заседания «история» показывает его,
+            # а не собственный статус этого заседания, записанный до паузы
+            if (r.get("last") or {}).get("session") not in (None, session):
+                r["prev"] = r["last"]
             r["last"] = {"status": e.get("status") or "", "reason": (sc.get("reason") or "")[:200],
                          "expert_yes": list((e.get("expert") or {}).get("yes") or [])[:5], "date": day,
                          "session": session}
@@ -147,14 +151,17 @@ def fill_sites(runs_dir: str | Path, market: str, entities: list[dict[str, Any]]
     return n
 
 
-def history(runs_dir: str | Path, market: str, entities: list[dict[str, Any]]) -> None:
-    """Последняя проверка компании в прежних заседаниях — в e["history"] («20.11: подходит»)."""
+def history(runs_dir: str | Path, market: str, entities: list[dict[str, Any]], session: str = "") -> None:
+    """Последняя проверка компании в ПРЕЖНИХ заседаниях — в e["history"] («20.11: подходит»). Запись этого же
+    заседания (сделанная до паузы) — не история: берётся предыдущая."""
     reg = load(runs_dir, market)
-    by = {S.full_name_key(n): r for r in reg.values() for n in r.get("names") or []}
+    by = {x: r for r in reg.values() for n in r.get("names") or [] for x in [S.full_name_key(n)] if len(x) >= 6}
     ru = {"fit": "подходит", "likely": "вероятно подходит", "unfit": "не подходит", "unknown": "неизвестно"}
     for e in entities:
         r = by.get(S.full_name_key(e["name"])) or next((by[k] for k in (S.full_name_key(x) for x in e.get("names") or [])
                                                           if k in by), None)
         last = (r or {}).get("last") or {}
+        if session and last.get("session") == session:
+            last = (r or {}).get("prev") or {}
         if last.get("status"):
             e["history"] = f"{last.get('date', '')}: {ru.get(last['status'], last['status'])}"

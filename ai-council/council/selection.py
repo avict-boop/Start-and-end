@@ -1010,7 +1010,9 @@ def merge_candidates(found: list[tuple[str, Candidate]], seeds: list[str] | None
     by_site: dict[str, int] = {}
     for i, it in enumerate(items):
         site = site_brand(site_of(it["c"].website) or "")
-        if site and site not in foreign:
+        # статья на новостном сайте или карточка площадки — не сайт компании: две компании из статей одного издания
+        # иначе склеивались в одну карточку
+        if site and site not in foreign and not weak_source(it["c"].website) and site_like(it["c"].website):
             if site in by_site:
                 join(i, by_site[site])
             else:

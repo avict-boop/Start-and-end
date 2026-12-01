@@ -395,7 +395,8 @@ def assign_statuses(entities: list[dict[str, Any]], screen_attrs: list[S.Attribu
             e["status"] = "unknown"
         else:
             got = sum(1 for ch in r.get("checks") or [] if ch.get("attr") in hard and ch.get("verdict") == "pass")
-            near = bool(hard) and got >= len(hard) - 1
+            # «все, кроме одного» — только при двух и более условиях: при одном это «ничего не подтверждено»
+            near = len(hard) >= 2 and got >= len(hard) - 1
             # «заметная» (нашли 3+ поиска) — «вероятно», только если хоть одно условие подтверждено
             e["status"] = "likely" if near or (got >= 1 and len(e.get("angles") or []) >= 3) else "unknown"
 
@@ -788,6 +789,9 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     # предел не меньше двойного размера таблицы из задания: часть кандидатов отсеется, а таблица должна набраться
     cap_c = max(sc.max_candidates, 2 * max(sc.shortlist, frame.shortlist, frame.top_n)) if sc.max_candidates else 0
     cut = max(0, len(entities) - cap_c) if cap_c else 0  # 0 — без предела
+    # веса признаков этого задания — до первой сортировки (иначе предел резал по весам прошлого заседания)
+    SCREEN_WEIGHTS.clear()
+    SCREEN_WEIGHTS.update({a.id: max(0.5, float(a.weight)) for a in attrs})
     over: list[dict[str, Any]] = []  # не вошедшие в предел — в «требуют проверки» с причиной, а не бесследно
     if cut:
         ordered = diverse_order(entities)
@@ -850,7 +854,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     assign_statuses(entities, screen_attrs, screened_on)
     from .. import registry as R
     market = R.market_of(question)
-    R.history(c.cfg.runs_dir, market, entities)  # что было с компанией в прежних заседаниях
+    R.history(c.cfg.runs_dir, market, entities, getattr(c, "session_id", "") or "")  # что было в прежних заседаниях
     SCREEN_WEIGHTS.clear()
     SCREEN_WEIGHTS.update({a.id: max(0.5, float(a.weight)) for a in attrs})
     # Один принцип вместо пяти отсечек: у каждой компании статус по доказательствам — подходит (страница или эксперт),
@@ -862,9 +866,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     pri = [e for e in entities if e.get("seed") or e.get("status") in ("fit", "likely")]
     if not screened_on or not sc.shortlist_only_pass or not any(e.get("status") in ("fit", "likely") for e in entities):
         pri = [e for e in entities if e.get("seed") or e.get("status") != "unfit"]
-    pri.sort(key=_order)
     pri = diverse_order(pri)
-    keep = pri
     keep_all = sorted([e for e in entities if e.get("seed") or e.get("status") != "unfit"], key=_order)
     limit = sc.shortlist or task_n or sc.max_deep or len(pri)
     cap = limit if sc.max_deep or sc.shortlist else len(pri)

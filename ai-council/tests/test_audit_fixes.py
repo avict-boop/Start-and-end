@@ -650,3 +650,33 @@ def test_market_registry(tmp_path):
     assert R.fill_sites(tmp_path, "china", new) == 1 and "biogrowing.cn" in new[0]["website"]
     R.history(tmp_path, "china", new)
     assert new[0]["history"].endswith("подходит")
+
+
+def test_review_0112_status_merge_registry(tmp_path):
+    """Разбор 01.12: (1) при одном обязательном условии «не выяснено» — не «вероятно подходит»; (2) две компании,
+    у которых «сайтом» стоит статья одного издания, — не одна карточка; (3) при продолжении заседания история
+    компании — из прежнего заседания, а не собственный статус этого же, записанный до паузы."""
+    from council import registry as R
+    from council.modes import selection as SM
+    one = [S.Attribute(id="a1", name="OEM", screen=True, knockout="нет OEM")]
+    es = [{"id": "O1", "name": "X", "angles": ["a", "b", "c"], "screen": {"result": "unclear", "checks": []}}]
+    SM.assign_statuses(es, one, True)
+    assert es[0]["status"] == "unknown"
+    two = one + [S.Attribute(id="a2", name="Готовые формы", screen=True, knockout="только сырьё")]
+    es[0]["screen"] = {"result": "unclear", "checks": [{"attr": "a1", "verdict": "pass"}]}
+    SM.assign_statuses(es, two, True)
+    assert es[0]["status"] == "likely"
+    C = S.Candidate
+    got = S.merge_candidates([
+        ("a", C(name="Shandong Gamma Health Co Ltd", website="https://www.nutraingredients.com/Article/2024/05/01/gamma")),
+        ("b", C(name="Jiangsu Delta Pharma Co Ltd", website="https://www.nutraingredients.com/Article/2024/06/01/delta"))])
+    assert len(got) == 2
+    e = {"id": "O1", "name": "BioGrowing Co., Ltd.", "names": ["BioGrowing Co., Ltd."],
+         "website": "https://www.biogrowing.cn/", "status": "fit", "screen": {"result": "pass", "reason": ""}}
+    R.update(tmp_path, "china", {"t:1"}, "s1", [e])
+    R.update(tmp_path, "china", {"t:1"}, "s2", [{**e, "status": "unfit"}])
+    probe = [{"id": "O1", "name": "BioGrowing Co., Ltd.", "names": []}]
+    R.history(tmp_path, "china", probe, "s2")      # продолжение s2: видно s1, а не «не подходит» из s2
+    assert probe[0]["history"].endswith(": подходит")
+    R.history(tmp_path, "china", probe, "s3")      # новое заседание: последнее — s2
+    assert probe[0]["history"].endswith("не подходит")
