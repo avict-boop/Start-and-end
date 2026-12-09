@@ -337,6 +337,14 @@ class View:
     def selection_facts(self) -> dict[str, str]:
         """Шапка отчёта «Отбора»: кто первый, сколько объектов и ячеек подтверждено."""
         sel = self.d.get("selection") or {}
+        if sel.get("method") == "dossier":  # досье: группы вместо ранга
+            g = {k: len(v) for k, v in (sel.get("groups") or {}).items()}
+            st = sel.get("dossier_stats") or {}
+            return {"first": f"подходят {g.get('fit', 0)}", "objects": f"{sel.get('candidates', 0)} (под вопросом "
+                    f"{g.get('maybe', 0)}, не подходят {g.get('unfit', 0)})",
+                    "cells": f"поиском {st.get('searched', 0)} из {st.get('total', 0)}"
+                    + (f", по памяти {st['memory']}" if st.get("memory") else ""),
+                    "k_first": "Итог", "k_objects": "Кандидатов", "k_cells": "Досье"}
         names = {o["id"]: o["name"] for o in sel.get("objects") or []}
         rank = sel.get("ranking") or []
         st = sel.get("stats") or {}

@@ -320,9 +320,14 @@ function renderSettings() {
         <label class="field"><span>Все ссылки этапа — не дольше, с</span><input type="number" data-fn="total_deadline" min="30" max="1800" value="${v("total_deadline", 420)}" ${ro}></label>
       </div>`; })()}
       <h2 style="margin-top:1.2rem">Отбор</h2>
-      <p class="muted small">Режим «Отбор»: таблица «объекты × признаки», в каждой ячейке — значение, источник и дословная цитата, которую программа находит на скачанной странице. Совет решает только спорные ячейки, ранг по весам считает программа.</p>
+      <p class="muted small">Режим «Отбор»: широкий поиск кандидатов и короткое досье на каждого из интернета — «подходят / под вопросом / не подходят». Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Дебаты». Прежний путь — таблица «объекты × признаки» с цитатами и ранг по весам — включается ниже.</p>
       ${(() => { const S = d.selection || {}; const v = (k, def) => (S[k] ?? def); return `
       <div class="row2">
+        <label class="field"><span>Как проверять найденных</span>
+          <select data-ss="method" ${ro}>${[["dossier", "досье на каждого поиском, лучших выбирает совет"], ["table", "таблица признаков с цитатами и ранг (прежний путь)"]].map(([x, t]) => `<option value="${x}" ${v("method", "dossier") === x ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <small class="hint">досье: один поиск на компанию — сайт, что делает, подходит ли и почему, ссылки (≈ 1,5 цента за компанию с Sonar Pro)</small></label>
+        <label class="field"><span>Кто собирает досье (пусто — модель поиска)</span><input type="text" list="modelList" data-st="dossier_model" value="${esc(v("dossier_model", ""))}" ${ro}></label>
+        <label class="field"><span>Компаний в одном запросе досье</span><input type="number" data-sn="dossier_batch" min="1" max="8" value="${v("dossier_batch", 4)}" ${ro}><small class="hint">поиск по каждой отдельно; больше — дешевле, но короче досье</small></label>
         <label class="field"><span>С чего начинать по умолчанию</span>
           <select data-ss="start" ${ro}>${[["auto", "сам: есть список — проверить, нет — найти"], ["find", "найти с нуля"], ["check", "проверить список из задания"], ["extend", "список + найти недостающих"]].map(([x, t]) => `<option value="${x}" ${v("start", "auto") === x ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         <label class="field"><span>Признаков в таблице, до</span><input type="number" data-sn="max_attributes" min="3" max="20" value="${v("max_attributes", 12)}" ${ro}></label>
@@ -443,6 +448,20 @@ function selDepends() {
   off('[data-sn="list_chars"]', !!lists && Number(lists.value || 0) === 0, "не действует: готовые списки не ищутся (0)");
   off('[data-sn="max_candidates"]', chk('[data-sb="no_cand_limit"]'), "не действует: включено «Без предела кандидатов»");
   off('[data-sn="max_deep"]', chk('[data-sb="no_deep_limit"]'), "не действует: включено «Проверять подробно всех»");
+  // досье: отсев по страницам, эксперты, таблица, споры и ранг не используются
+  const dossier = (document.querySelector('[data-ss="method"]') || {}).value === "dossier";
+  const why = "не действует: найденных проверяют досье";
+  off('[data-st="dossier_model"]', !dossier, "не действует: выбрана таблица признаков");
+  off('[data-sn="dossier_batch"]', !dossier, "не действует: выбрана таблица признаков");
+  for (const k of ["top_n", "judges", "pages_per_object", "page_chars"]) off(`[data-sn="${k}"]`, dossier, why);
+  for (const k of ["no_deep_limit", "screen", "second_read_need", "judges_on_demand", "skip_neutral_disputes", "use_trust"]) off(`[data-sb="${k}"]`, dossier, why);
+  off('[data-sl="fillers"]', dossier, why);
+  if (dossier) {  // у этих выше свои условия — гасим поверх них, а не вместо
+    off('[data-ss="screen_by"]', true, why);
+    off('[data-sn="max_deep"]', true, why);
+    for (const k of ["expert", "shortlist_only_pass"]) off(`[data-sb="${k}"]`, true, why);
+    off('[data-sx="experts"]', true, why);
+  }
 }
 
 function bindSettings() {

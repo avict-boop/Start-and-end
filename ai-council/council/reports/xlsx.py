@@ -17,6 +17,8 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
     from ..modes.selection import rerank
 
     sel = d["selection"]
+    if sel.get("method") == "dossier":
+        return dossier_xlsx(sel)
     attrs = [S.Attribute.model_validate(a) for a in sel["attributes"]]
     if weights:
         attrs = [a.model_copy(update={"weight": weights.get(a.id, a.weight)}) for a in attrs]
@@ -119,3 +121,48 @@ def _style_head(ws: Any, bold: Any) -> None:
     for c in ws[1]:
         c.font = bold
     ws.freeze_panes = "C2"
+
+
+def dossier_xlsx(sel: dict[str, Any]) -> bytes:
+    """«Отбор» по досье: один лист — все компании с группой и досье; не вошедшие в предел — второй лист."""
+    from io import BytesIO
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    objs = {o["id"]: o for o in sel.get("objects") or []}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Досье"
+    ws.append(["Группа", "Компания", "Другие названия", "Сайт", "Где", "Кто это", "Что делает", "Главное", "Ответ",
+               "Почему", "Источники", "Пометки"])
+    for g in ("fit", "maybe", "unfit"):
+        for i in (sel.get("groups") or {}).get(g) or []:
+            o = objs.get(i)
+            if not o:
+                continue
+            dd = o.get("dossier") or {}
+            marks = [m for m, on in (("по памяти модели", dd.get("memory")), ("ссылки не открылись", o.get("link") == "dead"),
+                                     ("на странице нет названия", o.get("link") == "no_name"), ("из задания", o.get("seed")))
+                     if on]
+            ws.append([S.GROUP_RU[g], o["name"], ", ".join(n for n in o.get("names") or [] if n not in o["name"]),
+                       dd.get("website") or o.get("website") or "", dd.get("location") or o.get("location") or "",
+                       dd.get("kind") or "", dd.get("products") or "", dd.get("facts") or "",
+                       S.FIT_RU.get(dd.get("fit") or "", ""), dd.get("reason") or "", "\n".join(dd.get("sources") or []),
+                       ", ".join(marks)])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for col, w in zip("ABCDEFGHIJKL", (14, 34, 24, 30, 18, 20, 36, 44, 12, 40, 40, 20)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "C2"
+    if sel.get("pending"):
+        ws2 = wb.create_sheet("Не вошли в предел")
+        ws2.append(["Компания", "Сайт", "Причина"])
+        for x in sel["pending"]:
+            ws2.append([x.get("name", ""), x.get("website", ""), x.get("reason", "")])
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

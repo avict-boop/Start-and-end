@@ -13,6 +13,15 @@ const SEL_STAGE = {
   dispute: ["Разбор спорного", "совет решает только ячейки, где источники расходятся"],
   verdict: ["Ранг и вывод", "ранг по весам считает программа, председатель пишет короткий вывод"],
 };
+// «Отбор» по досье: на каждую компанию — короткое досье одним поиском; лучших выбирают «Дебаты»
+const SEL_STAGE_DOSSIER = {
+  framing: SEL_STAGE.framing,
+  discover: SEL_STAGE.discover,
+  dossier: ["Досье", "поиск в интернете по каждой компании: сайт, что делает, подходит ли под условия и почему"],
+  verdict: ["Вывод", "председатель коротко описывает список; лучших выбирает совет по кнопке «Обсудить финалистов»"],
+};
+const SEL_GROUP = { fit: ["Подходят", "ok"], maybe: ["Под вопросом", "warn"], unfit: ["Не подходят", "bad"] };
+const SEL_FIT = { yes: "подходит", partly: "частично", no: "не подходит", unknown: "не выяснено" };
 // ссылки приходят от моделей и поиска: в href — только http(s), иначе «javascript:…» выполнился бы по нажатию
 const selUrl = (u) => (/^https?:\/\//i.test(String(u || "")) ? String(u) : "");
 // короткий заголовок колонки: до скобки или запятой, не длиннее 34 знаков (полное название — при наведении)
@@ -27,6 +36,7 @@ function selEvent(s, ev) {
   switch (ev.type) {
     case "selection_frame":
       s.selFrame = ev.frame;
+      s.selMethod = ev.method || "table";
       s.selAttrs = (ev.frame.attributes || []);
       logAdd(s, `Рамка: ${n((ev.frame.attributes || []).length, "признак", "признака", "признаков")}; `
         + (ev.start === "check" ? "проверяем ваш список" : ev.start === "extend" ? "ваш список плюс поиск недостающих" : "ищем кандидатов с нуля")
@@ -89,7 +99,16 @@ function selEvent(s, ev) {
     case "disputes_done":
       logAdd(s, `Спорные ячейки решены: ${ev.cells}`, "k-ok");
       return true;
+    case "dossiers": {
+      const g = ev.groups || {}, st = ev.stats || {};
+      s.selMethod = "dossier";
+      s.selDossiers = ev;
+      logAdd(s, `Досье собраны: подходят ${g.fit || 0}, под вопросом ${g.maybe || 0}, не подходят ${g.unfit || 0}`
+        + (st.memory ? ` · по памяти модели ${st.memory}` : "") + (st.dead ? ` · у ${st.dead} ссылки не открылись` : ""), "k-ok");
+      return true;
+    }
     case "ranked":
+      if (s.selMethod === "dossier") return true;  // у досье ранга нет
       s.selRank = ev;
       logAdd(s, `Ранг посчитан: первым — ${(ev.names || {})[(ev.ranking[0] || {}).object] || "—"}`, "k-ok");
       return true;
@@ -229,6 +248,9 @@ function renderReview(s) {
     const sc = { pass: ["ok", "подходит"], fail: ["bad", "не подходит"], unclear: ["plain", "не выяснено"] };
     body = (rv.gate === "candidates" && comp.share != null ? `<p class="small">Полнота списка ≈ <b>${Math.round(comp.share * 100)}%</b> (найдено ${comp.found}, оценка всего ~${comp.estimate}): `
       + (comp.share >= 0.75 ? "разные направления поиска часто находят одних и тех же — список близок к полному." : "многих нашло только одно направление — вероятно, есть ещё; добавьте известных вам.") + "</p>" : "")
+      + (rv.gate === "candidates" && pl.dossier ? `<p class="small">Дальше — короткое досье на каждого отмеченного: поиск в интернете по каждой компании,
+        ≈ $${Number(pl.dossier.per || 0).toFixed(3)} за компанию — на всех ${items.length} ≈ <b>$${(items.length * (pl.dossier.per || 0)).toFixed(2)}</b>.
+        Лучших потом выберет совет («Обсудить финалистов советом»).</p>` : "")
       + selPassedNote(rv, items, short)
       + selCoverage(pl.coverage) + selGroups(pl.groups, items)
       + `<p class="muted small">${rv.gate === "candidates" ? "Снимите галочку у лишних; склеенные дубли отмечены «склеено»." : "Галочка — проверять подробно. Исключённые при отсеве можно вернуть."}
@@ -418,6 +440,7 @@ async function renderSelection(s) {
   if (!on) { box.innerHTML = ""; return; }
   if (box.dataset.for === s.id) return;
   box.dataset.for = s.id;
+  if (s.selMethod === "dossier") { await selDossiers(s.id); return; }
   box.innerHTML = '<p class="muted small">Загружаю таблицу…</p>';
   await selRank(s.id);
 }
@@ -623,4 +646,67 @@ function selectionRestore(o) {
     $("selRevCand").checked = o.review.includes("candidates");
     $("selRevShort").checked = o.review.includes("shortlist");
   }
+}
+
+/* ---------------------------------------------------------------- «Отбор» по досье: группы и финалисты для «Дебатов» */
+
+async function selDossiers(id) {
+  const box = $("vSelection");
+  box.innerHTML = '<p class="muted small">Загружаю список…</p>';
+  let d;
+  try { d = await api(`/api/sessions/${encodeURIComponent(id)}/selection/dossiers`); }
+  catch (e) { box.innerHTML = `<p class="muted small">Список недоступен: ${esc(e.message)}</p>`; return; }
+  const card = (o, g) => {
+    const site = selUrl(o.website);
+    const src = (o.sources || []).map(selUrl).filter(Boolean).slice(0, 3);
+    const marks = [o.memory ? "по памяти модели" : "", o.link === "dead" ? "ссылки не открылись" : "",
+      o.link === "no_name" ? "на странице нет названия" : "", o.seed ? "из задания" : ""].filter(Boolean);
+    const about = [o.kind, o.products].filter(Boolean).join("; ");
+    return `<details class="sel-dos"><summary>
+        <input type="checkbox" class="sel-dos-chk" data-id="${esc(o.id)}" ${g === "fit" ? "checked" : ""} aria-label="В финалисты">
+        <span class="sel-dos-name"><b>${esc(o.name)}</b>${o.names && o.names.length ? ` <span class="muted small">${esc(o.names.join(", ").slice(0, 80))}</span>` : ""}
+        <span class="muted small">${esc([o.location, about].filter(Boolean).join(" · ").slice(0, 140))}</span></span></summary>
+      <div class="sel-dos-body">
+        ${site ? `<p><a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(site.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a></p>` : ""}
+        ${o.facts ? `<p>${esc(o.facts)}</p>` : ""}
+        <p><span class="badge ${(SEL_GROUP[g] || [])[1] || "plain"}">${esc(SEL_FIT[o.fit] || "не выяснено")}</span> ${esc(o.reason || "")}
+          ${marks.length ? `<span class="muted small">(${esc(marks.join(", "))})</span>` : ""}</p>
+        ${src.length ? `<p class="small">Источники: ${src.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\//, "").split("/")[0])}</a>`).join(", ")}</p>` : ""}
+      </div></details>`;
+  };
+  const groups = d.groups || {};
+  const st = d.stats || {};
+  box.innerHTML = `<h3>Найденные компании</h3>
+    <p class="muted small">У каждой — короткое досье из поиска в интернете: сайт, что делает, подходит ли под условия задания и почему.
+      Отметьте финалистов (по умолчанию — все «подходят») и передайте их совету: «Дебаты» сравнят их и выберут лучших.</p>
+    <div class="sel-actions"><button type="button" class="btn primary" id="selDebate">Обсудить финалистов советом</button>
+      <span class="muted small" id="selPickN"></span></div>
+    ${["fit", "maybe", "unfit"].filter((g) => (groups[g] || []).length).map((g) => `<section class="sel-dos-group">
+      <h4><span class="badge ${SEL_GROUP[g][1]}">${SEL_GROUP[g][0]}</span> ${groups[g].length}
+        <button type="button" class="link small" data-all="${g}">отметить все</button>
+        <button type="button" class="link small" data-none="${g}">снять</button></h4>
+      ${groups[g].map((o) => card(o, g)).join("")}</section>`).join("")}
+    ${d.pending ? `<p class="muted small">Ещё ${d.pending} не вошли в предел кандидатов — список в полном отчёте.</p>` : ""}
+    ${st.total ? `<p class="muted small">Досье поиском: ${st.searched || 0} из ${st.total}${st.memory ? `, по памяти модели ${st.memory}` : ""}.</p>` : ""}`;
+  const count = () => { const n = box.querySelectorAll(".sel-dos-chk:checked").length; $("selPickN").textContent = `выбрано ${n}`; $("selDebate").disabled = !n; };
+  box.querySelectorAll(".sel-dos-chk").forEach((c) => {
+    c.addEventListener("click", (e) => e.stopPropagation());  // галочка не раскрывает досье
+    c.addEventListener("change", count);
+  });
+  box.querySelectorAll("[data-all],[data-none]").forEach((b) => b.addEventListener("click", () => {
+    const g = b.dataset.all || b.dataset.none;
+    box.querySelectorAll(`.sel-dos-group:has([data-all="${g}"]) .sel-dos-chk`).forEach((c) => { c.checked = !!b.dataset.all; });
+    count();
+  }));
+  $("selDebate").addEventListener("click", async () => {
+    const ids = [...box.querySelectorAll(".sel-dos-chk:checked")].map((c) => c.dataset.id);
+    if (!ids.length) return;
+    $("selDebate").disabled = true;
+    try {
+      const r = await api(`/api/sessions/${encodeURIComponent(id)}/selection/debate`, { method: "POST", body: { ids } });
+      toast(`«Дебаты» по ${ids.length} финалистам запущены`);
+      openSession(r.id);
+    } catch (e) { toast(`Не запустилось: ${e.message}`, 6000); $("selDebate").disabled = false; }
+  });
+  count();
 }

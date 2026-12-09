@@ -2269,3 +2269,233 @@ def table_text(sel: dict[str, Any], limit: int = 40) -> str:
         cells = "; ".join(f"{a.name}: {cell_text(sel['table'][r['object']].get(a.id) or {}, True)}" for a in attrs)
         rows.append(f"{r['rank']}. {names.get(r['object'])} — {r['score']} — {cells}")
     return "\n".join(rows)
+
+
+# ------------------------------------------------------------------------------------- досье (отбор советом)
+# «Отбор» — широкий список, а не решение: на каждую компанию — короткое досье одним поиском в интернете (сайт, где,
+# что делает, подходит ли под условия задания и почему, ссылки). Таблицы по страницам и формулы ранга нет:
+# лучших выбирают «Дебаты» по найденному списку (кнопка «Обсудить финалистов советом»).
+
+FIT_RU = {"yes": "подходит", "partly": "частично", "no": "не подходит", "unknown": "не выяснено"}
+GROUP_RU = {"fit": "Подходят", "maybe": "Под вопросом", "unfit": "Не подходят"}
+
+
+class Dossier(BaseModel):
+    n: int = 0
+    name: str = ""
+    website: str = ""
+    location: str = ""
+    kind: str = ""        # что это за компания: производитель, бренд, дистрибьютор, сеть…
+    products: str = ""    # что делает / продаёт по теме задания
+    facts: str = ""       # главное по признакам задания: масштаб, каналы, сертификаты, цифры — с годом
+    fit: Literal["yes", "partly", "no", "unknown"] = "unknown"
+    reason: str = ""      # почему такой ответ — по условиям задания
+    sources: list[str] = Field(default_factory=list)
+    memory: bool = False  # в интернете не нашлось — ответ по памяти модели
+
+    @field_validator("name", "website", "location", "kind", "products", "facts", "reason", mode="before")
+    @classmethod
+    def _t(cls, v: Any) -> str:
+        return _txt(v)
+
+    @field_validator("n", mode="before")
+    @classmethod
+    def _n(cls, v: Any) -> int:
+        try:
+            return int(str(v).strip().rstrip("."))
+        except (TypeError, ValueError):
+            return 0
+
+    @field_validator("fit", mode="before")
+    @classmethod
+    def _fit(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        if s in ("yes", "true", "да", "fit", "подходит"):
+            return "yes"
+        if s in ("no", "false", "нет", "unfit", "не подходит"):
+            return "no"
+        if s in ("partly", "partial", "likely", "maybe", "частично", "возможно"):
+            return "partly"
+        return "unknown"
+
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _mem(cls, v: Any) -> bool:
+        return v if isinstance(v, bool) else str(v or "").strip().lower() in ("true", "yes", "да", "1")
+
+    @field_validator("sources", mode="before")
+    @classmethod
+    def _src(cls, v: Any) -> list[str]:
+        xs = to_list(v)
+        out = []
+        for x in xs:
+            u = str(x.get("url") if isinstance(x, dict) else x).strip()
+            if u.startswith(("http://", "https://")) and u not in out:
+                out.append(u)
+        return out[:4]
+
+
+class Dossiers(BaseModel):
+    items: list[Dossier] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shape(cls, data: Any) -> Any:
+        if isinstance(data, list):
+            return {"items": data}
+        if isinstance(data, dict) and "items" not in data:
+            for k in ("companies", "dossiers", "objects", "results"):
+                if isinstance(data.get(k), list):
+                    return {"items": data[k]}
+        return data
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def _items(cls, v: Any) -> list:
+        return [x for x in (v or []) if isinstance(x, (dict, Dossier))]
+
+
+def dossier_prompt(frame: SelectionFrame, objs: list[dict[str, Any]]) -> str:
+    def line(i: int, o: dict[str, Any]) -> str:
+        also = [n for n in (o.get("names") or []) if n != o["name"]][:3]
+        bits = [f"{i}. {o['name']}"]
+        if also:
+            bits.append(f"(also: {'; '.join(also)})")
+        if o.get("website"):
+            bits.append(f"— site {site_of(o['website'])}")
+        if o.get("location"):
+            bits.append(f"— {o['location']}")
+        return " ".join(bits)
+    knock = [a for a in frame.attributes if a.screen]
+    conds = "\n".join(f"- {a.name}" + (f" (does NOT fit if: {a.knockout})" if a.knockout else "") for a in knock)
+    keys = ", ".join(a.name for a in frame.attributes if a.weight > 0)[:600]
+    return f"""Build a short dossier on each company below for a selection study. SEARCH THE WEB for EACH company
+separately (its own name, local-language name, official site) — do not answer from memory when a search can answer.
+Use your own knowledge only if the search finds nothing about the company, and then set "memory": true.
+
+Study: {frame.refined_question}
+A candidate is: {frame.object_kind}.
+Inclusion rules: {'; '.join(frame.inclusion) or '—'}
+Exclude: {'; '.join(frame.exclusion) or '—'}
+{("Must-have conditions:" + chr(10) + conds) if conds else ""}
+What matters for the choice: {keys or '—'}
+
+Companies:
+{chr(10).join(line(i + 1, o) for i, o in enumerate(objs))}
+
+For each company:
+- "website": the official site (own domain; not a marketplace, news or directory page), empty if not found;
+- "location": country and city; "kind": what it is (manufacturer, brand owner, distributor, retailer, trading firm…);
+- "products": what it makes or sells that is relevant to the study (≤25 words);
+- "facts": the key facts for the choice — scale, channels, certifications, figures with the year (≤40 words);
+- "fit": "yes" — the found pages show it meets the inclusion rules and no exclusion; "no" — pages show an exclusion
+  or a failed must-have condition; "partly" — some conditions met, others unclear; "unknown" — nothing reliable found;
+- "reason": why, by the rules above (≤30 words); "sources": 1–3 URLs of the pages you used (real URLs from the
+  search, never invented).
+Company names: exactly as given (original spelling), never translated.
+
+Return JSON: {{"items": [{{"n": 1, "name": "<as given>", "website": "", "location": "", "kind": "", "products": "",
+"facts": "", "fit": "yes|partly|no|unknown", "reason": "", "sources": [], "memory": false}}]}}"""
+
+
+def dossier_line(d: dict[str, Any], limit: int = 400) -> str:
+    """Досье одной строкой — для председателя и для «Дебатов»."""
+    bits = [d.get("kind") or "", d.get("location") or "", d.get("products") or "", d.get("facts") or ""]
+    s = "; ".join(b for b in bits if b)
+    if d.get("reason"):
+        s += f". Почему «{FIT_RU.get(d.get('fit', ''), '')}»: {d['reason']}"
+    if d.get("memory"):
+        s += " (по памяти модели, в интернете не подтверждено)"
+    return s[:limit]
+
+
+def dossier_conclusion_prompt(frame: SelectionFrame, fit_txt: str, maybe_txt: str, counts_txt: str, brief: bool) -> str:
+    return f"""Write a short conclusion of a wide candidate search. Each company got a dossier from a web search; there is
+no scoring table — the final choice will be discussed by a council of models afterwards. Do NOT rank precisely and
+do NOT add facts that are not in the dossiers.
+
+Study: {frame.refined_question}
+{counts_txt}
+
+Fit (by the dossier):
+{fit_txt or '—'}
+
+Unclear (some conditions not confirmed):
+{maybe_txt or '—'}
+
+Company names: exactly as given (original spelling), never translated.
+Return JSON: {{"summary": "markdown, {'≤150' if brief else '≤300'} words: what the list looks like, which companies look
+strongest for the council to discuss and why (from the dossiers), what is still unclear", "next_steps": ["concrete
+step"], "risks": ["..."]}}"""
+
+
+def _dossier_row(o: dict[str, Any]) -> str:
+    d = o.get("dossier") or {}
+    site = d.get("website") or o.get("website") or ""
+    also = [n for n in o.get("names") or [] if n not in o["name"]]
+    name = esc(o["name"]) + (f"<br>{esc(', '.join(also)[:100])}" if also else "")
+    src = ", ".join(f"[{domain(u) or 'ссылка'}](<{u}>)" for u in (d.get("sources") or [])[:3]
+                    if str(u).startswith(("http://", "https://")))
+    mark = []
+    if d.get("memory"):
+        mark.append("по памяти")
+    if o.get("link") == "dead":
+        mark.append("ссылки не открылись")
+    elif o.get("link") == "no_name":
+        mark.append("на странице нет названия")
+    if o.get("seed"):
+        mark.append("из задания")
+    return (f"| {name} | {esc(site_of(site) or '—')} | {esc(d.get('location') or o.get('location') or '—')} | "
+            f"{esc(dossier_line({**d, 'reason': '', 'location': '', 'memory': False}, 260)) or '—'} | {esc(d.get('reason') or o.get('reason') or '')[:220]}"
+            + (f" *({', '.join(mark)})*" if mark else "") + f" | {src or '—'} |")
+
+
+def dossier_report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str:
+    """Отчёт «Отбора» по досье: вывод, три группы таблицами, не вошедшие в предел."""
+    objs = {o["id"]: o for o in sel.get("objects") or []}
+    groups = sel.get("groups") or {}
+    out = []
+    if conclusion and conclusion.summary:
+        out.append(conclusion.summary.strip())
+    if conclusion and conclusion.next_steps:
+        out.append("**Следующие шаги:**\n" + "\n".join(f"- {s}" for s in conclusion.next_steps))
+    st = sel.get("dossier_stats") or {}
+    out.append(f"Досье собраны поиском в интернете: {st.get('searched', 0)} из {st.get('total', 0)} компаний"
+               + (f", по памяти модели — {st['memory']}" if st.get("memory") else "")
+               + ". Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Дебаты» с этим "
+                 "списком.")
+    head = "| Компания | Сайт | Где | Кто и что делает | Почему | Источники |\n|---|---|---|---|---|---|\n"
+    for g in ("fit", "maybe", "unfit"):
+        ids = [i for i in groups.get(g) or [] if i in objs]
+        if not ids:
+            continue
+        note = {"fit": "", "maybe": "Часть условий не подтверждена или поиск не нашёл данных — стоит проверить.\n\n",
+                "unfit": "По найденным страницам не проходят условия задания.\n\n"}[g]
+        out.append(f"### {GROUP_RU[g]} ({len(ids)})\n\n{note}" + head + "\n".join(_dossier_row(objs[i]) for i in ids))
+    if sel.get("pending"):
+        out.append(f"### Не вошли в предел кандидатов ({len(sel['pending'])})\n\n"
+                   + "\n".join(f"- {esc(x['name'])}" + (f" — {esc(domain(x.get('website') or ''))}" if x.get("website") else "")
+                               for x in sel["pending"]))
+    if conclusion and conclusion.risks:
+        out.append("### Риски\n\n" + "\n".join(f"- {r}" for r in conclusion.risks))
+    return "\n\n".join(out)
+
+
+def finalists_text(sel: dict[str, Any], groups: tuple[str, ...] = ("fit", "maybe"), limit: int = 120) -> str:
+    """Список с досье для «Дебатов»: подходящие и под вопросом, с сайтами и ссылками."""
+    objs = {o["id"]: o for o in sel.get("objects") or []}
+    out = []
+    for g in groups:
+        ids = [i for i in (sel.get("groups") or {}).get(g) or [] if i in objs][:limit]
+        if not ids:
+            continue
+        out.append(f"## {GROUP_RU[g]} ({len(ids)})")
+        for i in ids:
+            o = objs[i]
+            d = o.get("dossier") or {}
+            site = d.get("website") or o.get("website") or ""
+            also = [n for n in o.get("names") or [] if n not in o["name"]][:2]
+            out.append(f"- **{o['name']}**" + (f" ({'; '.join(also)})" if also else "") + (f" — {site}" if site else "")
+                       + f"\n  {dossier_line(d, 600)}"
+                       + (f"\n  Источники: {', '.join((d.get('sources') or [])[:3])}" if d.get("sources") else ""))
+    return "\n".join(out)

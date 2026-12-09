@@ -773,7 +773,7 @@ def test_selection_mode_on_site_with_review_stops(client):
     с пересчётом весов, Excel и копия страницы."""
     r = client.post("/api/sessions", json={"question": "Найти контрактных производителей софтгелей", "mode": "selection",
                                            "mock": True, "members": ["a", "b", "c"], "chair": "a",
-                                           "selection": {"start": "find", "review": ["candidates", "shortlist"]}})
+                                           "selection": {"method": "table", "start": "find", "review": ["candidates", "shortlist"]}})
     assert r.status_code == 200, r.text
     sid = r.json()["id"]
     ev = read_events(client, sid)
@@ -823,7 +823,10 @@ def test_selection_estimate(client):
                                            "mock": True, "members": ["a", "b", "c"]})
     assert r.status_code == 200
     names = [m["name"] for m in r.json()["members"]]
-    assert "факт-чек" in names and r.json()["calls"] > 0
+    assert "досье" in names and r.json()["calls"] > 0       # по умолчанию — досье на каждого
+    r = client.post("/api/estimate", json={"question": "Проверить:\n| 1 | A |\n| 2 | B |\n| 3 | C |", "mode": "selection",
+                                           "mock": True, "members": ["a", "b", "c"], "selection": {"method": "table"}})
+    assert "факт-чек" in [m["name"] for m in r.json()["members"]]
 
 
 def test_full_backups_list_download_and_request(client, tmp_path):
@@ -850,7 +853,7 @@ def test_selection_rewind_to_previous_stage(client):
     отсев заново; уже оплаченное до этой точки — из сохранённого."""
     r = client.post("/api/sessions", json={"question": "Найти контрактных производителей софтгелей", "mode": "selection",
                                            "mock": True, "members": ["a", "b", "c"], "chair": "a",
-                                           "selection": {"start": "find", "review": ["shortlist"]}})
+                                           "selection": {"method": "table", "start": "find", "review": ["shortlist"]}})
     sid = r.json()["id"]
     ev = read_events(client, sid)
     assert ev[-1]["type"] == "paused" and ev[-1]["review"]["gate"] == "shortlist"
@@ -895,7 +898,7 @@ def test_selection_resume_uses_current_selection_settings(client):
     from pathlib import Path as _P
     r = client.post("/api/sessions", json={"question": "Найти контрактных производителей софтгелей", "mode": "selection",
                                            "mock": True, "members": ["a", "b", "c"], "chair": "a",
-                                           "selection": {"start": "find", "review": ["shortlist"]}})
+                                           "selection": {"method": "table", "start": "find", "review": ["shortlist"]}})
     sid = r.json()["id"]
     assert read_events(client, sid)[-1]["type"] == "paused"
     s = client.get("/api/settings").json()["settings"]
@@ -906,3 +909,32 @@ def test_selection_resume_uses_current_selection_settings(client):
     spec = _json.loads((_P(client.app_state_runs) / "paused" / sid / "session.json").read_text(encoding="utf-8"))
     assert spec["config"]["selection"]["max_candidates"] == 0
     assert spec["config"]["selection"]["start"] == "find"  # заданное этому заседанию при запуске — сохранено
+
+
+def test_selection_dossier_list_and_finalists_debate(client):
+    """«Отбор» по досье на сайте: остановка «кандидаты» с ценой досье, три группы компаний, «Обсудить финалистов
+    советом» — обычные «Дебаты» с досье выбранных во вложении."""
+    r = client.post("/api/sessions", json={"question": "Найти контрактных производителей софтгелей", "mode": "selection",
+                                           "mock": True, "members": ["a", "b", "c"], "chair": "a",
+                                           "selection": {"start": "find", "review": ["candidates"]}})
+    sid = r.json()["id"]
+    ev = read_events(client, sid)
+    assert ev[-1]["type"] == "paused" and ev[-1]["review"]["payload"]["dossier"]["per"] > 0
+    assert client.post(f"/api/sessions/{sid}/review", json={"gate": "candidates", "decision": {}}).status_code == 200
+    ev = read_events(client, sid)
+    assert ev[-1]["type"] == "done", ev[-1]
+    assert any(e["type"] == "dossiers" for e in ev) and not any(e["type"] == "object_filled" for e in ev)
+    d = client.get(f"/api/sessions/{sid}/selection/dossiers").json()
+    assert d["groups"]["fit"] and d["groups"]["unfit"][0]["name"].startswith("Demo Plant 8")
+    x = client.get(f"/api/sessions/{sid}/selection.xlsx")
+    assert x.status_code == 200 and x.content[:2] == b"PK"
+    ids = [o["id"] for o in d["groups"]["fit"][:2]] + [d["groups"]["unfit"][0]["id"]]
+    r = client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": ids})
+    assert r.status_code == 200, r.text
+    new = r.json()["id"]
+    ev2 = read_events(client, new)
+    assert ev2[-1]["type"] == "done", ev2[-1]
+    req = client.get(f"/api/sessions/{new}/request").json()
+    assert req["mode"] == "debate" and req["finalists_of"] == sid and req["finalists"] == 3
+    assert any(e["type"] == "attachments" and "finalisty.md" in str(e["items"]) for e in ev2)
+    assert client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": ["nope"]}).status_code == 200  # пусто — все «подходят»

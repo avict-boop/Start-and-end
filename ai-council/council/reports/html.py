@@ -391,9 +391,9 @@ def _keyfacts(v: View, *, full: bool) -> str:
     if v.is_selection:  # «Отбор»: кто первый в ранге, сколько объектов, сколько ячеек подтверждено цитатой
         f = v.selection_facts
         n = len(v.members)
-        row = (f'<tr><td class="dec-cell"><div class="k">Первый в ранге</div><div class="v"><span class="dec-mark"></span>'
-               f'{_e(f["first"])}</div></td><td><div class="k">Объектов</div><div class="v">{_e(f["objects"])}</div></td>'
-               f'<td><div class="k">Ячейки таблицы</div><div class="v">{_e(f["cells"])}</div></td>'
+        row = (f'<tr><td class="dec-cell"><div class="k">{_e(f.get("k_first", "Первый в ранге"))}</div><div class="v"><span class="dec-mark"></span>'
+               f'{_e(f["first"])}</div></td><td><div class="k">{_e(f.get("k_objects", "Объектов"))}</div><div class="v">{_e(f["objects"])}</div></td>'
+               f'<td><div class="k">{_e(f.get("k_cells", "Ячейки таблицы"))}</div><div class="v">{_e(f["cells"])}</div></td>'
                f'<td><div class="k">Совет</div><div class="v">{n} {_plural(n, "модель", "модели", "моделей")}</div>'
                f'<div class="s">{_e(v.mode)}</div></td></tr>')
         if full:

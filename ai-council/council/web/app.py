@@ -83,8 +83,14 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
     sel = d.get("selection") or {}
     if d["mode"] == "selection" and sel:  # «Отбор» (заседание из командной строки или без журнала событий)
         names = {o["id"]: o["name"] for o in sel.get("objects") or []}
-        ev.append({"type": "selection_frame", "frame": sel.get("frame") or {}, "start": sel.get("start", ""), "seeds": 0})
-        ev.append({"type": "stage", "stage": "fill", "title": "Заполнение таблицы"})
+        ev.append({"type": "selection_frame", "frame": sel.get("frame") or {}, "start": sel.get("start", ""), "seeds": 0,
+                   "method": sel.get("method") or "table"})
+        if sel.get("method") == "dossier":
+            ev.append({"type": "stage", "stage": "dossier", "title": "Досье"})
+            ev.append({"type": "dossiers", "groups": {k: len(v) for k, v in (sel.get("groups") or {}).items()},
+                       "stats": sel.get("dossier_stats") or {}})
+        else:
+            ev.append({"type": "stage", "stage": "fill", "title": "Заполнение таблицы"})
         ev.append({"type": "ranked", "ranking": (sel.get("ranking") or [])[:30], "names": names,
                    "top_n": sel.get("top_n"), "stats": sel.get("stats") or {}})
         ev.append({"type": "stage", "stage": "verdict", "title": "Вывод по таблице"})
@@ -188,6 +194,20 @@ class ReviewRequest(BaseModel):
 class RankRequest(BaseModel):
     weights: dict[str, float] | None = None
     use_trust: bool | None = None
+
+
+class FinalistsRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=300)  # пусто — все «подходят»
+
+
+DEBATE_TASK = """{task}
+
+По этой задаче уже прошёл «Отбор» (заседание «{title}»): найдено {total} кандидатов, на каждого собрано короткое досье \
+поиском в интернете. Совету переданы {n} финалистов — их досье в приложенном файле «finalisty.md».
+
+Выберите лучших для этой задачи: назовите 3–5 сильнейших из списка с обоснованием по досье и свежим данным, кого из \
+списка стоит исключить и почему, и что проверить у каждого лидера до переговоров. Досье могли ошибиться — проверяйте \
+важное поиском. Компании вне списка не добавляйте; если уверены, что пропущен явный лидер рынка, назовите его отдельно."""
 
 
 class SeriesPart(BaseModel):
@@ -1271,6 +1291,62 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             + [{"name": x["name"], "names": [], "website": "", "status": "не удалось проверить", "reason": ""}
                for x in sel.get("unchecked") or []])
         return jsonable(out)
+
+    @app.get("/api/sessions/{sid}/selection/dossiers")
+    async def selection_dossiers(sid: str) -> dict[str, Any]:
+        """«Отбор» по досье: три группы компаний с досье — для экрана итога и выбора финалистов."""
+        try:
+            d = await asyncio.to_thread(archive().load, sid)
+        except (KeyError, OSError, ValueError):
+            d = {}
+        sel = (d or {}).get("selection") or {}
+        if sel.get("method") != "dossier":
+            raise HTTPException(404, "это не «Отбор» по досье")
+        objs = {o["id"]: o for o in sel.get("objects") or []}
+        keys = ("website", "location", "kind", "products", "facts", "fit", "reason", "sources", "memory")
+
+        def card(o: dict[str, Any]) -> dict[str, Any]:
+            dd = o.get("dossier") or {}
+            return {"id": o["id"], "name": o["name"], "names": [n for n in o.get("names") or [] if n not in o["name"]][:4],
+                    **{k: dd.get(k) for k in keys}, "website": dd.get("website") or o.get("website") or "",
+                    "location": dd.get("location") or o.get("location") or "", "link": o.get("link") or "",
+                    "seed": bool(o.get("seed"))}
+        return {"groups": {g: [card(objs[i]) for i in ids if i in objs] for g, ids in (sel.get("groups") or {}).items()},
+                "stats": sel.get("dossier_stats") or {}, "pending": len(sel.get("pending") or [])}
+
+    @app.post("/api/sessions/{sid}/selection/debate")
+    async def selection_debate(sid: str, body: FinalistsRequest) -> dict[str, Any]:
+        """«Обсудить финалистов советом»: обычные «Дебаты» по задаче отбора, досье выбранных — приложенным файлом."""
+        from .. import selection as S
+        from ..attachments import load_attachment
+        arch = archive()
+        try:
+            d = await asyncio.to_thread(arch.load, sid)
+        except (KeyError, OSError, ValueError):
+            d = {}
+        sel = (d or {}).get("selection") or {}
+        if sel.get("method") != "dossier":
+            raise HTTPException(404, "это не «Отбор» по досье")
+        groups = sel.get("groups") or {}
+        known = {i for ids in groups.values() for i in ids}
+        ids = [i for i in dict.fromkeys(body.ids) if i in known] or list(groups.get("fit") or [])
+        if not ids:
+            raise HTTPException(400, "не выбрано ни одной компании")
+        pick = {**sel, "groups": {"fit": [i for i in groups.get("fit") or [] if i in ids],
+                                  "maybe": [i for i in groups.get("maybe") or [] if i in ids],
+                                  "unfit": [i for i in groups.get("unfit") or [] if i in ids]}}
+        doc = (f"# Финалисты отбора: {d.get('refined_question') or d.get('question', '')}\n\n"
+               + S.finalists_text(pick, ("fit", "maybe", "unfit")))
+        att = load_attachment(doc.encode("utf-8"), "finalisty.md")
+        old = await asyncio.to_thread(arch.request_of, sid)
+        title = await asyncio.to_thread(lambda: arch.view(sid).title_text)
+        question = DEBATE_TASK.format(task=d.get("question", "").strip(), title=title, total=sel.get("candidates") or len(known),
+                                      n=len(ids))
+        fields = ("members", "chair", "devil_advocate", "models", "extra_members", "answer_size", "mock")
+        req = RunRequest(question=question, mode="debate",
+                         **{k: old[k] for k in fields if old.get(k) not in (None, "") and k in RunRequest.model_fields})
+        new = await create_session(req, extra_atts=[att], request_extra={"finalists_of": sid, "finalists": len(ids)})
+        return {"id": new}
 
     @app.get("/api/sessions/{sid}/selection.xlsx")
     async def selection_xlsx(sid: str, weights: str = "", trust: str = "") -> Response:

@@ -45,10 +45,12 @@ MODE_NAME = {"debate": "Дебаты", "quick": "Быстро", "evaluate": "О�
 MODE_FULL = {"debate": "Подробное обсуждение", "quick": "Быстрый ответ", "evaluate": "Выбор из ваших вариантов",
              "research": "Исследование: подвопросы, проверка фактов поиском, «известно / спорно / неизвестно»",
              "creative": "Креатив: много смелых идей, ремикс и шорт-лист (названия, концепции, слоганы)",
-             "selection": "Отбор: таблица «объекты × признаки», у каждого значения — источник и цитата; ранг по весам"}
+             "selection": "Отбор: широкий поиск кандидатов и досье на каждого из интернета — подходят, под вопросом, нет"}
 # «Отбор»: свои этапы (в боте без остановок «проверьте список» — они только на сайте)
 SELECTION_STAGES = [("framing", "Рамка отбора"), ("discover", "Поиск кандидатов"), ("screen", "Отсев"),
                     ("fill", "Заполнение таблицы"), ("dispute", "Разбор спорного"), ("verdict", "Ранг и вывод")]
+SELECTION_DOSSIER_STAGES = [("framing", "Рамка отбора"), ("discover", "Поиск кандидатов"), ("dossier", "Досье"),
+                            ("verdict", "Вывод")]
 STAGE_HINT = {
     "framing": "председатель уточняет вопрос и критерии",
     "proposal": "каждая модель вслепую предлагает решение",
@@ -57,6 +59,7 @@ STAGE_HINT = {
     "vote": "модели ранжируют чужие решения",
     "factcheck": "модель с поиском проверяет факты",
     "verdict": "председатель пишет итоговое решение",
+    "dossier": "поиск в интернете по каждой компании: сайт, что делает, подходит ли и почему",
 }
 # исследование: свои названия и пояснения этапов (работа на них другая, чем в обсуждении)
 RESEARCH_STAGE = {
@@ -241,7 +244,9 @@ class Progress:
             meta += " · демо"
         lines = [head, f"❓ {esc(short_title(self.question))}", f"<i>{esc(meta)}</i>", ""]
         names = MODE_STAGE.get(self.mode, {})
-        plan = (SELECTION_STAGES if self.mode == "selection"
+        sel_plan = (SELECTION_DOSSIER_STAGES if "dossier" in self.done_stages or self.stage == "dossier"
+                    else SELECTION_STAGES)
+        plan = (sel_plan if self.mode == "selection"
                 else [(k, names[k][0] if k in names else n) for k, n in STAGES if k not in self.skipped()])
         done = sum(1 for k, _ in plan if k in self.done_stages)
         idx = next((i for i, (k, _) in enumerate(plan) if k == self.stage), None)
@@ -1356,14 +1361,21 @@ class CouncilBot:
             f = v.selection_facts
             sel = v.d.get("selection") or {}
             names = {o["id"]: o["name"] for o in sel.get("objects") or []}
-            top = [f"{r['rank']}. {esc(names.get(r['object'], ''))} — {str(r['score']).replace('.', ',')}"
-                   for r in (sel.get("ranking") or [])[:sel.get("top_n") or 12]]
             concl = (sel.get("conclusion") or {}).get("summary", "")
             short, cut = self._short_answer(concl or vd.get("why", ""))
-            lines = [f"🏆 <b>Первый в ранге: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
-                     f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
-                     "", "<i>Таблица с цитатами и ползунками весов — на сайте; Excel и отчёт — там же.</i>",
-                     "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
+            if sel.get("method") == "dossier":  # досье: группы, первые из «подходят»; лучших выбирают «Дебаты» на сайте
+                fit = [f"• {esc(names.get(i, ''))}" for i in ((sel.get("groups") or {}).get("fit") or [])[:15]]
+                lines = [f"📋 <b>Отбор: {esc(f['first'])}</b>", f"<i>кандидатов {esc(f['objects'])} · досье {esc(f['cells'])}</i>",
+                         f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Подходят:</b>", *(fit or ["—"]),
+                         "", "<i>Досье всех компаний и кнопка «Обсудить финалистов советом» — на сайте; Excel и отчёт — там же.</i>",
+                         "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
+            else:
+                top = [f"{r['rank']}. {esc(names.get(r['object'], ''))} — {str(r['score']).replace('.', ',')}"
+                       for r in (sel.get("ranking") or [])[:sel.get("top_n") or 12]]
+                lines = [f"🏆 <b>Первый в ранге: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
+                         f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
+                         "", "<i>Таблица с цитатами и ползунками весов — на сайте; Excel и отчёт — там же.</i>",
+                         "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
             key = key_of(stem)
             fmt = available_formats()[0]
             kb = {"inline_keyboard": [  # голосования у «Отбора» нет — без кнопки «Голоса»

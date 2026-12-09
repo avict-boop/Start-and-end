@@ -313,6 +313,22 @@ def _selection(stage: str, who: str, meta: dict[str, Any], text: str) -> dict[st
             return bool(m) and int(m.group(1)) % 3 == 0
         return {"items": [{"n": int(n), "verdict": "yes" if knows(nm) else "unknown",
                            "knows": "демо: контрактный производитель" if knows(nm) else ""} for n, nm in rows]}
+    if stage == "dossier":  # демо: завод 8 — перепродавец, каждый пятый — данных мало, остальные подходят
+        rows = _re.findall(r"(?m)^(\d+)\. (.+?)(?: \(also| — |$)", text.split("Companies:")[-1].split("\n\nFor each")[0])
+        out = []
+        for n, nm in rows:
+            m = _re.search(r"(\d+)", nm)
+            i = int(m.group(1)) if m else 0
+            site = f"https://plant{i}.example.com" if i else ""
+            fit = "no" if i == 8 else "partly" if i and i % 5 == 0 else "yes" if i else "unknown"
+            out.append({"n": int(n), "name": nm.strip(), "website": site, "location": "Китай",
+                        "kind": "перепродавец" if i == 8 else "контрактный производитель",
+                        "products": "софтгели, таблетки" + (", порошки" if i % 2 else ""),
+                        "facts": f"мощность {10 * i} млрд капсул в год (2024), GMP" if i else "",
+                        "fit": fit, "reason": {"no": "перепродаёт, своего завода нет", "partly": "OEM не подтверждён",
+                                               "yes": "сам производит, работает по OEM/ODM"}.get(fit, "не найдено"),
+                        "sources": [f"{site}/about"] if site else []})
+        return {"items": out}
     if stage == "screen_confirm":
         return {"items": [{"n": int(n), "exclude": True, "why": "демо"} for n in _re.findall(r"(?m)^(\d+)\. ", text)]}
     if stage == "screen":
@@ -349,6 +365,11 @@ def _selection(stage: str, who: str, meta: dict[str, Any], text: str) -> dict[st
     if stage == "dispute":
         keys = _re.findall(r"^(O\d+:A\d+) — ", text, _re.M) or _re.findall(r"^(A\d+) «", text, _re.M)
         return {"items": [{"key": k, "choice": "a", "reason": "цитата на странице отчёта (демо)"} for k in keys]}
+    if stage == "conclusion" and "no scoring table" in text:
+        return {"summary": "**Демо-вывод.** Список широкий: большинство найденных — контрактные производители с "
+                           "подтверждённым OEM; сильнее всего выглядят заводы с наибольшей мощностью. Под вопросом — "
+                           "те, у кого OEM не подтверждён.", "next_steps": ["Обсудить финалистов советом (демо)"],
+                "risks": ["Демо-данные"]}
     if stage == "conclusion":
         return {"summary": "**Демо-вывод.** Первым идёт завод с наибольшей подтверждённой мощностью; у остальных "
                            "часть ячеек не подтверждена.", "next_steps": ["Запросить сертификаты с номерами (демо)"],

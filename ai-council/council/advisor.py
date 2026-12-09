@@ -57,13 +57,15 @@ MODE_PICK_RULES = {
                  "one or two authors (they study the landscape), the rest stay independent so ideas do not anchor on "
                  "what search found; otherwise no search; (h) a cheaper lineup is usually fine: creativity does not scale "
                  "with price."),
-    "selection": ("SELECTION mode (compare many objects attribute by attribute; every cell is backed by a verbatim quote "
-                  "found by the program on a downloaded page). The chair frames the table and writes a short conclusion: "
-                  "strong reasoning and strict JSON, a large max_out is NOT needed. The two CHEAPEST members fill the "
-                  "table from page texts (long context, careful extraction, strict JSON, good with Chinese/foreign "
-                  "text) — prefer inexpensive models with long context here; reasoning depth matters little. Judges of "
-                  "disputed cells (chair + others) need careful reading. Search is done by the fact-check model, not by "
-                  "authors: no web search for members is needed."),
+    "selection": ("SELECTION mode = a WIDE candidate list, not the final choice: many search engines find candidates, "
+                  "duplicates are merged, then one web-search model writes a short dossier on each company (site, what "
+                  "it does, fits the task or not and why) and sorts them into fit / unclear / no. The chair frames the "
+                  "task and writes a short conclusion: strong reasoning and strict JSON, a large max_out is NOT needed. "
+                  "Members are used only if the user then presses «discuss finalists» (a normal debate on the list). "
+                  "Mode choice: the task asks for a LIST or catalogue (\"find 60–80 factories\", a market map) -> "
+                  "selection; it asks for THE BEST few and the market is small or well known -> debate (with web "
+                  "search for authors); the best few from a large or unknown market -> selection first, then the debate "
+                  "on its finalists — say so in the reason."),
 }
 
 # Что нужно ролям в каждом режиме — это видит советник (и правила ниже)
@@ -84,11 +86,12 @@ MODE_ROLES = {
                  "разным направлениям, критика «да, и…», ремикс, голосование по силе лучших идей, итог — шорт-лист из "
                  "всех вариантов. Без поиска и проверки фактов. Ценнее всего разнообразие моделей разных "
                  "разработчиков и хорошее чувство языка; председателю — вкус и аккуратная сборка шорт-листа."),
-    "selection": ("Отбор: сравнить много объектов (заводы, поставщики, продукты) по признакам. Председатель задаёт "
-                  "рамку и пишет короткий вывод по таблице; две самые дешёвые модели заполняют ячейки по скачанным "
-                  "страницам (длинный контекст, аккуратность, строгий JSON, понимание китайского и других языков); "
-                  "спорные ячейки решают председатель и другие участники; ищет модель проверки фактов. Подходит, когда "
-                  "в задании список объектов или нужно найти и сравнить кандидатов."),
+    "selection": ("Отбор: широкий список, а не решение. Поисковики разных компаний находят кандидатов, дубли "
+                  "склеиваются, на каждую компанию модель с поиском пишет короткое досье (сайт, что делает, подходит "
+                  "ли и почему) — группы «подходят / под вопросом / не подходят». Председатель задаёт рамку и пишет "
+                  "короткий вывод. Лучших выбирают «Дебаты» по кнопке «Обсудить финалистов советом». Когда что: нужен "
+                  "список или каталог («найти 60–80 заводов») — Отбор; нужны 3–5 лучших на небольшом известном рынке — "
+                  "Дебаты с поиском; лучшие на большом или незнакомом рынке — Отбор, затем Дебаты по финалистам."),
 }
 ROLE_TEXT = {"chair": "председатель", "member": "участник", "devil": "адвокат дьявола"}
 BASIS = ("catalog", "history", "reviews", "knowledge")

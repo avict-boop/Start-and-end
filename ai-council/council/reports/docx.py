@@ -798,10 +798,10 @@ class _Report:
         if v.is_selection:  # «Отбор»: первый в ранге, объекты, подтверждённые ячейки
             f = v.selection_facts
             n = len(v.members)
-            cell(t.cell(0, 0), "ПЕРВЫЙ В РАНГЕ", f"◆ {f['first']}")
+            cell(t.cell(0, 0), f.get("k_first", "Первый в ранге").upper(), f"◆ {f['first']}")
             _cell_shade(t.cell(0, 0), self.theme["dec_soft"])
-            cell(t.cell(0, 1), "ОБЪЕКТОВ", f["objects"])
-            cell(t.cell(0, 2), "ЯЧЕЙКИ ТАБЛИЦЫ", f["cells"])
+            cell(t.cell(0, 1), f.get("k_objects", "Объектов").upper(), f["objects"])
+            cell(t.cell(0, 2), f.get("k_cells", "Ячейки таблицы").upper(), f["cells"])
             cell(t.cell(0, 3), "СОВЕТ", f"{n} {_plural(n, 'модель', 'модели', 'моделей')}", v.mode)
             if full:
                 cell(t.cell(1, 0), "ДАТА", v.date)

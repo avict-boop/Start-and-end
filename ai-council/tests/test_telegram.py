@@ -733,5 +733,5 @@ def test_selection_mode_in_bot_without_review_stops(env):
 
     asyncio.run(scenario())
     texts = "\n".join(fake.texts() + [b.get("text", "") for m, b in fake.calls if m == "editMessageText"])
-    assert "Первый в ранге" in texts and "Первая группа" in texts
-    assert "Заполнение таблицы" in texts or "Ранг и вывод" in texts
+    assert "Отбор: подходят" in texts and "Подходят:" in texts and "Обсудить финалистов советом" in texts
+    assert "Досье" in texts

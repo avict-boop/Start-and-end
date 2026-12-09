@@ -181,6 +181,13 @@ class SelectionConfig(BaseModel):
     # С чего начать: find — найти кандидатов с нуля; check — только проверить список из задания; extend — список
     # из задания плюс поиск тех, кого в нём нет; auto — есть список (3+ объектов) → check, нет → find
     start: Literal["auto", "find", "check", "extend"] = "auto"
+    # Как проверять найденных: dossier — короткое досье на компанию одним поиском в интернете (сайт, где, что делает,
+    # подходит ли под условия и почему, ссылки) и три группы «подходят / под вопросом / нет»; лучших выбирают «Дебаты»
+    # по этому списку. table — прежний путь: отсев по страницам, эксперты, таблица признаков с цитатами и ранг формулой
+    # (разбор 09.12: 254 строки таблицы за $17, подтверждено 55% ячеек, первое место — из-за ошибки единиц)
+    method: Literal["dossier", "table"] = "dossier"
+    dossier_model: str = ""   # кто собирает досье (модель с поиском); пусто — модель поиска
+    dossier_batch: int = Field(default=4, ge=1, le=8)  # компаний в одном запросе: поиск по каждой отдельно
     max_attributes: int = Field(default=12, ge=3, le=20)       # признаков в таблице не больше
     # Поиск кандидатов: направлений в первом круге, кандидатов на направление, кругов (второй — новые направления,
     # если список по оценке «повторных поимок» полон меньше чем на saturation), предел списка
@@ -484,7 +491,7 @@ RESEARCH_TUNABLE = ("lenses", "arbitration", "missions", "arbitration_claims", "
                     "summary_conflicts", "summary_recheck", "summary_recheck_max", "summary_authors", "authors", "chair_search")
 
 
-SELECTION_TUNABLE = ("start", "max_attributes", "angles", "per_angle", "rounds", "saturation", "max_candidates",
+SELECTION_TUNABLE = ("start", "method", "dossier_model", "dossier_batch", "max_attributes", "angles", "per_angle", "rounds", "saturation", "max_candidates",
                      "scouts_skip", "screen_by", "screen_chars", "scouts_required_only", "discover_search_model",
                      "shortlist_only_pass", "expert", "expert_model", "experts", "reuse_sessions", "discover_by", "discover_engine", "discover_engines", "discover_models", "scouts", "search_uses",
                      "search_results", "search_reasoning", "discover_waves", "lists", "list_chars", "list_reader", "second_read", "judges_on_demand", "skip_neutral_disputes",

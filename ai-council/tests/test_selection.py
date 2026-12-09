@@ -119,6 +119,7 @@ def test_value_of_information_names_cells_that_change_the_first_group():
 def _council(start="auto", **sel):
     cfg = make_cfg().model_copy(update={"mode": "selection"})
     cfg.selection.start = start
+    cfg.selection.method = "table"  # прежний путь (отсев, таблица, ранг); досье — tests/test_dossier.py
     for k, v in sel.items():
         setattr(cfg.selection, k, v)
     return Council(cfg, MockClient(delay=0), link_checker=mock_pages)

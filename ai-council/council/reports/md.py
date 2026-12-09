@@ -64,7 +64,8 @@ def _head(v: View, kind: str) -> list[str]:
 def _keyfacts(v: View) -> list[str]:
     if v.is_selection:
         f = v.selection_facts
-        return ["| Первый в ранге | Объектов | Ячейки таблицы | Совет |", "|---|---|---|---|",
+        return [f"| {f.get('k_first', 'Первый в ранге')} | {f.get('k_objects', 'Объектов')} | {f.get('k_cells', 'Ячейки таблицы')} | Совет |",
+                "|---|---|---|---|",
                 f"| **{_cell(f['first'])}** | {f['objects']} | {f['cells']} | {len(v.members)} моделей, {_cell(v.mode)} |", ""]
     w = v.winner
     a = v.agreement

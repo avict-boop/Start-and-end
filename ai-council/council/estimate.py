@@ -258,6 +258,9 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
     else:
         cands = min(sc.max_candidates or 10**6, int(sc.angles * sc.per_angle * 0.5) + objects)
         deep = min(sc.shortlist or sc.max_deep or cands, max(objects, int(cands * 0.5)))
+    table = sc.method != "dossier"  # досье: без отсева, экспертов, таблицы и споров — поиск по каждой компании
+    if not table:
+        deep = 0
     est = Estimate(learned_from=int((lengths or {}).get("sessions") or 0),
                    lengths={"proposal": 0, "revision": 0, "verdict": 1500}, question_tokens=q)
     members = cfg.active_members
@@ -297,7 +300,7 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
                 2500 + (4000 if sc.search_reasoning in ("medium", "high", "default") else 1500))
     add(chair, 1, 4000 + deep * 350, 1500)              # вывод
     sites_row = None
-    if start != "check" and sc.screen and sc.screen_by == "pages" and sc.discover_by == "scouts":
+    if table and start != "check" and sc.screen and sc.screen_by == "pages" and sc.discover_by == "scouts":
         # поиск официальных сайтов у «не выяснено» без своего сайта: Perplexity Sonar, пачки по 5 (найденное во
         # вход не идёт — платится короткий запрос и плата за поиск)
         p2 = price_of("perplexity/sonar") or price_of(sc.search_model or cfg.fact_check.model)
@@ -306,7 +309,7 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
         sites_row = MemberEstimate("поиск сайтов", "perplexity/sonar", calls2, calls2 * inp2, calls2 * out2,
                                    (calls2 * (inp2 * p2.prompt + out2 * p2.completion + p2.request)) if p2 else None)
     expert_rows: list[MemberEstimate] = []
-    if start != "check" and sc.screen and sc.expert:  # эксперты по памяти: пачки по 80 названий
+    if table and start != "check" and sc.screen and sc.expert:  # эксперты по памяти: пачки по 80 названий
         e_calls, e_in, e_out = -(-cands // 80), 2500 + 80 * 45, 80 * 30 + 2000
         for mid in sc.experts:
             mem = next((m for m in members if m.model == mid), None)
@@ -320,7 +323,7 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
         if not sc.experts:
             ex = next((m for m in members if m.name == sc.expert_model), None) or chair
             add(ex, e_calls, e_in, e_out)
-    if start != "check" and sc.screen and sc.screen_by == "pages" and fillers:  # отсев по скачанным страницам
+    if table and start != "check" and sc.screen and sc.screen_by == "pages" and fillers:  # отсев по скачанным страницам
         add(fillers[0], -(-cands // sc.screen_batch), 1500 + sc.screen_batch * sc.screen_chars // 3, 400 * sc.screen_batch)
     page_in = int(sc.object_chars // 3 * 0.8) + 1800     # страницы без повторов (меню, подвалы) — примерно −20%
     for i, m in enumerate(fillers):                      # второе прочтение — примерно у 60% объектов («где нужно»)
@@ -333,6 +336,8 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
         if m.name not in tokens:
             continue
         calls, inp, outp = tokens[m.name]
+        if not calls:
+            continue
         p = price_of(m.model)
         out.append(MemberEstimate(m.name, m.model, calls, inp, outp,
                                   (inp * p.prompt + outp * p.completion + fees.get(m.name, 0.0)) if p else None))
@@ -356,15 +361,27 @@ def estimate_selection(cfg: CouncilConfig, pricing: dict[str, Price], *, questio
             fee = 0.0 if ppx else searches * sc.search_uses * sc.search_results * 0.004
             out.append(MemberEstimate(scout_name(mid), mid, searches, searches * inp, searches * outp,
                                       (searches * (inp * p.prompt + outp * p.completion + p.request) + fee) if p else None))
-    screen_search = sc.screen and sc.screen_by == "search"
+    screen_search = table and sc.screen and sc.screen_by == "search"
     s_calls = (0 if start == "check" else sc.angles + (2 if sc.rounds > 1 else 0)
                + (-(-cands // sc.screen_batch) if screen_search else 0)
                ) + deep
     s_in = s_calls * (2000 + min(q, 3000))  # у модели поиска (Perplexity) найденное не идёт во вход — поиск встроен
     s_out = s_calls * 2200
     p = price_of(search_model)
-    out.append(MemberEstimate(FACT_CHECKER, search_model, s_calls, s_in, s_out,
-                              (s_in * p.prompt + s_out * p.completion + s_calls * p.request) if p else None))
+    if s_calls:
+        out.append(MemberEstimate(FACT_CHECKER, search_model, s_calls, s_in, s_out,
+                                  (s_in * p.prompt + s_out * p.completion + s_calls * p.request) if p else None))
+    if not table:  # досье: пачки по dossier_batch компаний, поиск по каждой
+        dm = sc.dossier_model or search_model
+        pd = price_of(dm)
+        b = sc.dossier_batch
+        d_calls = -(-cands // b)
+        ppx = dm.startswith("perplexity/")
+        d_in = 1800 + (0 if ppx else b * 5 * 1500)  # у Perplexity найденное во вход не идёт
+        d_out = 650 * b
+        fee = 0.0 if ppx else b * 5 * 0.004       # плата OpenRouter за результаты поиска
+        out.append(MemberEstimate("досье", dm, d_calls, d_calls * d_in, d_calls * d_out,
+                                  (d_calls * (d_in * pd.prompt + d_out * pd.completion + pd.request + fee)) if pd else None))
     est.members = out
     return est
 

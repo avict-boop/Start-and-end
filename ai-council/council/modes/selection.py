@@ -737,7 +737,8 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     c._emit("labels", labels={FACT_CHECKER: search_label(c)})  # на экране — «поиск · Sonar Pro», а не «факт-чек»
     for st in ("discover", "screen", "sources", "lists"):  # свой предел поиска: найденное идёт модели на вход
         c.stage_search_limits[st] = (sc.search_uses, sc.search_results)
-    c.stage_search_limits["sites"] = (SITES_BATCH, 3)  # поиск сайтов: по поиску на компанию, нужна первая ссылка
+    c.stage_search_limits["sites"] = (SITES_BATCH, 3)
+    c.stage_search_limits["dossier"] = (sc.dossier_batch, 5)  # досье: поиск по каждой компании пачки  # поиск сайтов: по поиску на компанию, нужна первая ссылка
     c._emit("stage", stage="framing", title="Рамка отбора: кто кандидат, признаки и веса, где искать")
     start0 = sc.start
     try:
@@ -773,7 +774,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     if not attrs:
         raise S.CouncilError("в рамке не осталось признаков — нечего сравнивать")
     top_n = sc.top_n or frame.top_n or 12  # первая группа: из настроек, из задания, иначе 12
-    c._emit("selection_frame", frame=frame.model_dump(), start=start, seeds=len(seeds))
+    c._emit("selection_frame", frame=frame.model_dump(), start=start, seeds=len(seeds), method=sc.method)
     log.info("%sотбор: старт %s, признаков %d, объектов в задании %d", c._tag, start, len(attrs), len(seeds))
 
     # 2. Поиск кандидатов
@@ -800,11 +801,16 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         c._emit("candidates_cut", shown=len(entities), cut=cut, limit=cap_c)
     if start in ("find", "extend"):
         dec = gate(c, "candidates", {"items": entities, "completeness": found_meta.get("completeness"), "cut": cut,
-                                     "groups": S.group_hints(entities)})
+                                     "groups": S.group_hints(entities),
+                                     **({"dossier": {"per": dossier_price(c)}} if sc.method == "dossier" else {})})
         dec = remap_decision(dec, entities)
         if dec and dec.get("merge"):
             entities = S.merge_entities(entities, dec["merge"])
         entities = apply_list_edits(entities, dec)
+
+    if sc.method == "dossier":  # досье на компанию одним поиском; лучших выбирают «Дебаты» по этому списку
+        return await run_dossier(c, question, frame, start, entities, over, cap_c, found_meta,
+                                 followup_of=followup_of, started=started, t0=t0)
 
     # 3. Отсев
     excluded: list[dict[str, Any]] = []
@@ -2167,3 +2173,225 @@ def rerank(sel: dict[str, Any], weights: dict[str, float] | None = None, use_tru
                        if (t := " · ".join(x for x in (S.origin_label(o), S.agree_label(o)) if x))},
             "weights": {a.id: a.weight for a in attrs}}
 
+
+
+# ------------------------------------------------------------------------------------------------ досье
+
+def dossier_member(c: Council) -> MemberConfig:
+    """Кто собирает досье: модель из настроек (с поиском OpenRouter, если своего нет) или модель поиска."""
+    sc = c.cfg.selection
+    if not sc.dossier_model:
+        return searcher(c)
+    c.stats.setdefault(FACT_CHECKER, MemberStats())
+    fc = c.cfg.fact_check
+    return MemberConfig(name=FACT_CHECKER, model=sc.dossier_model, max_tokens=max(fc.max_tokens, 8000),
+                        temperature=0.1, reasoning_effort="none")
+
+
+def _name_tokens(e: dict[str, Any]) -> list[str]:
+    """Слова названия, по которым страница узнаёт компанию: самое длинное слово каждого имени (без «Co», «Ltd»)."""
+    stop = {"co", "ltd", "inc", "llc", "corp", "corporation", "company", "group", "limited", "the", "kk", "gmbh",
+            "株式会社", "有限公司", "co.,", "ltd."}
+    out = []
+    for n in [e.get("name") or "", *(e.get("names") or [])]:
+        words = [w for w in re.split(r"[\s,.()（）/&·-]+", S.plain(n)) if w and w not in stop]
+        if words:
+            w = max(words, key=len)
+            if len(w) >= 3 and w not in out:
+                out.append(w)
+    return out
+
+
+def dossier_price(c: Council) -> float:
+    """Примерная цена досье одной компании (для остановки «Кандидаты»): по каталогу цен, иначе — как у Sonar Pro."""
+    sc = c.cfg.selection
+    m = dossier_member(c).model
+    p = c.pricing.get(m)
+    b = sc.dossier_batch
+    if p is None:
+        return 0.014
+    ppx = m.startswith("perplexity/")
+    inp, out = 1800 + (0 if ppx else b * 5 * 1500), 650 * b
+    return round((inp * p.prompt + out * p.completion + p.request + (0 if ppx else b * 5 * 0.004)) / b, 4)
+
+
+async def check_dossier_links(c: Council, ents: list[dict[str, Any]]) -> dict[str, int]:
+    """Бесплатная проверка «подходит»: ссылки досье открываются и на странице есть название компании. Ни одна не
+    открылась — «под вопросом» (ссылки могли быть выдуманы); открылась, а названия нет — только пометка."""
+    urls: dict[str, list[str]] = {}
+    for e in ents:
+        d = e.get("dossier") or {}
+        xs = [u for u in [*(d.get("sources") or [])[:2], d.get("website") or e.get("website") or ""] if u]
+        urls[e["id"]] = list(dict.fromkeys(xs))[:3]
+    allu = [u for xs in urls.values() for u in xs]
+    if not allu or not c.link_checker:
+        return {"checked": 0, "dead": 0, "no_name": 0}
+    pages = await fetch_pages(c, allu, browser=False)
+    n = {"checked": 0, "dead": 0, "no_name": 0}
+    for e in ents:
+        xs = urls.get(e["id"]) or []
+        if not xs:
+            continue
+        n["checked"] += 1
+        opened = [pages.get(u) or {} for u in xs if (pages.get(u) or {}).get("text")]
+        if not opened:
+            e["link"] = "dead"
+            n["dead"] += 1
+            continue
+        toks = _name_tokens(e)
+        if toks and not any(t in p["text"] for p in opened for t in toks):
+            e["link"] = "no_name"
+            n["no_name"] += 1
+        else:
+            e["link"] = "ok"
+    return n
+
+
+async def collect_dossiers(c: Council, frame: S.SelectionFrame, ents: list[dict[str, Any]]) -> int:
+    """Досье пачками по dossier_batch: одна модель с поиском, поиск по каждой компании. Возвращает, сколько собрано."""
+    sc = c.cfg.selection
+    who = dossier_member(c)
+    order = stable(ents)
+    batches = [order[k:k + sc.dossier_batch] for k in range(0, len(order), sc.dossier_batch)]
+    sem = asyncio.Semaphore(max(2, sc.parallel * 2))
+    prog = {"done": 0, "total": len(order)}
+    c._emit("progress", stage="dossier", unit="компаний", **prog)
+
+    async def one(b: list[dict[str, Any]]) -> int:
+        async with sem:
+            try:
+                r = await c._ask(who, "dossier", S.dossier_prompt(frame, b), S.Dossiers, meta=bmeta(b),
+                                 web_search=True, max_tokens=900 * len(b) + 1500)
+            except (BudgetExceeded, OutOfCredits):
+                raise
+            except (ProviderError, InvalidResponse) as err:
+                if not _soft(err):
+                    raise
+                log.warning("%sдосье не собраны (%d компаний): %s", c._tag, len(b), err)
+                return 0
+            finally:
+                prog["done"] += len(b)
+                c._emit("progress", stage="dossier", unit="компаний", **prog)
+        got = 0
+        for it in r.items:
+            e = b[it.n - 1] if 1 <= it.n <= len(b) and (not it.name or _match_entity(it.name, [b[it.n - 1]])) else None
+            e = e or (_match_entity(it.name, b) if it.name else None)
+            if e is None or e.get("dossier"):
+                continue
+            d = it.model_dump(exclude={"n"})
+            if d["website"] and (not S.site_of(d["website"]) or S.weak_source(d["website"])):
+                d["website"] = ""
+            e["dossier"] = d
+            if d["website"] and not own_site(e):
+                e["website"] = d["website"]
+            if d["location"] and not e.get("location"):
+                e["location"] = d["location"]
+            got += 1
+        return got
+
+    total = 0
+    for r in await asyncio.gather(*(one(b) for b in batches), return_exceptions=True):
+        if isinstance(r, BaseException):
+            raise r
+        total += r
+    return total
+
+
+def dossier_group(e: dict[str, Any]) -> str:
+    d = e.get("dossier") or {}
+    fit = d.get("fit") or "unknown"
+    if fit == "no":
+        return "maybe" if e.get("seed") else "unfit"  # ваш список не выбрасываем — «под вопросом» с причиной
+    if fit == "yes" and not d.get("memory") and e.get("link") != "dead":
+        return "fit"
+    return "maybe"
+
+
+async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start: str, entities: list[dict[str, Any]],
+                      over: list[dict[str, Any]], cap_c: int, found_meta: dict[str, Any], *, followup_of: str,
+                      started: str, t0: float) -> SessionResult:
+    sc = c.cfg.selection
+    chair = c.cfg.member(c.cfg.chair)
+    attrs = frame.attributes
+    from .. import registry as R
+    market = R.market_of(question)
+    known = R.fill_sites(c.cfg.runs_dir, market, entities)  # сайт уже известен — досье ищет точнее
+    if known:
+        log.info("%sотбор: сайты %d кандидатов взяты из реестра рынка", c._tag, known)
+    R.history(c.cfg.runs_dir, market, entities, getattr(c, "session_id", "") or "")
+    who = dossier_member(c)
+    c._emit("stage", stage="dossier", title=f"Досье: {len(entities)} {_obj_word(len(entities))}, поиск в интернете по "
+                                            f"каждой компании ({model_title(who.model)})")
+    got = await collect_dossiers(c, frame, entities)
+    for e in entities:
+        if not e.get("dossier"):
+            e["dossier"] = {"fit": "unknown", "reason": "досье не собрано: поиск не ответил", "sources": []}
+    entities, n_site = S.merge_by_site(entities)  # одна компания под разными названиями — один сайт
+    if n_site:
+        log.info("%sотбор: по общему сайту склеено %d карточек", c._tag, n_site)
+    for e in entities:
+        e.setdefault("dossier", {"fit": "unknown", "reason": "досье не собрано", "sources": []})
+    fit0 = [e for e in entities if (e.get("dossier") or {}).get("fit") == "yes"]
+    links = await check_dossier_links(c, fit0)
+    if links["dead"]:
+        c._emit("warning", stage="dossier", member="",
+                text=f"досье: у {links['dead']} компаний с «подходит» ни одна ссылка не открылась — «под вопросом»")
+    groups: dict[str, list[str]] = {"fit": [], "maybe": [], "unfit": []}
+    status_of = {"fit": "fit", "maybe": "unknown", "unfit": "unfit"}
+    for e in sorted(entities, key=lambda e: (-evidence(e), e["name"].lower())):
+        g = dossier_group(e)
+        groups[g].append(e["id"])
+        d = e["dossier"]
+        e["status"] = "likely" if g == "maybe" and d.get("fit") in ("yes", "partly") else status_of[g]
+        e["reason"] = d.get("reason") or ""
+    if start != "check":
+        n_reg = R.update(c.cfg.runs_dir, market, _task_keys(question), getattr(c, "session_id", "") or "", entities)
+        log.info("%sреестр рынка «%s»: обновлено %d компаний", c._tag, market, n_reg)
+    mem = sum(1 for e in entities if (e.get("dossier") or {}).get("memory"))
+    stats = {"total": len(entities), "searched": got - mem if got >= mem else got, "memory": mem,
+             "fit": len(groups["fit"]), "maybe": len(groups["maybe"]), "unfit": len(groups["unfit"]), **links}
+    log.info("%sотбор по досье: собрано %d из %d; подходят %d, под вопросом %d, нет %d", c._tag, got, len(entities),
+             stats["fit"], stats["maybe"], stats["unfit"])
+    pending = [{"id": e["id"], "name": e["name"], "website": e.get("website") or "",
+                "reason": f"не проверялся: за пределом «Кандидатов всего» ({cap_c})"} for e in over]
+    keep = [e for e in entities if e["id"] in set(groups["fit"]) | set(groups["maybe"]) | set(groups["unfit"])]
+    sel = {"method": "dossier", "frame": frame.model_dump(), "start": start, "attributes": [a.model_dump() for a in attrs],
+           "objects": keep, "groups": groups, "table": {}, "ranking": [], "top_n": 0, "sensitivity": [], "voi": [],
+           "excluded": [{"id": e["id"], "name": e["name"], "reason": e.get("reason") or ""}
+                        for e in keep if e["id"] in groups["unfit"]],
+           "unchecked": [], "pending": pending, "experts": [], "candidates": len(entities), "discovery": found_meta,
+           "fillers": [], "sources": [], "stats": {}, "dossier_stats": stats, "dossier_model": who.model,
+           "settings": sc.model_dump()}
+    c._emit("dossiers", groups={k: len(v) for k, v in groups.items()}, stats=stats)
+    c._emit("stage", stage="verdict", title="Вывод председателя по списку")
+    byid = {e["id"]: e for e in keep}
+
+    def lines(g: str, limit: int) -> str:
+        return "\n".join(f"- {byid[i]['name']}: {S.dossier_line(byid[i].get('dossier') or {}, 300)}"
+                         for i in groups[g][:limit])
+    conclusion = None
+    try:
+        conclusion = await c._ask(
+            chair, "conclusion",
+            S.dossier_conclusion_prompt(frame, lines("fit", 60), lines("maybe", 30),
+                                        f"Found {len(entities)} candidates: fit {stats['fit']}, unclear {stats['maybe']}, "
+                                        f"do not fit {stats['unfit']}.", c.cfg.answer_size == "brief"),
+            S.Conclusion, meta=META, max_tokens=6000)
+    except (ProviderError, InvalidResponse) as e:
+        if not _soft(e):
+            raise
+        c.stats.setdefault(chair.name, MemberStats()).failures.append(f"verdict: {e}")
+        c._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
+    verdict = Verdict(winner="", final_answer=S.dossier_report_md(sel, conclusion),
+                      why=(conclusion.summary if conclusion else
+                           f"Подходят {stats['fit']}, под вопросом {stats['maybe']}, не подходят {stats['unfit']}."),
+                      risks=conclusion.risks if conclusion else [])
+    sel["conclusion"] = conclusion.model_dump() if conclusion else None
+    c._emit("verdict", verdict=verdict, ideas=[])
+    return SessionResult(
+        question=question, refined_question=frame.refined_question or question, criteria=[a.name for a in attrs],
+        mode="selection", authors={}, initial_proposals={}, proposals={}, critiques={}, ballots={}, tally=[],
+        verdict=verdict, stats=c.stats, transcript=c.transcript, started_at=started,
+        duration_s=round(time.monotonic() - t0, 1), attachments=[a.meta() for a in c.attachments],
+        image_notes=dict(c.image_notes), image_notes_by=c.image_notes_by, followup_of=followup_of,
+        thread=c.history, chair_proposed=False, requirements=c.requirements, selection=sel)

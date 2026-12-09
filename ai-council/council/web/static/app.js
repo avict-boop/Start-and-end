@@ -63,7 +63,7 @@ const MODE_HINT = {
   quick: "Быстрый ответ: решения и голосование, без критики.",
   evaluate: "Выбор из ваших вариантов: совет их обсуждает и выбирает лучший.",
   research: "Исследование: подвопросы и углы зрения, проверка утверждений всех вариантов поиском, итог «известно / спорно / неизвестно» с источниками.",
-  selection: "Отбор: таблица «объекты × признаки»; у каждого значения — источник и дословная цитата, которую программа нашла на странице; ранг по вашим весам.",
+  selection: "Отбор: широкий поиск кандидатов и короткое досье на каждого из интернета — подходят, под вопросом, не подходят. Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Дебаты».",
   creative: "Креатив: у каждой модели своя творческая роль, много смелых идей, критика «да, и…», ремикс и шорт-лист из всех вариантов. Поиск по желанию — изучить конкурентов и существующие решения; проверки фактов нет.",
 };
 const MODE_NAME = { debate: "Подробное обсуждение", quick: "Быстрый ответ", evaluate: "Выбор из вариантов", research: "Исследование", creative: "Креатив", selection: "Отбор" };
@@ -1718,6 +1718,10 @@ function stagePlan(s) {
     return plan.map(([k, t]) => [k, RESEARCH_STAGE[k] ? RESEARCH_STAGE[k][0] : t]);
   }
   if (s.mode === "creative") return plan.map(([k, t]) => [k, CREATIVE_STAGE[k] ? CREATIVE_STAGE[k][0] : t]);
+  if (s.mode === "selection" && (s.selMethod === "dossier" || s.stageTitle.dossier)) {  // досье: рамка, поиск, досье, вывод
+    const check = s.selFrame && !s.stageTitle.discover && (s.stageTitle.dossier || s.doneStages.has("dossier"));
+    return Object.entries(SEL_STAGE_DOSSIER).filter(([k]) => !(check && k === "discover")).map(([k, v]) => [k, v[0]]);
+  }
   if (s.mode === "selection") {  // свои этапы: рамка, поиск, отсев, заполнение, спорное, ранг
     const check = s.selFrame && !s.stageTitle.discover && (s.stageTitle.fill || s.doneStages.has("fill"));
     return Object.entries(SEL_STAGE).filter(([k]) => !(check && ["discover", "screen"].includes(k))
@@ -2296,7 +2300,10 @@ function renderVerdict(s) {
     : (p && p.title ? p.title : `Вариант ${v.winner}`);
   const row = s.tally && s.tally.find((r) => r.label === v.winner);
   const firsts = row && row.ballots ? `${row.first_places} из ${row.ballots} ${plural(row.ballots, "голоса", "голосов", "голосов")} за первое место` : "";
-  if (s.mode === "selection") {
+  if (s.mode === "selection" && s.selMethod === "dossier") {
+    const g = (s.selDossiers || {}).groups || {};
+    $("vSub").textContent = `подходят ${g.fit || 0} · под вопросом ${g.maybe || 0} · не подходят ${g.unfit || 0}`;
+  } else if (s.mode === "selection") {
     const r = s.selRank || {};
     $("vSub").textContent = [v.winner ? `первым в ранге — ${v.winner}` : "", r.stats ? `подтверждено цитатой ${(r.stats.document || 0) + (r.stats.official || 0) + (r.stats.secondary || 0)} из ${r.stats.total} ячеек` : ""].filter(Boolean).join(" · ");
   } else if (s.mode === "research") {
@@ -2330,11 +2337,13 @@ function renderVerdict(s) {
   if (tie) warns.push(`Варианты ${s.coLeaders.join(", ")} набрали одинаково — по голосам их не различить${s.coLeaders.includes(v.winner) ? `; председатель выбрал ${v.winner}` : ""}.`);
   $("vAgreeWarn").hidden = !warns.length;
   $("vAgreeWarn").innerHTML = warns.map(esc).join("<br>");
-  const selCut = s.mode === "selection" ? String(v.final_answer || "").search(/^#{2,4}\s+Ранг[\s(]/m) : -1;
+  const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"
+    ? String(v.final_answer || "").search(/^#{2,4}\s+(Подходят|Под вопросом|Не подходят) \(/m)
+    : String(v.final_answer || "").search(/^#{2,4}\s+Ранг[\s(]/m);
   $("vAnswer").innerHTML = md(selCut > 0 ? v.final_answer.slice(0, selCut) : v.final_answer);
   $("vSelFull").hidden = selCut <= 0;
   $("vSelFull").innerHTML = selCut > 0 ? `<summary><svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>Полный отчёт
-      <small>ранг, устойчивость, карточки объектов с источниками и цитатами</small></summary><div class="md answer">${md(v.final_answer.slice(selCut))}</div>` : "";
+      <small>${s.selMethod === "dossier" ? "все группы таблицами, не вошедшие в предел" : "ранг, устойчивость, карточки объектов с источниками и цитатами"}</small></summary><div class="md answer">${md(v.final_answer.slice(selCut))}</div>` : "";
   renderResearch(s);
   renderSelection(s);
 
