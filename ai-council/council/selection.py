@@ -1191,7 +1191,14 @@ def _num(raw: str, decimal_comma: bool = False) -> float | None:
 
 
 UNIT_KIND = [
-    ("money", r"юан|yuan|rmb|cny|¥|\$|usd|руб|rub|eur|€|元|долл|dollar"),
+    # 05.12: «422 млрд иен/год» (выручка LION) не узнавалась как деньги и легла в колонку «число отзывов» — шкала
+    # стала 0…4,2·10¹¹, у остальных 0, LION — первый
+    ("money", r"юан|yuan|rmb|cny|¥|\$|usd|руб|rub|eur|€|元|долл|dollar|иен|йен|\byen\b|jpy|円|\bвон\b|\bwon\b|krw|₩|"
+              r"원\b|лир[аы]?\b|lira|\btry\b|₺|\btl\b|фунт|£|gbp|рупи|inr|₹|twd|ntd|台币|hkd|франк|chf|злот|pln"),
+    ("reviews", r"отзыв|review|クチコミ|口コミ|レビュー|리뷰|후기|评价|评论|оцен(?:ок|ки|ка)"),
+    ("people", r"клиент|покупател|customer|пользовател|\busers?\b|подписчик|follower|фолловер|顧客|お客様|顾客|用户|"
+               r"고객|팔로워"),
+    ("place", r"\bместо\b|\bместа\b|место в|\d\s*位|\brank(?:ed)?\s*#?\s*\d|№\s*\d|순위"),
     ("mass", r"тонн|\bт\b|\btons?\b|\bt/|吨|\bкг\b|\bkg\b|килограмм"),
     ("volume", r"литр|\bл\b|\blit|升|\bm3\b|м3|куб"),
     ("area", r"м²|м2|\bm2\b|sq\.? ?m|平方米|кв\.? ?м|акр|\bmu\b|亩"),
@@ -1213,12 +1220,29 @@ def unit_class(text: str) -> tuple[str | None, str | None]:
     return kind, period
 
 
-def comparable(attr: "Attribute", cell: dict[str, Any]) -> bool:
+def column_kind(attr: "Attribute", cells: list[dict[str, Any]]) -> str | None:
+    """Вид величины колонки: у признака, а если он не распознан — самый частый среди ячеек (если он у большинства
+    распознанных). Иначе в одну шкалу шли отзывы, цены, подписчики и выручка."""
+    want = unit_class(f"{attr.unit} {attr.name}")[0]
+    if want or attr.kind != "number":
+        return want
+    kinds = [k for c in cells if c and (c.get("value") or "").strip()
+             for k in [unit_class(f"{c.get('value', '')} {c.get('unit', '')}")[0]] if k]
+    if not kinds:
+        return None
+    top = max(set(kinds), key=kinds.count)
+    return top if kinds.count(top) * 2 > len(kinds) else None
+
+
+def comparable(attr: "Attribute", cell: dict[str, Any], kind: str | None = None) -> bool:
     """Число ячейки можно сравнивать с другими в колонке: вид величины и период — как у признака (если оба
-    распознаны). «120 млн юаней/год» в колонке «млн капсул/год» или «1 亿粒/сутки» — несопоставимо."""
+    распознаны). «120 млн юаней/год» в колонке «млн капсул/год» или «1 亿粒/сутки» — несопоставимо. kind — вид
+    величины колонки (column_kind), если у признака он не распознан."""
     if attr.kind != "number":
         return True
     want = unit_class(f"{attr.unit} {attr.name}")
+    if not want[0] and kind:
+        want = (kind, want[1])
     got = unit_class(f"{cell.get('value', '')} {cell.get('unit', '')}")
     if want[0] and got[0] and want[0] != got[0]:
         return False
@@ -1534,13 +1558,16 @@ def resolve_cell(attr: Attribute, options: list[dict[str, Any]]) -> dict[str, An
 
 # ---------------------------------------------------------------------------------------------------- ранг
 
-def _cell_value(attr: Attribute, cell: dict[str, Any]) -> Any:
+def _cell_value(attr: Attribute, cell: dict[str, Any], kind: str | None = None) -> Any:
     """Разобранное значение ячейки для сравнения: число, дата (год с долей), да/нет, пункты списка; нет — None."""
     if not cell or cell.get("status") in (None, "none", "disputed") or not (cell.get("value") or "").strip():
         return None
     v = cell["value"]
     if attr.kind == "number":  # другая величина или период («млн юаней», «в сутки») в ранг не идёт
-        return parse_number(f"{v} {cell.get('unit', '')}") if comparable(attr, cell) else None
+        # «0 отзывов найдено / нет данных», «число отзывов не найдено» — неизвестно, а не ноль
+        if UNKNOWN.search(f"{v} {cell.get('unit', '')}"):
+            return None
+        return parse_number(f"{v} {cell.get('unit', '')}") if comparable(attr, cell, kind) else None
     if attr.kind == "date":
         return parse_date(v)
     if attr.kind == "bool":
@@ -1580,6 +1607,8 @@ def _score(attr: Attribute, x: Any, stats: Any) -> float | None:
             return 1.0
         if attr.kind == "number" and lo > 0 and hi / lo > 20:  # разброс на порядки — по логарифму
             s = (math.log(x) - math.log(lo)) / (math.log(hi) - math.log(lo)) if x > 0 else 0.0
+        elif attr.kind == "number" and lo == 0 and hi > 20:  # с нулями — по log(1+x): 421 отзыв ≠ «ноль»
+            s = math.log1p(max(x, 0.0)) / math.log1p(hi)
         else:
             s = (x - lo) / (hi - lo)
         if attr.better in ("low", "older"):
@@ -1590,7 +1619,8 @@ def _score(attr: Attribute, x: Any, stats: Any) -> float | None:
 
 def cell_score(attr: Attribute, cell: dict[str, Any], column: list[dict[str, Any]]) -> float | None:
     """Оценка значения 0…1 среди всех объектов (без учёта надёжности). Неизвестно или не оценивается — None."""
-    return _score(attr, _cell_value(attr, cell), _col_stats(attr, [_cell_value(attr, c) for c in column]))
+    k = column_kind(attr, column)
+    return _score(attr, _cell_value(attr, cell, k), _col_stats(attr, [_cell_value(attr, c, k) for c in column]))
 
 
 def score_parts(attrs: list[Attribute], table: dict[str, dict[str, dict[str, Any]]],
@@ -1602,7 +1632,8 @@ def score_parts(attrs: list[Attribute], table: dict[str, dict[str, dict[str, Any
     for a in attrs:
         if not a.scorable:
             continue
-        vals = {oid: _cell_value(a, row.get(a.id) or {}) for oid, row in table.items()}
+        k = column_kind(a, [row.get(a.id) or {} for row in table.values()])
+        vals = {oid: _cell_value(a, row.get(a.id) or {}, k) for oid, row in table.items()}
         stats = _col_stats(a, list(vals.values()))
         for oid, row in table.items():
             s = _score(a, vals[oid], stats)

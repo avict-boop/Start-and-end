@@ -680,3 +680,23 @@ def test_review_0112_status_merge_registry(tmp_path):
     assert probe[0]["history"].endswith(": подходит")
     R.history(tmp_path, "china", probe, "s3")      # новое заседание: последнее — s2
     assert probe[0]["history"].endswith("не подходит")
+
+
+def test_review_0912_units_in_popularity_column():
+    """Разбор 09.12 (заседание 05.12): выручка «422 млрд иен/год» в колонке «число отзывов» не узнавалась как
+    деньги — шкала 0…4,2·10¹¹, у всех остальных 0 и первое место за чужую величину. Теперь иены — деньги, отзывы,
+    клиенты и место в рейтинге — разные величины, «нет данных» — неизвестно, а при нулях в колонке шкала по
+    log(1+x)."""
+    a = S.Attribute(id="A7", name="Известность и спрос (рейтинги, отзывы, продажи)", kind="number", better="high",
+                    unit="число отзывов на Rakuten/Amazon", weight=8)
+    cell = lambda v, u="": {"status": "official", "value": v, "unit": u}
+    table = {"L": {"A7": cell("422", "млрд иен/год")}, "M": {"A7": cell("421", "отзывов на сайте производителя")},
+             "S": {"A7": cell("23314", "отзывов")}, "Z": {"A7": cell("0", "отзывов")},
+             "C": {"A7": cell("100000", "клиентов")}, "N": {"A7": cell("0 отзывов найдено / нет данных")}}
+    parts = S.score_parts([a], table)
+    assert parts["L"]["A7"] == 0 and parts["C"]["A7"] == 0 and parts["N"]["A7"] == 0
+    assert parts["S"]["A7"] > parts["M"]["A7"] > 0.2 and parts["Z"]["A7"] == 0
+    assert S.unit_class("1 980 円")[0] == "money" and S.unit_class("4位")[0] == "place"
+    # признак без распознанной единицы: величина колонки — самая частая среди ячеек
+    b = a.model_copy(update={"unit": "", "name": "Спрос"})
+    assert S.column_kind(b, [table[k]["A7"] for k in "MSZL"]) == "reviews"
