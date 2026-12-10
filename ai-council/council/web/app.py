@@ -1852,8 +1852,9 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                     "error": str(e)[:400]}
         finally:
             await client.aclose()
-        return {"ok": True, "model": comp.model or model, "cost": comp.cost, "citations": comp.citations[:10],
-                "answer": comp.text[:600]}
+        # «работает» — только если поиск вернул ссылки: ответ без них мог быть написан по памяти (аудит 10.12)
+        return {"ok": bool(comp.citations), "answered": True, "model": comp.model or model, "cost": comp.cost,
+                "citations": comp.citations[:10], "answer": comp.text[:600]}
 
     @app.post("/api/sessions/{sid}/redo")
     async def redo(sid: str, body: ResumeRequest | None = None) -> dict[str, Any]:

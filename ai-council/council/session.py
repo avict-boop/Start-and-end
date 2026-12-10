@@ -601,6 +601,16 @@ class Council:
                                  max_tokens, temperature, effort or "по умолчанию",
                                  " · поиск" if web_search else "", f" · страниц {web_fetch}" if web_fetch else "",
                                  " · JSON" if extra.get("json_mode") else "")
+                        # резерв ставится сразу за проверкой, без ожиданий между ними: очередь «по два» у границы
+                        # бюджета могла отпустить запрос, когда остаток уже заняли другие (аудит 10.12)
+                        if self.cfg.budget_reserve and self.total_cost + self._reserved + cost_est > self.budget:
+                            log.warning("%sрезерв бюджета перед отправкой: %s · %s не помещается (≈$%.4f) — пауза",
+                                        self._tag, name, stage, cost_est)
+                            raise BudgetExceeded(
+                                f"бюджет ${self.budget:g} будет превышен: потрачено ${self.total_cost:.4f}, запросы в "
+                                f"работе ({self._in_flight}) — около ${self._reserved:.2f}, этот запрос — около "
+                                f"${cost_est:.2f}. Пауза, чтобы не превысить лимит; поднимите бюджет примерно до "
+                                f"${self.total_cost + self._reserved + cost_est + 0.5:.2f} и продолжите")
                         self._in_flight += 1
                         self._reserved += cost_est
                         if self.shared:
@@ -617,6 +627,14 @@ class Council:
             except ProviderError as e:
                 if e.spent is not None:  # неудачные попытки тоже стоят денег
                     self._account(member, e.spent)
+                    if e.spent.cost or e.spent.prompt_tokens:  # и видны в расходах по этапам как повторы
+                        self.transcript.append({"stage": stage, "member": member.name, "model": member.model,
+                                                "requested": member.model, "attempt": attempt + 1, "call": call_n,
+                                                "raw": "", "error": str(e)[:300], "parsed": None,
+                                                "cost": e.spent.cost,
+                                                "tokens": [e.spent.prompt_tokens, e.spent.completion_tokens],
+                                                "cached": e.spent.cached_tokens,
+                                                "http_attempts": max(1, e.spent.attempts)})
                 self._call(name, stage, "failed", started, detail=str(e)[:300])
                 self._thought(name, stage, call_n, None)
                 raise
@@ -644,6 +662,10 @@ class Council:
                 "cost": comp.cost,
                 "tokens": [comp.prompt_tokens, comp.completion_tokens],
                 "cached": getattr(comp, "cached_tokens", 0) or 0,
+                # повторы внутри клиента (пустой ответ, обрыв потока) тоже оплачены — в метрики повторов
+                **({"http_attempts": comp.attempts, "retry_cost": comp.retry_cost}
+                   if getattr(comp, "attempts", 1) > 1 else {}),
+                **({"cost_unknown": comp.cost_unknown} if getattr(comp, "cost_unknown", 0) else {}),
             }
             if acc:
                 entry["continuation"] = continuations

@@ -438,20 +438,8 @@ def _keyfacts(v: View, *, full: bool) -> str:
     return f'<table class="keyfacts" role="presentation"><tbody>{"".join(rows)}</tbody></table>'
 
 
-def _callouts(v: View) -> str:
-    out = []
-    if v.unacceptable:
-        out.append(("bad", "Ни один вариант не подходит", "; ".join(v.unacceptable)))
-    if v.tie_line:
-        out.append(("", "Ничья за первое место", v.tie_line))
-    if v.deviation_line:
-        out.append(("bad", "Председатель выбрал не лидера голосования", v.deviation_line))
-    if v.agreement_low:
-        out.append(("", "Низкое согласие совета", v.agreement_line))
-    refuted = [c for r in v.fact_check.values() for c in r.get("claims", []) if c.get("status") == "refuted"]
-    if refuted:
-        out.append(("bad", "Проверка фактов нашла ошибки",
-                    f"Опровергнуто утверждений: {len(refuted)}. Подробности — в разделе «Проверка фактов»."))
+def _callouts(v: View, decision: bool = False) -> str:
+    out = v.decision_callouts if decision else v.callouts
     return "".join(f'<div class="callout {k}"><b class="t">{_e(t)}</b>{_e(x)}</div>' for k, t, x in out)
 
 
@@ -922,7 +910,7 @@ def render_decision_html(view: View, *, toolbar: str = "") -> str:
     """Только решение совета: сам ответ, без вопроса, обоснования, вариантов и голосования."""
     v = view
     title = DECISION_TITLE
-    parts = ['<main class="page">', _masthead(v, "decision"), f"<h1>{title}</h1>", _card(v),
+    parts = ['<main class="page">', _masthead(v, "decision"), f"<h1>{title}</h1>", _callouts(v, decision=True), _card(v),
              f'<section class="decision" id="verdict"><div class="answer md">{md_to_html(v.verdict.get("final_answer", ""))}'
              "</div></section>"]
     n = len(v.members)

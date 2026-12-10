@@ -26,9 +26,10 @@ def _blank() -> dict[str, Any]:
 
 def _add(acc: dict[str, Any], e: dict[str, Any]) -> None:
     tok = e.get("tokens") or [0, 0]
-    acc["requests"] += 1
+    inner = max(0, int(e.get("http_attempts") or 1) - 1)  # оплаченные повторы внутри клиента (аудит 10.12)
+    acc["requests"] += 1 + inner
     acc["accepted"] += int(e.get("parsed") is not None)
-    acc["extra"] += int(e.get("parsed") is None)
+    acc["extra"] += int(e.get("parsed") is None) + inner
     acc["prompt"] += int(tok[0] or 0)
     acc["completion"] += int(tok[1] or 0) if len(tok) > 1 else 0
     acc["cached"] += int(e.get("cached") or 0)
@@ -48,6 +49,8 @@ def stage_costs(transcript: list[dict[str, Any]]) -> dict[str, Any]:
         _add(by_member[(e.get("member") or "?", st)], e)
         if e.get("parsed") is None:
             extra_cost += float(e.get("cost") or 0)
+        else:
+            extra_cost += float(e.get("retry_cost") or 0)
     total = sum(r["cost"] for r in by_stage.values())
     prompt = sum(r["prompt"] for r in by_stage.values())
     cached = sum(r["cached"] for r in by_stage.values())

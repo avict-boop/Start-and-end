@@ -868,24 +868,17 @@ class _Report:
         entries += [("Участники и расходы", "members", 1), ("Запрос и условия", "request", 1)]
         _toc(self.doc, entries)
 
+    def callouts(self, decision: bool = False) -> None:
+        for kind, title, text in (self.v.decision_callouts if decision else self.v.callouts):
+            self.callout(title, text, kind or "warn")
+
     def decision(self) -> None:
         v = self.v
         h = self.h("", 1, "verdict")
         r = h.add_run("◆  ")
         r.font.color.rgb = RGBColor.from_string(self.theme["dec"])
         h.add_run("Итог исследования" if v.is_research else "Итог отбора" if v.is_selection else "Решение совета")
-        if v.unacceptable:
-            self.callout("Ни один вариант не подходит", "; ".join(v.unacceptable), "bad")
-        if v.tie_line:
-            self.callout("Ничья за первое место", v.tie_line)
-        if v.deviation_line:
-            self.callout("Председатель выбрал не лидера голосования", v.deviation_line, "bad")
-        if v.agreement_low:
-            self.callout("Низкое согласие совета", v.agreement_line)
-        refuted = [c for r in v.fact_check.values() for c in r.get("claims", []) if c.get("status") == "refuted"]
-        if refuted:
-            self.callout("Проверка фактов нашла ошибки", f"Опровергнуто утверждений: {len(refuted)}. "
-                                                          "Подробности — в разделе «Проверка фактов».", "bad")
+        self.callouts()
         c = v.decision_card
         if c:
             parts = [c.get("summary_decision", "")]
@@ -1434,6 +1427,7 @@ def render_decision_docx(view: View) -> bytes:
     v = view
     rep = _Report(v, "decision")
     rep.masthead()
+    rep.callouts(decision=True)
     add_markdown(rep.doc, v.verdict.get("final_answer", ""), heading_shift=2)
     n = len(v.members)
     rep.meta(f"{v.date} · совет из {n} {_plural(n, 'модели', 'моделей', 'моделей')}: {', '.join(v.members)}")

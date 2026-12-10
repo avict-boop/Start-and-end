@@ -330,9 +330,9 @@ class CouncilConfig(BaseModel):
     max_tokens_cap: int = 32000  # до скольких токенов можно поднять лимит, если ответ обрезан
     reasoning_effort: Effort = "low"  # глубина скрытых рассуждений «думающих» моделей; none — не задавать
     timeout_s: float = 180
-    max_retries: int = 3
-    json_retries: int = 2
-    max_concurrency: int = 5
+    max_retries: int = Field(default=3, ge=0, le=10)
+    json_retries: int = Field(default=2, ge=0, le=5)
+    max_concurrency: int = Field(default=5, ge=1, le=50)  # 0 — запросы ждали бы вечно (аудит 10.12)
     # Температура «судейских» этапов (постановка, критика, голосование, итог): меньше случайности в оценках.
     # Авторы (предложение и доработка) пишут с temperature. None — везде temperature.
     judge_temperature: float | None = Field(default=0.3, ge=0, le=2)

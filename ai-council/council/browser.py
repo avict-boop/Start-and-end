@@ -65,12 +65,24 @@ async def render(url: str, *, timeout: float = 45, limit: int = 3) -> dict[str, 
     async with _state["sem"]:
         ctx = await b.new_context(user_agent=UA, locale="en-US", java_script_enabled=True, accept_downloads=False)
         try:
+            from .links import is_internal
+
+            async def guard(route: Any) -> None:
+                # каждый запрос страницы (переадресации, скрипты, фреймы) — не во внутреннюю сеть сервера (аудит 10.12)
+                if await is_internal(route.request.url):
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            await ctx.route("**/*", guard)
             page = await ctx.new_page()
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
             try:  # страницы на JavaScript дописывают текст после загрузки
                 await page.wait_for_load_state("networkidle", timeout=min(15, timeout / 3) * 1000)
             except Exception:  # noqa: BLE001 — сеть не утихла (реклама, счётчики) — берём, что есть
                 pass
+            if await is_internal(page.url or url):
+                return {"status": "error", "code": None, "error": "страница перешла на внутренний адрес"}
             html = await page.content()
             code = resp.status if resp else None
             return {"status": "ok" if code is None or code < 400 else "blocked", "code": code, "html": html}

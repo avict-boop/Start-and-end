@@ -59,11 +59,19 @@ def research_metrics(stem: str, d: dict[str, Any], v: View, rating: dict[str, An
 def compute(archive: Archive, ratings: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     ratings = ratings or {}
     sessions = []
+    demos = []
     for stem in archive.stems():
         try:
-            sessions.append((stem, archive.load(stem)))
+            d = archive.load(stem)
         except (KeyError, OSError, ValueError):
             continue
+        # демо не тратит денег и не говорит о моделях: рядом с настоящими заседаниями не считается (аудит 10.12);
+        # если настоящих ещё нет — статистика демо, с пометкой demo_only
+        (demos if (d.get("request") or {}).get("mock") else sessions).append((stem, d))
+    demo = len(demos)
+    demo_only = not sessions and bool(demos)
+    if demo_only:
+        sessions = demos
 
     now_month = datetime.now(timezone.utc).astimezone().strftime("%Y-%m")
     months: dict[str, dict[str, float]] = defaultdict(lambda: {"sessions": 0, "cost": 0.0})
@@ -153,6 +161,8 @@ def compute(archive: Archive, ratings: dict[str, dict[str, Any]] | None = None) 
                   for k, v in sorted(months.items())][-12:]
     return {
         "sessions": len(sessions),
+        "demo_sessions": demo,
+        "demo_only": demo_only,
         "total_cost": round(sum(costs), 4),
         "month_cost": round(months[now_month]["cost"], 4) if now_month in months else 0.0,
         "month_sessions": int(months[now_month]["sessions"]) if now_month in months else 0,

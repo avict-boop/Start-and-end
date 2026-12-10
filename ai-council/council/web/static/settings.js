@@ -564,8 +564,8 @@ function bindSettings() {
     out.textContent = "Проверяю…";
     try {
       const r = await api("/api/search-test", { method: "POST", body: { model: d.fact_check.model } });
-      out.innerHTML = `<b>${r.ok ? "Поиск работает" : "Поиск не сработал"}</b> · ${esc(r.model || "")} · $${Number(r.cost || 0).toFixed(4)} · ссылок от поиска: ${r.citations.length}`
-        + (r.citations.length ? "" : " (поиск не вернул список ссылок — в арбитраже ссылки будут приниматься по ответу модели)")
+      out.innerHTML = `<b>${r.ok ? "Поиск работает" : r.answered ? "Поиск не подтверждён" : "Поиск не сработал"}</b> · ${esc(r.model || "")} · $${Number(r.cost || 0).toFixed(4)} · ссылок от поиска: ${r.citations.length}`
+        + (r.citations.length ? "" : " (модель ответила, но поиск не вернул ни одной ссылки — ответ мог быть по памяти; в арбитраже ссылки будут приниматься по ответу модели)")
         + (r.error ? `<div class="error">${esc(r.error)}</div>` : "");
     } catch (e) { out.textContent = e.message; }
   });

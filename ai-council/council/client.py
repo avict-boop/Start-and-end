@@ -55,6 +55,7 @@ class _Retryable(Exception):
         self.credits = credits  # OpenRouter зарезервировал баланс под другие идущие запросы
         self.slow = slow  # ответ шёл слишком долго / модель замолчала — поставщик завис
         self.provider = provider  # кто обслуживал запрос (у OpenRouter один и тот же модель — у разных поставщиков)
+        self.partial: dict[str, Any] | None = None  # расходы оборванной попытки (usage пришёл до ошибки)
 
 
 CREDIT_RETRIES = 6          # сколько раз ждать освобождения резерва баланса (попытками не считается)
@@ -263,6 +264,9 @@ class Completion:
     provider_choice: str = ""     # как выбирался: «дешёвый», «быстрый (дешёвый молчал)», «как в настройках: …»
     first_s: float | None = None  # через сколько секунд пришло первое слово или рассуждение
     provider_log: list[str] = field(default_factory=list)  # переключения и смены поставщика по попыткам
+    cost_unknown: int = 0         # попытки, за которые поставщик не сообщил цену (поток оборвался): расход неизвестен
+    attempts: int = 1             # сколько оплачиваемых попыток ушло на ответ (повторы внутри клиента)
+    retry_cost: float = 0.0       # из cost — оплачено за повторы внутри клиента (пустые, оборванные ответы)
 
 
 def provider_choice(payload: dict[str, Any]) -> str:
@@ -418,7 +422,7 @@ class OpenRouterClient:
         openai_search = model.startswith("openai/") and any(t["type"] == "openrouter:web_search" for t in tools)
         if json_mode and model not in _NO_FEATURE["json"] and not model.startswith("perplexity/") and not openai_search:
             payload["response_format"] = {"type": "json_object"}
-        spent = Completion(text="")  # расходы всех попыток, включая неудачные
+        spent = Completion(text="", attempts=0)  # расходы всех попыток, включая неудачные
         last_error = "неизвестная ошибка"
         wait = 0.0
         attempt = 0
@@ -455,6 +459,9 @@ class OpenRouterClient:
                 else:
                     res = await self._attempt(payload, report)
             except _Retryable as e:
+                self._add_spent(spent, e.partial)
+                if e.partial is not None:
+                    spent.attempts += 1
                 last_error = str(e)
                 log.warning("HTTP ✗ %s попытка %d: %s (повтор)", model, attempt, e)
                 if e.cheap_slow and (payload.get("provider") or {}).get("sort") == "price":
@@ -493,6 +500,7 @@ class OpenRouterClient:
                     last_error = f"{e} — повтор через {wait:.0f} с"
                 continue
             except ProviderError as e:
+                self._add_spent(spent, getattr(e, "partial", None))
                 e.spent = spent
                 dropped = _drop_unsupported(payload, model, str(e))
                 if dropped:  # модель не умеет что-то из новых возможностей — сразу повторяем без этого
@@ -513,12 +521,9 @@ class OpenRouterClient:
                      model, attempt, res.get("provider") or "не назвался", provider_choice(payload),
                      f"{res['first_s']} с" if res.get("first_s") is not None else "—", res["cost"],
                      f"; переключения: {'; '.join(switches)}" if switches else "")
-            spent.prompt_tokens += res["prompt_tokens"]
-            spent.cached_tokens += res.get("cached_tokens", 0)
-            spent.completion_tokens += res["completion_tokens"]
-            spent.cost += res["cost"]
+            self._add_spent(spent, res)
+            spent.attempts += 1
             spent.citations = list(dict.fromkeys(spent.citations + res.get("citations", [])))
-            spent.reasoning_tokens += res.get("reasoning_tokens", 0)
             text, finish = res["text"], res["finish"]
             if not text.strip():
                 limit = payload["max_tokens"]
@@ -571,6 +576,9 @@ class OpenRouterClient:
                 provider_choice=provider_choice(payload),
                 first_s=res.get("first_s"),
                 provider_log=list(switches),
+                cost_unknown=spent.cost_unknown,
+                attempts=max(1, spent.attempts),
+                retry_cost=round(max(0.0, spent.cost - float(res.get("cost") or 0.0)), 6),
             )
         raise ProviderError(
             f"{model}: не удалось получить ответ после {self.max_retries + 1} попыток: {last_error}",
@@ -582,6 +590,20 @@ class OpenRouterClient:
         return (f"{model}: модель тратит весь лимит на скрытые рассуждения и не даёт ответа — ни с ограничением "
                 "рассуждений, ни с выключенными. В «Настройки → Участники» поставьте этому участнику «Глубина "
                 "рассуждений: низкая» или выберите другую модель.")
+
+    @staticmethod
+    def _add_spent(spent: Completion, res: dict[str, Any] | None) -> None:
+        """Расходы попытки — в общий счёт запроса, включая оборванные и неудачные (аудит 10.12: usage до ошибки
+        потока терялся, а поток без конца принимался как ответ за $0)."""
+        if not res:
+            return
+        spent.prompt_tokens += int(res.get("prompt_tokens") or 0)
+        spent.cached_tokens += int(res.get("cached_tokens") or 0)
+        spent.completion_tokens += int(res.get("completion_tokens") or 0)
+        spent.cost += float(res.get("cost") or 0.0)
+        spent.reasoning_tokens += int(res.get("reasoning_tokens") or 0)
+        if res.get("cost_unknown"):
+            spent.cost_unknown += 1
 
     async def _attempt(self, payload: dict[str, Any], report: ProgressFn) -> dict[str, Any]:
         """Одна попытка. Возвращает текст и расходы; бросает _Retryable или ProviderError."""
@@ -640,6 +662,7 @@ class OpenRouterClient:
             "reasoning_tokens": _reasoning(usage),
             "completion_tokens": int(usage.get("completion_tokens") or 0),
             "cost": float(usage.get("cost") or 0.0),
+            "cost_unknown": "cost" not in usage,
             "model": data.get("model") or model,
             "id": str(data.get("id") or ""),
         }
@@ -659,12 +682,39 @@ class OpenRouterClient:
                 text += str(d.get("text") or d.get("summary") or "")
         return (text if isinstance(text, str) else ""), hidden
 
+    @staticmethod
+    def _usage_part(usage: dict[str, Any]) -> dict[str, Any]:
+        return {"prompt_tokens": int(usage.get("prompt_tokens") or 0), "cached_tokens": _cached(usage),
+                "reasoning_tokens": _reasoning(usage), "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "cost": float(usage.get("cost") or 0.0), "cost_unknown": "cost" not in usage}
+
     async def _from_stream(self, resp: httpx.Response, model: str, report: ProgressFn,
                            started: float, stall: bool = True, cap: float = 0, first: float = 0) -> dict[str, Any]:
+        """Поток ответа. Оборвался без «конца» (нет finish_reason и [DONE]) — это не ответ, а сбой: повтор. Расходы,
+        о которых поставщик успел сообщить до обрыва или ошибки, не теряются (аудит 10.12)."""
+        st: dict[str, Any] = {"usage": {}, "done": False}
+        try:
+            res = await self._read_stream(resp, model, report, started, st, stall=stall, cap=cap, first=first)
+        except httpx.TransportError as e:
+            err = _Retryable(f"сетевая ошибка: {e.__class__.__name__}")
+            err.partial = self._usage_part(st["usage"])
+            raise err from e
+        except (_Retryable, ProviderError) as e:
+            e.partial = self._usage_part(st["usage"])
+            raise
+        if not st["done"] and not res["finish"]:
+            err = _Retryable("поток ответа оборвался: нет завершения (finish_reason) — ответ может быть неполным")
+            err.partial = {**self._usage_part(st["usage"])}
+            raise err
+        res["cost_unknown"] = "cost" not in st["usage"]
+        return res
+
+    async def _read_stream(self, resp: httpx.Response, model: str, report: ProgressFn, started: float,
+                           st: dict[str, Any], *, stall: bool = True, cap: float = 0, first: float = 0) -> dict[str, Any]:
         text: list[str] = []
         chars = reasoning_chars = 0
         finish = None
-        usage: dict[str, Any] = {}
+        usage: dict[str, Any] = st["usage"]
         real_model = model
         gen_id = ""
         provider = ""
@@ -704,6 +754,7 @@ class OpenRouterClient:
                 continue
             data_s = line[5:].strip()
             if data_s == "[DONE]":
+                st["done"] = True
                 break
             try:
                 chunk = json.loads(data_s)
@@ -715,7 +766,8 @@ class OpenRouterClient:
             gen_id = gen_id or str(chunk.get("id") or "")
             provider = provider or str(chunk.get("provider") or "")
             if chunk.get("usage"):
-                usage = chunk["usage"]
+                usage.clear()
+                usage.update(chunk["usage"])
             cites += _citations(chunk, {})
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}

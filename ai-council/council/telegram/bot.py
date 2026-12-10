@@ -655,7 +655,7 @@ class CouncilBot:
         if not d["sessions"]:
             await self.send(chat_id, "📊 Пока нет заседаний — статистика появится после первого.")
             return
-        lines = ["📊 <b>Статистика</b>",
+        lines = ["📊 <b>Статистика</b>" + (" (только демо-заседания)" if d.get("demo_only") else ""),
                  f"Заседаний: <b>{d['sessions']}</b> · потрачено <b>${d['total_cost']:.2f}</b>",
                  f"В этом месяце: ${d['month_cost']:.2f} ({d['month_sessions']} засед.)",
                  f"В среднем: ${d['avg_cost']:.3f} и {fmt_duration(d['avg_duration'])} на заседание", "",

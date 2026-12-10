@@ -93,16 +93,11 @@ def _card(v: View) -> list[str]:
     return out[:-1] + [""]
 
 
-def _callouts(v: View) -> list[str]:
+def _callouts(v: View, decision: bool = False) -> list[str]:
     out = []
-    if v.unacceptable:
-        out += [f"> ⛔ **Ни один вариант не подходит:** {'; '.join(v.unacceptable)}", ""]
-    if v.tie_line:
-        out += [f"> **Ничья за первое место.** {v.tie_line}", ""]
-    if v.deviation_line:
-        out += [f"> **⚖️ {v.deviation_line}**", ""]
-    if v.agreement_low:
-        out += [f"> ⚠️ **Низкое согласие совета:** {v.agreement_line}", ""]
+    for kind, title, text in (v.decision_callouts if decision else v.callouts):
+        mark = "⛔ " if title.startswith("Ни один") else "⚠️ " if kind == "bad" else ""
+        out += [f"> {mark}**{title}:** {text}", ""]
     return out
 
 
@@ -293,7 +288,7 @@ def render_decision_md(view: View) -> str:
     """Только решение совета: сам ответ, без вопроса."""
     from . import brand
     v = view
-    out = [f"# {KIND['decision']}", "", f"*{v.date} · {brand.current().title}*", "", *_callouts(v), *_card(v),
+    out = [f"# {KIND['decision']}", "", f"*{v.date} · {brand.current().title}*", "", *_callouts(v, decision=True), *_card(v),
            demote(v.verdict.get("final_answer", ""), 2), "",
            "---", f"*{v.date} · участники: {', '.join(v.members)}*"]
     return "\n".join(out).rstrip() + "\n"

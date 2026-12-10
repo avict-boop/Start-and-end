@@ -94,13 +94,17 @@ def history(sessions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     by_mode: dict[str, dict[str, dict[str, Any]]] = defaultdict(lambda: defaultdict(
         lambda: {"proposals": 0, "wins": 0, "scores": []}))
     for d in sessions:
+        if (d.get("request") or {}).get("mock"):  # демо — ответы-заглушки, не история моделей (аудит 10.12)
+            continue
         mode = d.get("mode") or "debate"
         used: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         for e in d.get("transcript") or []:
             if e.get("member") and e.get("model"):
                 used[e["member"]][e["model"]] += 1
         member_model = {m: max(c, key=c.get) for m, c in used.items()}
-        winner = (d.get("verdict") or {}).get("winner")
+        vd = d.get("verdict") or {}
+        # «ни один вариант не подходит» — победителя нет, даже если председатель назвал лучший из плохих
+        winner = None if vd.get("acceptable") is False else vd.get("winner")
         tally = {r.get("label"): r for r in d.get("tally") or []}
         for name, st in (d.get("stats") or {}).items():
             model = member_model.get(name)

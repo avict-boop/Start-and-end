@@ -2734,7 +2734,7 @@ async function openStats() {
   const maxCost = Math.max(...d.months.map((m) => m.cost), 0.0001);
   const monthName = (m) => { const [y, mm] = m.split("-"); const t = new Date(+y, +mm - 1, 1).toLocaleDateString("ru-RU", { month: "long" }); return `${t[0].toUpperCase()}${t.slice(1)} ${y}`; };
   const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
-  $("statsBody").innerHTML = `
+  $("statsBody").innerHTML = (d.demo_only ? '<p class="muted small">Пока только демо-заседания: цифры ниже — демо, не настоящие расходы и модели. С первым настоящим заседанием демо в статистику не входят.</p>' : (d.demo_sessions ? `<p class="muted small">Демо-заседания (${d.demo_sessions}) не учитываются.</p>` : "")) + `
     <div class="kpis">
       ${kpi(d.sessions, "заседаний")}
       ${kpi(money(d.total_cost), "потрачено всего")}

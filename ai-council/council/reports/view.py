@@ -411,6 +411,31 @@ class View:
         return c if any(c.get(k) for k in ("summary_decision", "top_known", "key_unknowns", "next_steps")) else None
 
     @property
+    def callouts(self) -> list[tuple[str, str, str]]:
+        """Предупреждения к решению — один список для всех форматов (аудит 10.12: в HTML и Word краткого решения
+        «ни один вариант не подходит» пропадало). (вид: bad или "", заголовок, текст)."""
+        out: list[tuple[str, str, str]] = []
+        if self.unacceptable:
+            out.append(("bad", "Ни один вариант не подходит", "; ".join(self.unacceptable)))
+        if self.tie_line:
+            out.append(("", "Ничья за первое место", self.tie_line))
+        if self.deviation_line:
+            out.append(("bad", "Председатель выбрал не лидера голосования", self.deviation_line))
+        if self.agreement_low:
+            out.append(("", "Низкое согласие совета", self.agreement_line))
+        refuted = [c for r in self.fact_check.values() for c in r.get("claims", []) if c.get("status") == "refuted"]
+        if refuted:
+            out.append(("bad", "Проверка фактов нашла ошибки",
+                        f"Опровергнуто утверждений: {len(refuted)}. Подробности — в разделе «Проверка фактов»."))
+        return out
+
+    @property
+    def decision_callouts(self) -> list[tuple[str, str, str]]:
+        """Те же предупреждения для «только решения»: там нет разделов — ссылка на полный отчёт."""
+        return [(k, "Опровергнуты факты вариантов" if t == "Проверка фактов нашла ошибки" else t,
+                 x.replace("в разделе «Проверка фактов»", "в полном отчёте")) for k, t, x in self.callouts]
+
+    @property
     def unacceptable(self) -> list[str] | None:
         """«Выбор из вариантов»: председатель счёл непригодными все варианты — причины; иначе None."""
         if self.verdict.get("acceptable", True) is not False:
