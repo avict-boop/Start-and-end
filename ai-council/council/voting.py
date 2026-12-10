@@ -92,12 +92,16 @@ def normalize_critique(cs: CritiqueSet, expected: list[str], criteria: list[str]
             continue
         keys = list(review.scores)
         lower = {k.strip().lower(): k for k in keys}
+        want = {c.strip().lower() for c in criteria}
+        # по порядку — только если ни один ключ не совпал с критериями (модель перевела или переименовала все); иначе
+        # «Risk» по порядку уходил в «Cost» и дублировался (аудит 10.12)
+        by_order = len(keys) == len(criteria) and not any(k.strip().lower() in want for k in keys)
         fixed: dict[str, float] = {}
         for i, crit in enumerate(criteria):
-            if crit.lower() in lower:
-                fixed[crit] = review.scores[lower[crit.lower()]]
-            elif len(keys) == len(criteria):
-                fixed[crit] = review.scores[keys[i]]  # совпадает число критериев — сопоставляем по порядку
+            if crit.strip().lower() in lower:
+                fixed[crit] = review.scores[lower[crit.strip().lower()]]
+            elif by_order:
+                fixed[crit] = review.scores[keys[i]]
             else:
                 raise ValueError(f"для варианта {label} нет оценки по критерию '{crit}'")
         for crit, v in fixed.items():

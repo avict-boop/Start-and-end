@@ -173,7 +173,7 @@ async def critique(c: Council, b: Board, title: str) -> None:
         expected = list(target)
         jobs[m.name] = c._ask(
             m, "critique",
-            prompts.critique(b.refined, b.criteria, target, b.question, bool(c.compact), req=b.req) + b.note("critique", m.name),
+            prompts.critique(b.refined, b.criteria, target, b.question, bool(c.compact), req=b.req, context=b.context) + b.note("critique", m.name),
             CritiqueSet,
             check=lambda cs, e=expected: normalize_critique(cs, e, b.criteria),
             meta={"labels": expected, "criteria": b.criteria},
@@ -197,7 +197,7 @@ async def revise(c: Council, b: Board, title: str) -> None:
         jobs[m.name] = c._ask(
             m, "revision",
             prompts.revision(b.refined, b.criteria, own, b.proposals[own], feedback, b.others(m.name), b.question,
-                             c.compact, req=b.req) + b.note("revision", m.name)
+                             c.compact, req=b.req, context=b.context) + b.note("revision", m.name)
             + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else ""),
             Revision,
             web_search=m.web_search and b.web,
@@ -274,10 +274,17 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
 
         jobs[m.name] = c._ask(m, "vote",
                               prompts.vote(b.refined, b.criteria, target, b.question, bool(c.compact), req=b.req,
-                                           keep=keep) + b.note("vote", m.name),
+                                           keep=keep, context=b.context) + b.note("vote", m.name),
                               Ballot, check=check_ballot, meta={"labels": expected})
     b.ballots = await c._parallel("vote", jobs)
-    return count(c, b, {n: bl.ranking for n, bl in b.ballots.items()})
+    k = count(c, b, {n: bl.ranking for n, bl in b.ballots.items()})
+    need = (len(jobs) + 1) // 2 if len(jobs) >= 3 else len(jobs)
+    if len(b.ballots) < need:  # кворум голосования (аудит 10.12: итог «как обычно» по одному бюллетеню из пяти)
+        c._emit("warning", stage="vote", member="",
+                text=f"проголосовали {len(b.ballots)} из {len(jobs)}: голосование неполное, итог — с оговоркой")
+        k.notes = (f"ONLY {len(b.ballots)} of {len(jobs)} ballots were received — the vote is NOT representative; "
+                   "say so in why and do not present the ranking as the council's consensus. " + (k.notes or ""))
+    return k
 
 
 async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], rows: list[Any]) -> dict[str, dict]:
@@ -291,8 +298,13 @@ async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], 
     c._emit("stage", stage="factcheck", title=f"Проверка фактов: варианты {', '.join(targets)}",
             targets=targets, model=fc.model)
 
+    def status(x: Any) -> str:
+        st = normalize_status(x.status)
+        # «подтверждено» без единого источника — это память модели, а не проверка (аудит 10.12)
+        return "unclear" if st == "confirmed" and not [u for u in (x.sources or []) if str(u).strip()] else st
+
     def check(r: FactCheck) -> FactCheck:
-        return r.model_copy(update={"claims": [x.model_copy(update={"status": normalize_status(x.status)})
+        return r.model_copy(update={"claims": [x.model_copy(update={"status": status(x)})
                                                for x in r.claims if x.claim.strip()][:fc.max_claims]})
 
     jobs = [c._ask(checker, "factcheck", prompts.factcheck(question, l, proposals[l], fc.max_claims), FactCheck,
@@ -349,6 +361,7 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
                              "1 = identical rankings, 0 = unrelated)") if k.agree else "",
                             prompts.factcheck_block(facts), k.notes, leader=leader, follow_vote=follow,
                             compact=bool(c.compact), req=b.req, co_leaders=k.tied if len(k.tied) > 1 else None,
+                            context=b.context,
                             ideas=ideas_text, allow_none=allow_none, from_voters=from_voters,
                             brief=c.cfg.answer_size == "brief") + b.note("verdict")
             + (prompts.CHAIR_WEB_NOTE if chair.web_search and b.web else ""),

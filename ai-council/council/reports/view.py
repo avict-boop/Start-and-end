@@ -343,7 +343,10 @@ class View:
             return {"first": f"подходят {g.get('fit', 0)}", "objects": f"{sel.get('candidates', 0)} (под вопросом "
                     f"{g.get('maybe', 0)}, не подходят {g.get('unfit', 0)})",
                     "cells": f"поиском {st.get('searched', 0)} из {st.get('total', 0)}"
-                    + (f", по памяти {st['memory']}" if st.get("memory") else ""),
+                    + (f", по памяти {st['memory']}" if st.get("memory") else "")
+                    + (f", с источником {st['with_sources']}, страница открылась {st.get('opened', 0)}"
+                       if "with_sources" in st else "")
+                    + (f", досье о другой компании {st['mismatch']}" if st.get("mismatch") else ""),
                     "k_first": "Итог", "k_objects": "Кандидатов", "k_cells": "Досье"}
         names = {o["id"]: o["name"] for o in sel.get("objects") or []}
         rank = sel.get("ranking") or []

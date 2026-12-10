@@ -474,7 +474,7 @@ class Council:
         if cached is not None:  # ответ уже получен и оплачен раньше
             try:
                 obj = schema.model_validate(cached)
-                if check and loose:
+                if check:  # и при точном совпадении: правила проверки могли стать строже (аудит 10.12)
                     self._replaying = True  # проверки формата — да, «сократите» к оплаченному ответу — нет
                     try:
                         obj = check(obj)  # тот же ли набор меток и критериев — иначе спросим заново
@@ -966,8 +966,12 @@ class Council:
             self._emit("member_failed", stage="describe", member=describer.name, error=str(e))
             return
         by_name = {n.name: n.description for n in notes.images}
-        for i, a in enumerate(images):  # модель могла переименовать — сопоставляем по порядку
-            self.image_notes[a.name] = by_name.get(a.name) or (notes.images[i].description if i < len(notes.images) else "")
+        # по имени файла; по порядку — только если модель переименовала все картинки и описала каждую (аудит 10.12:
+        # описание второй картинки доставалось первой, когда первую модель пропустила)
+        known = {a.name for a in images}
+        by_order = len(notes.images) == len(images) and not any(n.name in known for n in notes.images)
+        for i, a in enumerate(images):
+            self.image_notes[a.name] = by_name.get(a.name) or (notes.images[i].description if by_order else "")
         self.image_notes_by = describer.name
         self._emit("image_notes", by=describer.name, notes=self.image_notes)
 

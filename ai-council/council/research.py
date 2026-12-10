@@ -1059,6 +1059,31 @@ def number_claims(label: str, p: ResearchProposal, start: int = 1) -> ResearchPr
     return p.model_copy(update={"claims": claims})
 
 
+def renumber_revision(label: str, before: ResearchProposal | None, p: ResearchProposal) -> ResearchProposal:
+    """Номера утверждений доработанного варианта. Номер — ключ доказательств в реестре, поэтому:
+    тот же текст (после нормализации) — тот же номер, где бы утверждение ни стояло; изменённое или новое — новый,
+    ещё не занятый номер. Иначе изменённое утверждение получало номер прежнего и его проверки (аудит 10.12, E01:
+    «100 тыс.» подтверждено, после доработки «200 тыс.» с тем же номером A-C1 оказалось «известным»)."""
+    old: dict[str, str] = {}
+    top = 0
+    for c in (before.claims if before else []):
+        if c.id:
+            old.setdefault(_claim_key(c.text)[0], c.id)
+            m = re.fullmatch(rf"{re.escape(label)}-C(\d+)", c.id)
+            if m:
+                top = max(top, int(m.group(1)))
+    taken: set[str] = set()
+    claims = []
+    for c in p.claims:
+        cid = old.get(_claim_key(c.text)[0])
+        if not cid or cid in taken:
+            top += 1
+            cid = f"{label}-C{top}"
+        taken.add(cid)
+        claims.append(c.model_copy(update={"id": cid}))
+    return p.model_copy(update={"claims": claims})
+
+
 # правообладатель, регистрация и патенты видны в публичных реестрах — «непубличным» это не считается
 PUBLIC_REGISTRY_RE = re.compile(r"\b(FDA|EMA|PMDA|MHRA|ГРЛС|ЕАЭС|Росздравнадзор|Роспатент|патент\w*|patent\w*|"
                                 r"зарегистрир\w*|регистрац\w*|registered|approv\w*|одобрен\w*|правообладател\w*|"
@@ -1116,19 +1141,28 @@ def select_claims(proposals: dict[str, ResearchProposal], critiques: dict[str, A
     return out[:limit]
 
 
-def _claim_key(text: str) -> tuple[str, frozenset[str], frozenset[str]]:
-    """Ключ для поиска дублей: слова без пунктуации, числа отдельно (числа должны совпасть)."""
+# отрицание меняет смысл на противоположный: «производит» и «не производит» — не дубли (аудит 10.12, E02 — короткое
+# «не» выпадало из набора слов, и отрицание склеивалось с утверждением и получало его подтверждение)
+NEG_WORDS = re.compile(r"(?<![\w-])(?:не|ни|нет|без|никогда|никакой|никакие|отсутству\w*|no|not|never|none|nor|"
+                       r"without|cannot|lacks?|absent)(?![\w-])|n't\b", re.I)
+
+
+def _claim_key(text: str) -> tuple[str, frozenset[str], frozenset[str], int]:
+    """Ключ для поиска дублей: слова без пунктуации, числа отдельно (числа должны совпасть), число отрицаний."""
     t = re.sub(r"[«»\"'“”„(),;:.!?]", " ", text.lower().replace("ё", "е"))
     nums = frozenset(re.findall(r"\d+(?:[.,]\d+)?", t))
     words = frozenset(w for w in t.split() if len(w) > 2 and not re.fullmatch(r"\d+(?:[.,]\d+)?", w))
-    return " ".join(t.split()), nums, words
+    return " ".join(t.split()), nums, words, len(NEG_WORDS.findall(text.lower().replace("ё", "е")))
 
 
 def _same_claim(a: tuple, b: tuple) -> bool:
-    """Дубль: тот же текст или почти те же слова при тех же числах (разные даты, дозы, территории — не дубль)."""
+    """Дубль: тот же текст или почти те же слова при тех же числах и том же отрицании (разные даты, дозы,
+    территории, «есть» и «нет» — не дубль)."""
     if a[0] == b[0]:
         return True
     if a[1] != b[1] or not a[2] or not b[2]:
+        return False
+    if len(a) > 3 and len(b) > 3 and (a[3] % 2) != (b[3] % 2):  # чётность: «не может не» — снова утверждение
         return False
     return len(a[2] & b[2]) / len(a[2] | b[2]) >= 0.8
 
@@ -1390,6 +1424,7 @@ def build_ledger(selected: list[dict[str, Any]], results: list[EvidenceResult], 
     notes: dict[str, list[str]] = {k: [] for k in by_id}
     evid: dict[str, dict[str, Any]] = {}
     claim_ev: dict[str, list[str]] = {k: [] for k in by_id}
+    claim_sup: dict[str, list[str]] = {k: [] for k in by_id}  # только подтверждающие источники (из выдачи поиска)
     derived: dict[str, dict[str, Any]] = {}   # частичное подтверждение: доказанная часть — отдельным утверждением
     snippet_only: set[str] = set()            # подтверждено только фрагментом — ждёт проверки цитаты на странице
     gaps: list[dict[str, Any]] = []
@@ -1424,6 +1459,8 @@ def build_ledger(selected: list[dict[str, Any]], results: list[EvidenceResult], 
                     claim_ev[cid].append(k)
                 if src.relation != "contradicts" and returned is not False:
                     supported = True
+                    if k not in claim_sup[cid]:
+                        claim_sup[cid].append(k)
                     read_page = read_page or src.material_seen == "page"
             if status == "partially_confirmed":
                 # исходное утверждение не повышается; доказанная часть — новым утверждением A-C1-V1 с теми же источниками
@@ -1453,7 +1490,8 @@ def build_ledger(selected: list[dict[str, Any]], results: list[EvidenceResult], 
     claims = []
     for cid, c in by_id.items():
         row = {**c, "status": merge_status(statuses[cid]), "notes": list(dict.fromkeys(notes[cid]))[:4],
-               "evidence": [key_to_id[k] for k in claim_ev[cid]]}
+               "evidence": [key_to_id[k] for k in claim_ev[cid]],
+               "support": [key_to_id[k] for k in claim_sup[cid]]}
         if cid in snippet_only and row["status"] == "unclear":
             row["snippet_only"] = True
         claims.append(row)
@@ -1463,7 +1501,8 @@ def build_ledger(selected: list[dict[str, Any]], results: list[EvidenceResult], 
             d = derived[cid]
             claims.append({**c, "id": f"{c['id']}-V1", "text": d["text"], "status": "confirmed", "derived_from": c["id"],
                            "dup_ids": [], "notes": ["доказанная часть утверждения " + c["id"]],
-                           "evidence": [key_to_id[k] for k in d["keys"] if k in key_to_id]})
+                           "evidence": [key_to_id[k] for k in d["keys"] if k in key_to_id],
+                           "support": [key_to_id[k] for k in d["keys"] if k in key_to_id]})
     for e in evid.values():
         e["claims"] = [x for x in e["claims"]]
         e.pop("relations", None)
@@ -1509,11 +1548,12 @@ def apply_links(ledger: dict[str, Any], results: dict[str, dict[str, Any]], quot
             if c.get("status") != "confirmed" or not (c.get("critical") or c.get("decisive")) or c.get("duplicate_of"):
                 continue
             cid = c.get("derived_from") or c["id"]
-            judged = [ev_by[i] for i in c.get("evidence") or [] if i in ev_by and cid in (ev_by[i].get("quote_hits") or {})
+            sup = [i for i in (c["support"] if "support" in c else c.get("evidence") or []) if i in ev_by]
+            judged = [ev_by[i] for i in sup if cid in (ev_by[i].get("quote_hits") or {})
                       and (ev_by[i].get("page_text") or 0) >= QUOTE_MIN_TEXT]
             if any(e["quote_hits"][cid] for e in judged):
                 c["quote_found"] = True
-            elif judged and len(judged) == len([i for i in c.get("evidence") or [] if i in ev_by]):
+            elif judged and len(judged) == len(sup):
                 c["status"] = "unclear"
                 c.setdefault("notes", []).append("цитата, которую привёл поиск, на странице источника не найдена — не засчитано")
     counts = {"ok": 0, "dead": 0, "blocked": 0, "error": 0}
@@ -1528,10 +1568,16 @@ def apply_links(ledger: dict[str, Any], results: dict[str, dict[str, Any]], quot
         counts[r["status"]] = counts.get(r["status"], 0) + 1
         by_id[e["id"]] = r["status"]
     for c in ledger.get("claims", []):
-        ev = [i for i in c.get("evidence") or [] if i in by_id]
+        if c.get("duplicate_of"):
+            continue
+        ev = [i for i in (c["support"] if "support" in c else c.get("evidence") or []) if i in by_id]
         if c.get("status") == "confirmed" and ev and all(by_id[i] == "dead" for i in ev):
             c["status"] = "unclear"
             c.setdefault("notes", []).append("ссылки на источники не открываются (страница не найдена)")
+        elif c.get("status") == "confirmed" and "support" in c and not support_ids(c, ev_by):
+            c["status"] = "unclear"  # подтверждающих источников, прошедших проверку, не осталось
+            c.setdefault("notes", []).append("ни один подтверждающий источник не прошёл проверку ссылки и цитаты")
+    sync_duplicates(ledger)
     # сводка проверки по источникам — видно, работает ли она: сколько цитат искали на страницах и сколько нашли,
     # сколько утверждений засчитано по найденной цитате и сколько снято, потому что цитаты на странице нет
     hits = [h for e in ledger.get("evidence", []) for h in (e.get("quote_hits") or {}).values() if h is not None]
@@ -1545,6 +1591,43 @@ def apply_links(ledger: dict[str, Any], results: dict[str, dict[str, Any]], quot
                             and any("на странице источника не найдена" in n for n in c.get("notes") or []))
     ledger["links"] = counts
     return ledger
+
+
+def sync_duplicates(ledger: dict[str, Any] | None) -> None:
+    """Копии утверждения у других авторов — всегда со статусом основного: и когда подтверждение появилось, и когда
+    его сняли (аудит 10.12, E04: цитата не нашлась — основное «не выяснено», а копия оставалась «подтверждено» и
+    пропускала свои ссылки в «известно»)."""
+    claims = (ledger or {}).get("claims", [])
+    canon = {c["id"]: c for c in claims if not c.get("duplicate_of")}
+    for d in claims:
+        c = canon.get(d.get("duplicate_of") or "")
+        if c is None:
+            continue
+        d["status"] = c.get("status")
+        for k in ("quote_found", "snippet_only", "notes", "evidence", "support"):
+            if k in c:
+                d[k] = c[k]
+            else:
+                d.pop(k, None)
+
+
+def support_ids(c: dict[str, Any], ev_by: dict[str, dict[str, Any]]) -> list[str]:
+    """Источники, которые действительно подтверждают это утверждение: связь «подтверждает» и из выдачи поиска (а не
+    все упомянутые рядом — аудит 10.12, E03), страница не мертва и, если цитату на ней искали, она найдена.
+    Старые реестры без поля support — по списку evidence."""
+    cid = c.get("derived_from") or c.get("duplicate_of") or c.get("id")
+    out = []
+    for i in (c["support"] if "support" in c else c.get("evidence") or []):
+        e = ev_by.get(i)
+        if e is None:
+            continue
+        if e.get("link") == "dead" or e.get("search_returned") is False:
+            continue
+        hit = (e.get("quote_hits") or {}).get(cid)
+        if hit is False and (e.get("page_text") or 0) >= QUOTE_MIN_TEXT:
+            continue
+        out.append(i)
+    return out
 
 
 def ledger_text(ledger: dict[str, Any] | None) -> str:
@@ -1716,6 +1799,8 @@ def merge_inherited(ledger: dict[str, Any] | None, parts: list[tuple[int, dict[s
         for c in part.get("claims") or []:
             row = {**c, "id": pre + str(c.get("id", "")), "part": n, "inherited": True,
                    "evidence": [pre + str(x) for x in c.get("evidence") or []]}
+            if "support" in c:
+                row["support"] = [pre + str(x) for x in c.get("support") or []]
             if row["id"] in redone:  # доуточнено в сводке: новая строка уже в реестре, прежний статус — в ней
                 redone[row["id"]].update(part=n, was_status=c.get("status"), rechecked=True)
                 continue
@@ -1734,9 +1819,10 @@ def merge_inherited(ledger: dict[str, Any] | None, parts: list[tuple[int, dict[s
 def confirmed_ids(ledger: dict[str, Any] | None) -> set[str]:
     """Id источников, на которые можно опереться в «известно»: из подтверждённых утверждений."""
     out: set[str] = set()
+    ev_by = {e["id"]: e for e in (ledger or {}).get("evidence", [])}
     for c in (ledger or {}).get("claims", []):
         if c.get("status") == "confirmed":
-            out.update(c.get("evidence") or [])
+            out.update(support_ids(c, ev_by))
     return out
 
 
@@ -1832,7 +1918,7 @@ def _doc_files(ref: str, docs: dict[str, str]) -> list[str]:
 
 
 def _known_problem(k: KnownItem, *, ok_ids: set[str], claim_by: dict[str, Any], require_claims: bool,
-                   numbers_check: bool, docs: dict[str, str]) -> str:
+                   numbers_check: bool, docs: dict[str, str], sup_by: dict[str, set[str]] | None = None) -> str:
     """Почему пункт нельзя оставить в «известно» (пустая строка — можно)."""
     ids = [i for i in k.evidence_ids if i]
     ext = [i for i in ids if i != "DOC"]
@@ -1864,7 +1950,9 @@ def _known_problem(k: KnownItem, *, ok_ids: set[str], claim_by: dict[str, Any], 
             cl = [claim_by.get(c) for c in k.claim_ids]
             if not all(c and c.get("status") == "confirmed" for c in cl):
                 return "опорное утверждение не подтверждено"
-            if not set(ext) <= {e for c in cl for e in c.get("evidence") or []}:
+            own = {e for c in cl for e in ((sup_by or {}).get(c["id"].upper()) if sup_by is not None
+                                            else c.get("evidence") or [])}
+            if not set(ext) <= own:
                 return "источник не из подтверждения названного утверждения"
             allowed += [f"{c.get('text', '')} {c.get('scope', '')}" for c in cl]
     if numbers_check and allowed:
@@ -1958,6 +2046,8 @@ def check_verdict(v: ResearchVerdict, *, ledger: dict[str, Any] | None, n_subq: 
     ok_ids = confirmed_ids(ledger)
     all_ids = {e["id"] for e in (ledger or {}).get("evidence", [])}
     claim_by = {c["id"].upper(): c for c in (ledger or {}).get("claims", [])}
+    ev_by = {e["id"]: e for e in (ledger or {}).get("evidence", [])}
+    sup_by = {cid: set(support_ids(c, ev_by)) for cid, c in claim_by.items()}
     if isinstance(docs_text, str):
         docs = {"документ": _plain(docs_text)} if docs_text.strip() else {}
     else:
@@ -1967,7 +2057,7 @@ def check_verdict(v: ResearchVerdict, *, ledger: dict[str, Any] | None, n_subq: 
     known: list[KnownItem] = []
     for k in all_known:
         why = _known_problem(k, ok_ids=ok_ids, claim_by=claim_by, require_claims=require_claims,
-                             numbers_check=numbers_check, docs=docs)
+                             numbers_check=numbers_check, docs=docs, sup_by=sup_by)
         if why:
             bad.append((k, why))
         else:
@@ -1999,9 +2089,11 @@ def check_verdict(v: ResearchVerdict, *, ledger: dict[str, Any] | None, n_subq: 
 def fallback_verdict(leader: str, proposals: dict[str, Proposal], ledger: dict[str, Any] | None,
                      subq: list[str]) -> ResearchVerdict:
     """Председатель не ответил: не выдаём текст лидера за исследование — показываем реестр и лучший вариант с пометкой."""
-    known = [KnownItem(statement=c["text"], claim_ids=[c["id"]], evidence_ids=c["evidence"], scope=c.get("scope", ""),
+    ev_by = {e["id"]: e for e in (ledger or {}).get("evidence", [])}
+    known = [KnownItem(statement=c["text"], claim_ids=[c["id"]], evidence_ids=sup, scope=c.get("scope", ""),
                        volatility=c.get("volatility", "unknown"), verified=[c["text"]])
-             for c in (ledger or {}).get("claims", []) if c.get("status") == "confirmed" and c.get("evidence")]
+             for c in (ledger or {}).get("claims", [])
+             if c.get("status") == "confirmed" and (sup := support_ids(c, ev_by))]
     contested = [ContestedItem(issue=c["text"], evidence_ids=c["evidence"], positions=c.get("notes", []))
                  for c in (ledger or {}).get("claims", []) if c.get("status") in ("contested_in_sources", "refuted")]
     top = proposals.get(leader)

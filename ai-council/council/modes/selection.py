@@ -1832,6 +1832,23 @@ def _match_entity_strict(name: str, items: list[dict[str, Any]]) -> dict[str, An
     return None
 
 
+def _names_same(name: str, e: dict[str, Any]) -> bool:
+    """Ответ модели про эту компанию: имя совпадает (или одно содержит другое) с любым её названием, либо это её
+    сайт. Без запасного «единственный в списке — значит он» (аудит 10.12, E06: досье чужой компании)."""
+    n = S.norm_name(name)
+    if not n:
+        return False
+    for x in e.get("names") or [e["name"]]:
+        k = S.norm_name(x)
+        if k and (k == n or (S._name_key_ok(n) and S._name_key_ok(k) and (n in k or k in n))):
+            return True
+    site = S.site_of(name) if "." in name else ""
+    if site and S.site_of(e.get("website") or "") == site:
+        return True
+    toks = _name_tokens(e)
+    return bool(toks) and any(t in S.plain(name) for t in toks)
+
+
 def _match_entity(name: str, items: list[dict[str, Any]]) -> dict[str, Any] | None:
     n = S.norm_name(name)
     for e in items:
@@ -2217,7 +2234,7 @@ def dossier_price(c: Council) -> float:
 
 async def check_dossier_links(c: Council, ents: list[dict[str, Any]]) -> dict[str, int]:
     """Бесплатная проверка «подходит»: ссылки досье открываются и на странице есть название компании. Ни одна не
-    открылась — «под вопросом» (ссылки могли быть выдуманы); открылась, а названия нет — только пометка."""
+    открылась или открылась без названия компании — «под вопросом» (ссылки могли быть выдуманы или о другом)."""
     urls: dict[str, list[str]] = {}
     for e in ents:
         d = e.get("dossier") or {}
@@ -2274,9 +2291,14 @@ async def collect_dossiers(c: Council, frame: S.SelectionFrame, ents: list[dict[
                 c._emit("progress", stage="dossier", unit="компаний", **prog)
         got = 0
         for it in r.items:
-            e = b[it.n - 1] if 1 <= it.n <= len(b) and (not it.name or _match_entity(it.name, [b[it.n - 1]])) else None
-            e = e or (_match_entity(it.name, b) if it.name else None)
-            if e is None or e.get("dossier"):
+            e = b[it.n - 1] if 1 <= it.n <= len(b) and (not it.name or _names_same(it.name, b[it.n - 1])) else None
+            e = e or (next((x for x in b if _names_same(it.name, x)), None) if it.name else None)
+            if e is None:
+                bad = b[it.n - 1] if 1 <= it.n <= len(b) else None
+                if bad is not None and not bad.get("dossier"):
+                    bad["dossier_mismatch"] = it.name  # досье про другую компанию — не берём, кандидат «под вопросом»
+                continue
+            if e.get("dossier"):
                 continue
             d = it.model_dump(exclude={"n"})
             if d["website"] and (not S.site_of(d["website"]) or S.weak_source(d["website"])):
@@ -2298,13 +2320,31 @@ async def collect_dossiers(c: Council, frame: S.SelectionFrame, ents: list[dict[
 
 
 def dossier_group(e: dict[str, Any]) -> str:
+    """«Подходит» — только когда модель так считает И это подтверждено: досье собрано поиском (не по памяти), его
+    ссылка открылась и на странице есть название компании, досье не спорит с досье склеенной карточки. Нет источника,
+    страница не открылась или про другую компанию — «под вопросом» (аудит 10.12, E05)."""
     d = e.get("dossier") or {}
     fit = d.get("fit") or "unknown"
-    if fit == "no":
+    if fit == "no" and not e.get("dossier_conflict"):
         return "maybe" if e.get("seed") else "unfit"  # ваш список не выбрасываем — «под вопросом» с причиной
-    if fit == "yes" and not d.get("memory") and e.get("link") != "dead":
+    if fit == "yes" and not d.get("memory") and e.get("link") == "ok" and not e.get("dossier_conflict"):
         return "fit"
     return "maybe"
+
+
+def dossier_doubt(e: dict[str, Any]) -> str:
+    """Почему «подходит» по мнению модели осталось «под вопросом» — для отчёта."""
+    d = e.get("dossier") or {}
+    if d.get("fit") not in ("yes", "no") or dossier_group(e) != "maybe":
+        return ""
+    if e.get("dossier_conflict"):
+        return "досье склеенных карточек противоречат друг другу"
+    if d.get("fit") == "no":
+        return ""
+    if d.get("memory"):
+        return "по памяти модели, без поиска"
+    return {"dead": "ссылки досье не открываются", "no_name": "на открытой странице нет названия компании",
+            None: "нет источника, который можно открыть"}.get(e.get("link"), "подтверждение не проверено")
 
 
 async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start: str, entities: list[dict[str, Any]],
@@ -2323,9 +2363,12 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
     c._emit("stage", stage="dossier", title=f"Досье: {len(entities)} {_obj_word(len(entities))}, поиск в интернете по "
                                             f"каждой компании ({model_title(who.model)})")
     got = await collect_dossiers(c, frame, entities)
+    mismatch = sum(1 for e in entities if not e.get("dossier") and e.get("dossier_mismatch"))
     for e in entities:
         if not e.get("dossier"):
-            e["dossier"] = {"fit": "unknown", "reason": "досье не собрано: поиск не ответил", "sources": []}
+            e["dossier"] = {"fit": "unknown", "sources": [],
+                            "reason": (f"модель вернула досье другой компании («{e['dossier_mismatch']}»)"
+                                       if e.get("dossier_mismatch") else "досье не собрано: поиск не ответил")}
     entities, n_site = S.merge_by_site(entities)  # одна компания под разными названиями — один сайт
     if n_site:
         log.info("%sотбор: по общему сайту склеено %d карточек", c._tag, n_site)
@@ -2343,12 +2386,18 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
         groups[g].append(e["id"])
         d = e["dossier"]
         e["status"] = "likely" if g == "maybe" and d.get("fit") in ("yes", "partly") else status_of[g]
-        e["reason"] = d.get("reason") or ""
+        why = dossier_doubt(e)
+        e["reason"] = (d.get("reason") or "") + (f" (под вопросом: {why})" if why else "")
     if start != "check":
         n_reg = R.update(c.cfg.runs_dir, market, _task_keys(question), getattr(c, "session_id", "") or "", entities)
         log.info("%sреестр рынка «%s»: обновлено %d компаний", c._tag, market, n_reg)
     mem = sum(1 for e in entities if (e.get("dossier") or {}).get("memory"))
+    with_src = sum(1 for e in entities if (e.get("dossier") or {}).get("sources") or (e.get("dossier") or {}).get("website"))
+    # раздельно: сколько получили досье, у скольких есть источник, сколько страниц открылось с названием компании,
+    # сколько «подходит» подтверждено (аудит 10.12, E05: «проверено 3» при нуле источников)
     stats = {"total": len(entities), "searched": got - mem if got >= mem else got, "memory": mem,
+             "with_sources": with_src, "mismatch": mismatch,
+             "opened": sum(1 for e in entities if e.get("link") == "ok"),
              "fit": len(groups["fit"]), "maybe": len(groups["maybe"]), "unfit": len(groups["unfit"]), **links}
     log.info("%sотбор по досье: собрано %d из %d; подходят %d, под вопросом %d, нет %d", c._tag, got, len(entities),
              stats["fit"], stats["maybe"], stats["unfit"])

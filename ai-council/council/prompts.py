@@ -182,11 +182,11 @@ JSON format:
 
 
 def critique(question: str, criteria: list[str], proposals: dict[str, Proposal], original: str | None = None,
-             compact: bool = False, req: list[str] | None = None) -> str:
+             compact: bool = False, req: list[str] | None = None, context: str | None = None) -> str:
     labels = ", ".join(proposals)
     example_scores = ", ".join(f'"{c}": 1-10' for c in criteria)
     note = f"\n{COMPACT_JUDGE}\n" if compact else ""
-    return f"""{head(question, original, req)}
+    return f"""{head(question, original, req)}{_context(context)}
 Review each of these anonymous proposals:
 
 {proposals_block(proposals)}
@@ -215,11 +215,12 @@ def revision(
     original: str | None = None,
     compact: int = 0,
     req: list[str] | None = None,
+    context: str | None = None,
 ) -> str:
     fb = json.dumps(feedback, ensure_ascii=False, indent=1) if feedback else "(no feedback received)"
     others_full = "\n\n".join(_proposal_block(l, p) for l, p in others.items())  # целиком, без обрезки
     rule = compact_rule(compact) if compact else FORMAT_RULE
-    return f"""{head(question, original, req)}
+    return f"""{head(question, original, req)}{_context(context)}
 Criteria:
 {_criteria(criteria)}
 
@@ -261,10 +262,10 @@ KEEP_VOTE = ("\nAlso fill \"keep_from_others\": 0-3 concrete, self-contained ide
 
 
 def vote(question: str, criteria: list[str], proposals: dict[str, Proposal], original: str | None = None,
-         compact: bool = False, req: list[str] | None = None, keep: bool = False) -> str:
+         compact: bool = False, req: list[str] | None = None, keep: bool = False, context: str | None = None) -> str:
     labels = ", ".join(proposals)
     note = f"\n{COMPACT_JUDGE}" if compact else ""
-    return f"""{head(question, original, req)}
+    return f"""{head(question, original, req)}{_context(context)}
 Criteria:
 {_criteria(criteria)}
 
@@ -304,6 +305,7 @@ def verdict(
     allow_none: bool = False,
     from_voters: bool = False,
     brief: bool = False,
+    context: str | None = None,
 ) -> str:
     labels = ", ".join(proposals)
     if follow_vote and leader:
@@ -334,7 +336,7 @@ def verdict(
         agree += ("\nThe proposals were written compactly on purpose, without the requested format. Your final_answer "
                   "is the full deliverable: expand the winning proposal (with the best ideas of others) into the complete "
                   "answer in exactly the structure and format the user requested.\n")
-    return f"""{head(question, original, req)}
+    return f"""{head(question, original, req)}{_context(context)}
 Criteria:
 {_criteria(criteria)}
 

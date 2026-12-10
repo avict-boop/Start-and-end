@@ -165,30 +165,56 @@ def _docx_text(data: bytes) -> str:
     return "\n\n".join(parts)
 
 
-def _xlsx_text(data: bytes) -> str:
+def _xlsx_text(data: bytes, att: Attachment | None = None) -> str:
+    """Значения ячеек; у формулы без сохранённого значения (файл собран программой, а не сохранён в Excel) —
+    сама формула с пометкой, а не пустая ячейка (аудит 10.12: «=A2*B2» молча исчезал)."""
     from openpyxl import load_workbook
 
     try:
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        wf = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
     except Exception as e:  # noqa: BLE001
         raise AttachmentError("не удалось прочитать таблицу Excel (нужен .xlsx)") from e
     parts = []
-    for ws in wb.worksheets:
+    no_value = 0
+    cut = False
+    for ws, wsf in zip(wb.worksheets, wf.worksheets):
         rows = []
-        for row in ws.iter_rows(values_only=True):
-            if row is None or all(v is None or str(v).strip() == "" for v in row):
+        for row, rowf in zip(ws.iter_rows(values_only=True), wsf.iter_rows(values_only=True)):
+            vals = []
+            for i, v in enumerate(row or ()):
+                f = rowf[i] if rowf and i < len(rowf) else None
+                if v is None and isinstance(f, str) and f.startswith("="):
+                    no_value += 1
+                    v = f"{f} (значение не сохранено)"
+                vals.append(v)
+            if all(v is None or str(v).strip() == "" for v in vals):
                 continue
-            rows.append(" | ".join("" if v is None else str(v).replace("\n", " ") for v in row))
+            rows.append(" | ".join("" if v is None else str(v).replace("\n", " ") for v in vals))
             if len(rows) >= 2000:
                 rows.append("… (строки дальше не показаны)")
+                cut = True
                 break
         if rows:
             parts.append(f"[лист «{ws.title}»]\n" + "\n".join(rows))
     wb.close()
+    wf.close()
+    if att is not None:
+        att.truncated = att.truncated or cut
+        notes = []
+        if no_value:
+            notes.append(f"у {no_value} формул нет сохранённого значения — показаны сами формулы "
+                         "(откройте файл в Excel и сохраните, чтобы значения посчитались)")
+        if cut:
+            notes.append("показаны первые 2000 строк листа")
+        att.warning = "; ".join(x for x in [att.warning, *notes] if x)
     return "\n\n".join(parts)
 
 
-def _plain_text(data: bytes, ext: str) -> str:
+CSV_ROWS = 3000
+
+
+def _plain_text(data: bytes, ext: str, att: Attachment | None = None) -> str:
     for enc in ("utf-8-sig", "cp1251", "latin-1"):
         try:
             text = data.decode(enc)
@@ -206,8 +232,13 @@ def _plain_text(data: bytes, ext: str) -> str:
             pass
     if ext in (".csv", ".tsv"):
         try:
-            rows = list(csv.reader(io.StringIO(text), delimiter="\t" if ext == ".tsv" else ","))[:3000]
-            text = "\n".join(" | ".join(r) for r in rows)
+            rows = list(csv.reader(io.StringIO(text), delimiter="\t" if ext == ".tsv" else ","))
+            text = "\n".join(" | ".join(r) for r in rows[:CSV_ROWS])
+            if len(rows) > CSV_ROWS:  # обрезку не скрываем (аудит 10.12: строки после 3000 пропадали молча)
+                text += f"\n… (показаны первые {CSV_ROWS} строк из {len(rows)})"
+                if att is not None:
+                    att.truncated = True
+                    att.warning = "; ".join(x for x in [att.warning, f"показаны первые {CSV_ROWS} строк из {len(rows)}"] if x)
         except csv.Error:
             pass
     return text
@@ -249,10 +280,10 @@ def load_attachment(data: bytes, name: str, file: str = "") -> Attachment:
         text = _docx_text(data)
     elif ext in (".xlsx", ".xlsm"):
         att.mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        text = _xlsx_text(data)
+        text = _xlsx_text(data, att)
     else:
         att.mime = "text/plain"
-        text = _plain_text(data, ext)
+        text = _plain_text(data, ext, att)
     text = text.replace("\x00", "").strip()
     att.chars = len(text)
     if len(text) > MAX_DOC_CHARS:
@@ -264,14 +295,28 @@ def load_attachment(data: bytes, name: str, file: str = "") -> Attachment:
     return att
 
 
+def content_key(a: Attachment) -> str:
+    """Отпечаток содержимого: одинаковое имя и размер — ещё не тот же файл (цены 100 и 900)."""
+    import hashlib
+    body = a.raw or (a.text or "").encode() or (a.image_b64 or "").encode()
+    return hashlib.sha256(body).hexdigest()
+
+
 def merge(*groups: list[Attachment]) -> list[Attachment]:
-    """Объединяет списки вложений без повторов (одинаковые имя и размер) и не больше MAX_FILES."""
-    out, seen = [], set()
-    for group in groups:
+    """Объединяет списки вложений без повторов (то же содержимое) и не больше MAX_FILES. Файл с тем же именем из
+    более поздней группы (продолжение заседания) — новая версия: заменяет прежний, а не теряется (аудит 10.12)."""
+    out: list[Attachment] = []
+    seen: set[str] = set()
+    for gi, group in enumerate(groups):
+        earlier = {a.name: i for i, a in enumerate(out)}
         for a in group:
-            key = (a.name, a.size)
-            if key not in seen:
-                seen.add(key)
+            key = content_key(a)
+            if key in seen:
+                continue
+            seen.add(key)
+            if gi > 0 and a.name in earlier:
+                out[earlier.pop(a.name)] = a
+            else:
                 out.append(a)
     return out[:MAX_FILES]
 

@@ -283,7 +283,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     known_urls = {e["url"] for e in (ledger or {}).get("evidence", [])}
     for name, rev in revised.items():
         rev = rev if name in scouts else R.mark_memory_urls(rev, known_urls)
-        proposals[label_of[name]] = R.number_claims(label_of[name], rev)
+        proposals[label_of[name]] = R.renumber_revision(label_of[name], proposals.get(label_of[name]), rev)
     sess._emit("revisions", revised={label_of[n]: proposals[label_of[n]] for n in revised})
     if rc.arbitration and rc.post_revision_claims and ledger:
         old = {R._claim_key(c["text"])[0] for c in selected}
@@ -417,7 +417,9 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
             meta={"labels": valid, "leader": leader, "ideas": idea_ids, "subquestions": len(subq),
                   "evidence_ok": sorted(R.confirmed_ids(ledger)),
                   "claims_ok": {e: c["id"] for c in reversed((ledger or {}).get("claims", []))  # первое утверждение источника
-                                if c.get("status") == "confirmed" for e in c.get("evidence") or []}, **rmeta})
+                                if c.get("status") == "confirmed"
+                                for e in R.support_ids(c, {x["id"]: x for x in (ledger or {}).get("evidence", [])})},
+                  **rmeta})
     except (ProviderError, InvalidResponse) as e:
         if isinstance(e, OutOfCredits):
             raise

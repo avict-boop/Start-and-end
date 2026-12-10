@@ -822,6 +822,11 @@ def merge_by_site(entities: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
             return {k for x in e.get("names") or [e["name"]] for k in [norm_name(x)] if _name_key_ok(k)}
         # двое — склеиваем; трое — только если у каждой есть общее название с другой из группы (иначе это похоже на
         # каталог, указанный «сайтом» у разных компаний)
+        # разные доменные зоны (nutraplant.com и nutraplant.net) — лишь намёк на одну компанию: склеиваем, только если
+        # и названия совпадают (аудит 10.12, E07: завод и посторонний дистрибьютор слились в одну карточку)
+        zones = {site_of(e.get("website") or "") for e in es}
+        if len(zones) > 1 and not all(any(keys(a) & keys(b) for b in es if b is not a) for a in es):
+            continue
         if len(es) == 2 or (len(es) == 3 and all(any(keys(a) & keys(b) for b in es if b is not a) for a in es)):
             es = sorted(es, key=lambda e: (-len(e.get("angles") or []), not e.get("seed")))
             groups.append([e["id"] for e in es])
@@ -847,6 +852,13 @@ def merge_entities(entities: list[dict[str, Any]], merge: list[list[str]]) -> li
             head["website"] = head.get("website") or e.get("website") or ""
             head["seed"] = bool(head.get("seed") or e.get("seed"))
             head["merged"] = True
+            if e.get("dossier"):  # досье склеенной карточки не теряем; разные выводы — противоречие, не «подходит»
+                if not head.get("dossier"):
+                    head["dossier"] = e["dossier"]
+                else:
+                    head.setdefault("other_dossiers", []).append({"name": e["name"], **e["dossier"]})
+                    if (e["dossier"].get("fit") or "unknown") != (head["dossier"].get("fit") or "unknown"):
+                        head["dossier_conflict"] = True
             gone.add(i)
     return [e for e in entities if e["id"] not in gone]
 
@@ -1220,6 +1232,21 @@ def unit_class(text: str) -> tuple[str | None, str | None]:
     return kind, period
 
 
+MASS_KG = re.compile(r"\bкг\b|\bkg\b|килограмм|公斤|千克")
+MASS_T = re.compile(r"тонн|\bт\b|\btons?\b|\bt/|\bt\b|吨")
+
+
+def mass_factor(text: str) -> float | None:
+    """Множитель к килограммам: тонны — 1000, кг — 1; не масса или не распознано — None (аудит 10.12, E08:
+    «1 т/год» проигрывал «500 кг/год», а «100 кг» и «100 т» считались совпадающими)."""
+    t = (text or "").lower()
+    if MASS_KG.search(t):
+        return 1.0
+    if MASS_T.search(t):
+        return 1000.0
+    return None
+
+
 def column_kind(attr: "Attribute", cells: list[dict[str, Any]]) -> str | None:
     """Вид величины колонки: у признака, а если он не распознан — самый частый среди ячеек (если он у большинства
     распознанных). Иначе в одну шкалу шли отзывы, цены, подписчики и выручка."""
@@ -1302,6 +1329,10 @@ def values_agree(a: dict[str, Any], b: dict[str, Any], kind: str) -> bool:
         x, y = number_of(a), number_of(b)
         if x is None or y is None:
             return plain(va) == plain(vb)
+        fa = mass_factor(f"{va} {a.get('unit', '')}")
+        fb = mass_factor(f"{vb} {b.get('unit', '')}")
+        if fa and fb:
+            x, y = x * fa, y * fb
         return abs(x - y) <= 0.02 * max(abs(x), abs(y), 1e-9)
     if kind == "bool":
         return parse_bool(va) is not None and parse_bool(va) == parse_bool(vb)
@@ -1567,7 +1598,13 @@ def _cell_value(attr: Attribute, cell: dict[str, Any], kind: str | None = None) 
         # «0 отзывов найдено / нет данных», «число отзывов не найдено» — неизвестно, а не ноль
         if UNKNOWN.search(f"{v} {cell.get('unit', '')}"):
             return None
-        return parse_number(f"{v} {cell.get('unit', '')}") if comparable(attr, cell, kind) else None
+        if not comparable(attr, cell, kind):
+            return None
+        x = parse_number(f"{v} {cell.get('unit', '')}")
+        f = mass_factor(f"{v} {cell.get('unit', '')}")
+        if x is not None and f is not None:  # масса — в единицах признака (или в кг), чтобы т и кг шли в одну шкалу
+            x = x * f / (mass_factor(f"{attr.unit} {attr.name}") or 1.0)
+        return x
     if attr.kind == "date":
         return parse_date(v)
     if attr.kind == "bool":

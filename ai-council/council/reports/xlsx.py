@@ -113,8 +113,19 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
             width = max((len(str(c.value or "")) for c in col), default=8)
             sh.column_dimensions[get_column_letter(i)].width = max(8, min(60, width + 2))
     buf = io.BytesIO()
+    _as_text(wb)
     wb.save(buf)
     return buf.getvalue()
+
+
+def _as_text(wb: Any) -> None:
+    """Текст моделей и сайтов — всегда текст: строка, начинающаяся с «=», иначе становится формулой Excel
+    (аудит 10.12: «=HYPERLINK(…)» из ответа модели исполнялся при открытии файла)."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                if c.data_type == "f":
+                    c.data_type = "s"
 
 
 def _style_head(ws: Any, bold: Any) -> None:
@@ -164,5 +175,6 @@ def dossier_xlsx(sel: dict[str, Any]) -> bytes:
         for x in sel["pending"]:
             ws2.append([x.get("name", ""), x.get("website", ""), x.get("reason", "")])
     buf = BytesIO()
+    _as_text(wb)
     wb.save(buf)
     return buf.getvalue()
