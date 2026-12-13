@@ -937,4 +937,8 @@ def test_selection_dossier_list_and_finalists_debate(client):
     req = client.get(f"/api/sessions/{new}/request").json()
     assert req["mode"] == "debate" and req["finalists_of"] == sid and req["finalists"] == 3
     assert any(e["type"] == "attachments" and "finalisty.md" in str(e["items"]) for e in ev2)
-    assert client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": ["nope"]}).status_code == 200  # пусто — все «подходят»
+    # неизвестные компании — ошибка, а не молчаливая подмена «всеми подходящими» (аудит 13.12, S10);
+    # пустой список — все «подходят»
+    assert client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": ["nope"]}).status_code == 400
+    pv = client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": [], "preview": True}).json()
+    assert pv["count"] == len(d["groups"]["fit"]) and "id" not in pv
