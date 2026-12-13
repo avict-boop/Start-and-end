@@ -2588,6 +2588,56 @@ def dossier_line(d: dict[str, Any], limit: int = 400) -> str:
     return s[:limit]
 
 
+class PartLeader(BaseModel):
+    n: int
+    why: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shape(cls, data: Any) -> Any:
+        if isinstance(data, (int, str)) and str(data).strip().isdigit():
+            return {"n": int(str(data).strip())}
+        if isinstance(data, dict) and "n" not in data:
+            for k in ("number", "id", "index", "row"):
+                if str(data.get(k, "")).strip().isdigit():
+                    return {**data, "n": int(str(data[k]).strip())}
+        return data
+
+
+class PartLeaders(BaseModel):
+    """Лидеры одной части списка «подходят» (аудит 13.12, S09): номера строк этой части и почему."""
+    leaders: list[PartLeader] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shape(cls, data: Any) -> Any:
+        if isinstance(data, list):
+            return {"leaders": data}
+        if isinstance(data, dict) and "leaders" not in data:
+            for k in ("items", "strongest", "top", "companies"):
+                if isinstance(data.get(k), list):
+                    return {"leaders": data[k]}
+        return data
+
+
+def dossier_part_prompt(frame: SelectionFrame, rows_txt: str, part: int, parts: int, k: int) -> str:
+    """Часть длинного списка «подходят» — с полными досье; все части видят одинаковые критерии задачи."""
+    crit = "; ".join(f"{a.name}" + (f" ({a.better})" if a.better else "") for a in frame.attributes[:12])
+    return f"""Part {part} of {parts} of the companies that fit a wide candidate search (each part is reviewed the same way,
+so nobody is lost because the full list is too long for one prompt).
+
+Study: {frame.refined_question}
+Criteria: {crit or '—'}
+
+Companies of this part (number. name: dossier):
+{rows_txt}
+
+Name up to {k} companies of THIS part the council should discuss. Include the leader by EACH key criterion when the
+leaders differ (e.g. the largest capacity AND the best certification), and a borderline company whose missing fact
+could make it the best. Judge only by the dossiers; do not add facts.
+Return JSON: {{"leaders": [{{"n": row number, "why": "≤25 words: by which criterion, from the dossier"}}]}}"""
+
+
 def dossier_conclusion_prompt(frame: SelectionFrame, fit_txt: str, maybe_txt: str, counts_txt: str, brief: bool) -> str:
     return f"""Write a short conclusion of a wide candidate search. Each company got a dossier from a web search; there is
 no scoring table — the final choice will be discussed by a council of models afterwards. Do NOT rank precisely and

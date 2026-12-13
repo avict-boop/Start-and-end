@@ -371,6 +371,9 @@ def _selection(stage: str, who: str, meta: dict[str, Any], text: str) -> dict[st
     if stage == "dispute":
         keys = _re.findall(r"^(O\d+:A\d+) — ", text, _re.M) or _re.findall(r"^(A\d+) «", text, _re.M)
         return {"items": [{"key": k, "choice": "a", "reason": "цитата на странице отчёта (демо)"} for k in keys]}
+    if stage == "review_part":  # демо: лидеры части — первые три строки
+        return {"leaders": [{"n": int(n), "why": "демо: наибольшая мощность в части"}
+                            for n in _re.findall(r"(?m)^(\d+)\. ", text)[:3]]}
     if stage == "conclusion" and "no scoring table" in text:
         return {"summary": "**Демо-вывод.** Список широкий: большинство найденных — контрактные производители с "
                            "подтверждённым OEM; сильнее всего выглядят заводы с наибольшей мощностью. Под вопросом — "

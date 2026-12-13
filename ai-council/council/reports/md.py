@@ -100,8 +100,10 @@ def _status(v: View) -> list[str]:
     if not title:
         return []
     why = " ".join(v.decision_reasons)
+    cov = v.decision_coverage
     out = [f"> {'⛔ ' if kind == 'bad' else ''}**{title}.**" + (f" {why}" if why else "") + (f" {ev}." if ev else ""), ">",
-           "> **Что может изменить выбор:**", *[f"> - {x}" for x in v.decision_changes], ""]
+           *(["> **Охват:** " + " ".join(cov), ">"] if cov else []),
+           f"> **{v.decision_changes_title}:**", *[f"> - {x}" for x in v.decision_changes], ""]
     return out
 
 

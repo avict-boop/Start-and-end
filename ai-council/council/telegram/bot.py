@@ -295,9 +295,12 @@ def _status_lines(v: Any, limit: int = 3) -> list[str]:
     icon = {"info": "✅", "warn": "⚠️", "bad": "⛔"}.get(kind, "⚠️")
     out = [f"{icon} <b>{esc(title)}</b>" + (f" · <i>{esc(ev)}</i>" if ev else "")]
     out += [f"{esc(r[:300])}" for r in v.decision_reasons[:2]]
+    cov = v.decision_coverage
+    if cov:  # охват «Отбора» (этап Д1): сколько найдено и дошло до сравнения
+        out.append(f"🔎 <i>{esc(' '.join(cov[:3])[:400])}</i>")
     ch = v.decision_changes
     if ch:
-        out += ["<b>Что может изменить выбор:</b>", *[f"• {esc(x[:300])}" for x in ch[:limit]]]
+        out += [f"<b>{esc(v.decision_changes_title)}:</b>", *[f"• {esc(x[:300])}" for x in ch[:limit]]]
         if len(ch) > limit:
             out.append(f"<i>…ещё {len(ch) - limit} — в отчёте и на сайте</i>")
     return out
@@ -1382,7 +1385,7 @@ class CouncilBot:
             if sel.get("method") == "dossier":  # досье: группы, первые из «подходят»; лучших выбирают «Дебаты» на сайте
                 fit = [f"• {esc(names.get(i, ''))}" for i in ((sel.get("groups") or {}).get("fit") or [])[:15]]
                 lines = [f"📋 <b>Отбор: {esc(f['first'])}</b>", f"<i>кандидатов {esc(f['objects'])} · досье {esc(f['cells'])}</i>",
-                         f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Подходят:</b>", *(fit or ["—"]),
+                         *_status_lines(v, 2), f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Подходят:</b>", *(fit or ["—"]),
                          "", "<i>Досье всех компаний и кнопка «Обсудить финалистов советом» — на сайте; Excel и отчёт — там же.</i>",
                          "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
             else:

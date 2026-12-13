@@ -1205,3 +1205,9 @@ details[open] > summary .params-edit { visibility: hidden; }
 .dscr-rows li { padding: .4rem 0; border-top: 1px solid var(--line); margin: 0; }
 .dscr-rows .why { color: var(--muted); font-size: .85rem; margin-top: .15rem; }
 .dscr-rows .win { color: var(--ok); font-weight: 600; }
+.dscr.list { border-left-color: var(--accent); }
+.dscr.list .dscr-label { color: var(--accent); }
+.dscr-cov { margin-top: .45rem; font-size: .9rem; }
+.dscr-cov b { font-weight: 600; }
+.sel-plan { list-style: none; padding: 0; margin: .3rem 0 0; }
+.sel-plan li { padding: .4rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

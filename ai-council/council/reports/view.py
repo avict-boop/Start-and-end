@@ -468,11 +468,14 @@ class View:
             if pr and len(ab) == 2:
                 ev.append(f"{ab[0]} и {ab[1]} напрямую сравнили {pr['n']} {_plural(pr['n'], 'судья', 'судьи', 'судей')}: "
                           f"{pr['a']}–{pr['b']}" if pr["n"] else f"{ab[0]} и {ab[1]} напрямую никто не сравнил")
-        elif e.get("objects"):
+        elif e.get("objects") and d.get("kind") == "selection":
             ev.append(f"в ранге {e['objects']} {_plural(e['objects'], 'объект', 'объекта', 'объектов')}")
+        elif d.get("head") and d.get("kind") == "dossier":
+            ev.append(d["head"].lower())
         if d.get("scope"):
             ev.append(d["scope"])
-        kind = {"final": "info", "preliminary": "warn", "none_fit": "bad", "unfinished": "bad"}[d["status"]]
+        kind = {"final": "info", "preliminary": "warn", "none_fit": "bad", "unfinished": "bad",
+                "list": "info"}.get(d["status"], "info")
         text = " · ".join(ev)
         return kind, f"Статус итога: {d['title'].lower()}", text[:1].upper() + text[1:]
 
@@ -493,7 +496,20 @@ class View:
         out = [c["text"] for c in d.get("changes") or []]
         if not out and d.get("status") == "final":
             out = ["Ничего существенного: условия у решения подтверждены, голоса его различают."]
+        if not out and d.get("status") == "list":
+            out = ["Ничего существенного: направления поиска выполнены, все найденные получили досье."]
         return out
+
+    @property
+    def decision_changes_title(self) -> str:
+        """У «Отбора» по досье решения нет — меняться может список для «Дебатов»."""
+        return "Что может изменить список" if (self.decision_screen or {}).get("kind") == "dossier" else \
+            "Что может изменить выбор"
+
+    @property
+    def decision_coverage(self) -> list[str]:
+        """Охват «Отбора»: сколько найдено, сколько дошло до сравнения, какие направления не выполнены (этап Д1)."""
+        return list(((self.decision_screen or {}).get("coverage") or {}).get("lines") or [])
 
     @property
     def decision_rows(self) -> list[dict[str, Any]]:

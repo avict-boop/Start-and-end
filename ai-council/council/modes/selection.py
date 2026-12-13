@@ -358,7 +358,7 @@ def pick_judges(c: Council, fillers: list[MemberConfig]) -> list[MemberConfig]:
 
 # «Вернуться к этапу» на паузе: что забыть (спросить заново), где только точное совпадение, какие остановки открыть
 _FRAME, _FIND, _SCREEN, _FILL = ["frame"], ["lists", "list_read", "discover", "angles"], ["screen", "screen_confirm", "expert"], \
-    ["sources", "fill", "dispute", "conclusion"]
+    ["sources", "fill", "dispute", "review_part", "conclusion"]
 REWIND: dict[str, dict[str, Any]] = {
     "frame": {"title": "Рамка — председатель заново", "forget": _FRAME, "strict": _FIND + _SCREEN + _FILL,
               "gates": ["frame", "candidates", "shortlist"]},
@@ -794,13 +794,17 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     SCREEN_WEIGHTS.clear()
     SCREEN_WEIGHTS.update({a.id: max(0.5, float(a.weight)) for a in attrs})
     over: list[dict[str, Any]] = []  # не вошедшие в предел — в «требуют проверки» с причиной, а не бесследно
+    cap_meta: dict[str, Any] = {}
     if cut:
-        ordered = diverse_order(entities)
-        entities, over = ordered[:cap_c], ordered[cap_c:]
-        log.info("%sотбор: кандидатов %d, предел %d — %d не вошли", c._tag, cap_c + cut, cap_c, cut)
-        c._emit("candidates_cut", shown=len(entities), cut=cut, limit=cap_c)
+        entities, over, cap_meta = cap_with_quota(diverse_order(entities), cap_c, frame.required_angles)
+        log.info("%sотбор: кандидатов %d, предел %d — %d не вошли; место обязательным поискам: %d, без места: %d",
+                 c._tag, cap_c + cut, cap_c, cut, cap_meta["reserved"], len(cap_meta["uncovered"]))
+        c._emit("candidates_cut", shown=len(entities), cut=cut, limit=cap_c, reserved=cap_meta["reserved"],
+                uncovered=cap_meta["uncovered"])
+        found_meta["cap"] = {"limit": cap_c, "cut": cut, **cap_meta}
     if start in ("find", "extend"):
         dec = gate(c, "candidates", {"items": entities, "completeness": found_meta.get("completeness"), "cut": cut,
+                                     "plan": found_meta.get("plan"),
                                      "groups": S.group_hints(entities),
                                      **({"dossier": {"per": dossier_price(c)}} if sc.method == "dossier" else {})})
         dec = remap_decision(dec, entities)
@@ -1114,12 +1118,64 @@ def apply_list_edits(entities: list[dict[str, Any]], dec: dict[str, Any] | None,
     return out
 
 
+REQ_PACK = 20  # обязательных поисков в одном пакете
+
+
+def plan_waves(required: list[str], others: list[str], waves_on: bool) -> list[dict[str, Any]]:
+    """Волны поиска. Обязательные поиски задания — все, пакетами по REQ_PACK, их не пропускает никакая оценка полноты
+    («must»); к последнему пакету — половина остальных направлений рамки, вторая половина — «optional»: её можно не
+    искать, если список почти полон и контрольный поиск по ней не нашёл новых. Без обязательных первая волна — половина
+    направлений (не меньше 4). waves_on=False — все направления сразу, без пропусков."""
+    packs = [required[i:i + REQ_PACK] for i in range(0, len(required), REQ_PACK)]
+    if not waves_on:
+        if not packs:
+            return [{"angles": list(others), "kind": "must"}] if others else []
+        packs[-1] = packs[-1] + list(others)
+        return [{"angles": p, "kind": "must"} for p in packs]
+    half = -(-len(others) // 2) if packs else max(4, -(-len(others) // 2))
+    head, tail = list(others[:half]), list(others[half:])
+    if packs:
+        packs[-1] = packs[-1] + head
+    else:
+        packs = [head] if head else []
+    out = [{"angles": p, "kind": "must"} for p in packs if p]
+    if tail:
+        out.append({"angles": tail, "kind": "optional"})
+    return out
+
+
+def plan_summary(track: dict[str, dict[str, Any]], entities: list[dict[str, Any]]) -> dict[str, Any]:
+    """План поиска для отчёта и экрана решения: по каждому направлению — статус, поисков, ответило, найдено и сколько
+    нашло только оно (прирост уникальных); итоговые счётчики — выполнено, обязательных выполнено, не выполнены."""
+    found: dict[str, int] = {}
+    unique: dict[str, int] = {}
+    for e in entities:
+        srcs = {a.split(S.BY)[0] for a in e.get("angles") or [] if S.BY in a}
+        for a in srcs:
+            found[a] = found.get(a, 0) + 1
+        if len(srcs) == 1:
+            a = next(iter(srcs))
+            unique[a] = unique.get(a, 0) + 1
+    items = []
+    for a, t in track.items():
+        items.append({**t, "angle": a[:200], "found": found.get(a, 0), "unique": unique.get(a, 0)})
+    req = [x for x in items if x["required"]]
+    counts = {"total": len(items), "done": sum(1 for x in items if x["status"] == "done"),
+              "required": len(req), "required_done": sum(1 for x in req if x["status"] == "done"),
+              "skipped": sum(1 for x in items if x["status"] == "skipped"),
+              "failed": sum(1 for x in items if x["status"] == "failed"),
+              "not_done": [x["angle"][:120] for x in items if x["status"] != "done"][:12]}
+    return {"items": items, "counts": counts}
+
+
 async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Поиск кандидатов: каждое направление ищет отдельно; дубли склеиваются; полнота — по повторным находкам.
     Мало повторов (список далёк от полного) — ещё круг с новыми направлениями от председателя."""
     sc = c.cfg.selection
     chair = c.cfg.member(c.cfg.chair)
-    required = list(dict.fromkeys(frame.required_angles))[:20]
+    # обязательные поиски задания — все, без среза (аудит 13.12, S04: 21-е направление с отдельным кандидатом
+    # пропускалось): пакетами по REQ_PACK, чтобы ход и остановка по бюджету были видны по пакетам
+    required = list(dict.fromkeys(frame.required_angles))
     others = [a for a in frame.angles[:sc.angles] if a not in required]
     angles = required + others or ["general web search for the candidates"]
     # кто ищет: модель поиска и (по умолчанию) все участники — каждый по всем направлениям, своим поисковиком
@@ -1139,16 +1195,13 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
     found: list[tuple[str, S.Candidate]] = []
     used: list[str] = []
     rounds_meta = []
-    # волны: обязательные по заданию и половина остальных направлений рамки, затем остальные — если список ещё не
-    # полон; затем новые от председателя. Обязательные (по каждой категории, каждому типу) идут всегда
-    if required:
-        half = len(required) + max(0, -(-len(others) // 2))
-    else:
-        half = max(4, -(-len(angles) // 2))
-    waves = [angles[:half], angles[half:]] if sc.discover_waves and len(angles) > half else [angles]
-    waves = [w for w in waves if w]
+    waves = plan_waves(required, others if required else angles, sc.discover_waves)
     frame_angles = list(angles)
+    # план поиска: судьба каждого направления — выполнено, не ответило, пропущено и почему (аудит 13.12, S03/S04)
+    track: dict[str, dict[str, Any]] = {a: {"angle": a, "required": a in required, "status": "planned", "searches": 0,
+                                            "ok": 0, "found": 0, "reason": ""} for a in angles}
     wave_i = 0
+    ctrl_new: int | None = None  # прирост контрольного поиска перед необязательной волной
     pairs = first_pairs = 0  # независимых поисков (направление · модель): по ним считается полнота
     strikes: dict[str, int] = {}  # сбоев подряд у модели на этом этапе
     gates: dict[str, asyncio.Semaphore] = {}
@@ -1159,19 +1212,41 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
         frame_angles.extend(dict.fromkeys(x[0].split(S.BY)[0] for x in listed))
         pairs += n_lists
         first_pairs += n_lists
-    for rnd in range(sc.rounds + len(waves) - 1):
+    extra = sc.rounds - 1  # кругов с новыми направлениями от председателя после запланированных волн
+    rnd = -1
+    kind = "plan"
+    while True:
+        rnd += 1
         if rnd:
             comp = S.completeness(S.merge_candidates(found), pairs)
-            # остальные направления рамки пропускаем, только если список почти полон (≥ 90%): глубина важнее
-            enough = max(sc.saturation, 0.9) if wave_i < len(waves) else sc.saturation
-            # полноту не посчитать (первая волна пустая) — идём к следующей запланированной волне, а не останавливаемся
-            if (comp["share"] is None and wave_i >= len(waves)) or (comp["share"] is not None and comp["share"] >= enough):
-                if wave_i < len(waves):
-                    log.info("%sпоиск кандидатов: полнота %s после %d направлений — остальные %d не нужны",
-                             c._tag, comp["share"], len(used), sum(len(w) for w in waves[wave_i:]))
-                break
+            share = comp["share"]
+            if wave_i < len(waves) and waves[wave_i]["kind"] == "rest":
+                # после контрольного поиска: он нашёл новых — список не полон, идём дальше; не нашёл — остальные
+                # направления волны не нужны (полнота и контрольный поиск согласны)
+                if not ctrl_new:
+                    rest = waves[wave_i]["angles"]
+                    for a in rest:
+                        track[a].update(status="skipped", reason=f"список признан полным: полнота ≈ {share}, "
+                                                                 "контрольный поиск не нашёл новых")
+                    log.info("%sпоиск кандидатов: полнота %s, контрольный поиск без новых — остальные %d направлений "
+                             "не нужны", c._tag, share, len(rest))
+                    break
+            elif wave_i < len(waves) and waves[wave_i]["kind"] == "optional":
+                # остальные направления рамки пропускаем, только если список почти полон (≥ 90%) И контрольный поиск по
+                # одному из них не принёс новых: оценка по повторам на малой выборке бывает 1,00 при одном найденном
+                # (аудит 13.12, S03: четыре направления нашли одну и ту же компанию, пятое нашло бы вторую)
+                if share is not None and share >= max(sc.saturation, 0.9):
+                    w = waves[wave_i]
+                    waves[wave_i:wave_i + 1] = [{"angles": w["angles"][:1], "kind": "control"},
+                                                *([{"angles": w["angles"][1:], "kind": "rest"}] if w["angles"][1:] else [])]
+            elif wave_i >= len(waves):
+                # запланированное выполнено: новые направления от председателя — только если список далёк от полного
+                if extra <= 0 or share is None or share >= sc.saturation:
+                    break
+                extra -= 1
         if wave_i < len(waves):
-            angles = waves[wave_i]
+            angles = waves[wave_i]["angles"]
+            kind = waves[wave_i]["kind"]
             wave_i += 1
         elif rnd:
             try:
@@ -1184,11 +1259,17 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
                 break
             if not angles:
                 break
+            kind = "new"
+            for a in angles:
+                track.setdefault(a, {"angle": a, "required": False, "status": "planned", "searches": 0, "ok": 0,
+                                     "found": 0, "reason": "", "new": True})
         from_frame = all(a in frame_angles for a in angles)
         # новые направления председателя ищут «кроме уже найденных»; волны рамки — независимо (для оценки полноты)
         known = [e["name"] for e in S.merge_candidates(found)] if rnd and not from_frame else []
         per = len(hunters) if scouting or not sc.discover_models else min(len(hunters), sc.discover_models + 1)
-        c._emit("stage", stage="discover", title=f"Поиск кандидатов{'' if not rnd else ' — вторая волна' if from_frame else ' — ещё круг'}: "
+        part = ("" if not rnd else " — контрольный поиск (найдёт ли новых?)" if kind == "control"
+                else " — ещё круг" if kind == "new" else " — следующий пакет" if kind == "must" else " — вторая волна")
+        c._emit("stage", stage="discover", title=f"Поиск кандидатов{part}: "
                                                  f"{len(angles)} {_word(len(angles), 'направление', 'направления', 'направлений')}, "
                                                  f"по каждому — {per} {_word(per, 'модель', 'модели', 'моделей')} "
                                                  f"(всего ищут: {', '.join(m.name for m in hunters)})",
@@ -1255,19 +1336,36 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
                     c._emit("member_done", stage="discover", member=m.name)
 
         got = await asyncio.gather(*(hunt(a, m) for a, m in plan), return_exceptions=True)
+        ok_n = 0
         for (a, m), r in zip(plan, got):
             if isinstance(r, (BudgetExceeded, OutOfCredits)):
                 raise r
+            track[a]["searches"] += 1
             if isinstance(r, BaseException):
                 if not _soft(r):
                     raise r
                 c.stats.setdefault(m.name, MemberStats()).failures.append(f"discover: {a}: {r}")
                 c._emit("member_failed", stage="discover", member=f"{m.name} ({a[:40]})", error=str(r))
+            else:
+                ok_n += 1
+                track[a]["ok"] += 1
+        for a in angles:
+            t = track[a]
+            t["status"] = "done" if t["ok"] else "failed" if t["searches"] else "skipped"
+            if not t["searches"]:
+                t["reason"] = "некому искать (разведчики этого направления отключены)"
+            elif not t["ok"]:
+                t["reason"] = "ни один поиск не ответил"
         used += angles
-        pairs += len(plan)
+        # полнота — по ответившим поискам: несостоявшийся поиск не «независимая находка» (аудит 13.12, S03)
+        pairs += ok_n
         if all(a in frame_angles for a in angles):
-            first_pairs += len(plan)
-        rounds_meta.append({"angles": angles, "found": len(S.merge_candidates(found)), "searches": len(plan)})
+            first_pairs += ok_n
+        gain = len(S.merge_candidates(found)) - before
+        if kind == "control":
+            ctrl_new = max(0, gain)
+        rounds_meta.append({"angles": angles, "found": len(S.merge_candidates(found)), "searches": len(plan),
+                            "ok": ok_n, "new": gain if rnd else None, "kind": kind})
     first_angles = set(frame_angles) or set(used)  # направления рамки и готовые списки (без новых от председателя)
     first = [x for x in found if x[0].split(S.BY)[0] in first_angles]
     comp = S.completeness(S.merge_candidates(first), first_pairs)
@@ -1336,9 +1434,11 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
     entities.sort(key=lambda e: (not e["seed"], -len(e["angles"]), e["name"].lower()))
     for i, e in enumerate(entities, 1):
         e["id"] = f"O{i}"
-    c._emit("candidates", count=len(entities), completeness=comp, merged=sum(1 for e in entities if e["merged"]))
+    plan_out = plan_summary(track, entities)
+    c._emit("candidates", count=len(entities), completeness=comp, merged=sum(1 for e in entities if e["merged"]),
+            plan=plan_out["counts"])
     log.info("%sотбор: найдено %d кандидатов (оценка полноты %s)", c._tag, len(entities), comp.get("share"))
-    return entities, {"completeness": comp, "rounds": rounds_meta, "angles": used}
+    return entities, {"completeness": comp, "rounds": rounds_meta, "angles": used, "plan": plan_out}
 
 
 async def screen(c: Council, frame: S.SelectionFrame, attrs: list[S.Attribute], entities: list[dict[str, Any]]
@@ -1438,6 +1538,38 @@ def diverse_order(keep: list[dict[str, Any]]) -> list[dict[str, Any]]:
     и при «урезать до N» заметные заводы уступали случайным из узких поисков (на данных 21.11: 8 контрольных
     компаний из 80 против 12 при порядке по доказательствам); охват категорий задания держит required_coverage."""
     return sorted(keep, key=_order)
+
+
+def cap_with_quota(ordered: list[dict[str, Any]], cap: int, required: list[str]
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Предел списка с местом каждому обязательному поиску задания (аудит 13.12, S19): сначала по одному лучшему
+    (в порядке ordered) кандидату из каждой выполнимой обязательной категории, ещё не представленной, затем остаток —
+    по порядку. Кандидаты, найденные чаще (массовые), больше не вытесняют единственного профильного. Категорий больше
+    предела — непокрытые названы («uncovered»). Порядок внутри оставленных — исходный."""
+    def has(e: dict[str, Any], ra: str) -> bool:
+        return any(str(a).split(S.BY)[0] == ra for a in e.get("angles") or [])
+    keep_ids: list[str] = []
+    uncovered: list[str] = []
+    for ra in dict.fromkeys(required):
+        if any(has(e, ra) for e in ordered if e["id"] in keep_ids):
+            continue
+        best = next((e for e in ordered if has(e, ra)), None)
+        if best is None:
+            continue  # поиск ничего не нашёл — место не нужно (это видно в плане поиска)
+        if len(keep_ids) >= cap:
+            uncovered.append(ra[:160])
+            continue
+        keep_ids.append(best["id"])
+    reserved = len(keep_ids)
+    for e in ordered:
+        if len(keep_ids) >= cap:
+            break
+        if e["id"] not in keep_ids:
+            keep_ids.append(e["id"])
+    ids = set(keep_ids)
+    keep = [e for e in ordered if e["id"] in ids]
+    over = [e for e in ordered if e["id"] not in ids]
+    return keep, over, {"reserved": reserved, "uncovered": uncovered}
 
 
 def _counts_text(found: int, excluded: int, checked: int, ranked: int) -> str:
@@ -2435,6 +2567,46 @@ def dossier_doubt(e: dict[str, Any]) -> str:
             None: "нет источника, который можно открыть"}.get(e.get("link"), "подтверждение не проверено")
 
 
+FIT_FULL = 60    # «подходят» в выводе председателя подробно; больше — сначала разбор частями по столько же
+FIT_TOTAL = 200  # и коротко — до стольких
+PART_LEADERS = 5  # лидеров из каждой части
+
+
+async def review_fit_parts(c: Council, chair: MemberConfig, frame: S.SelectionFrame, ids: list[str],
+                           byid: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Разбор длинного списка «подходят» частями по FIT_FULL с полными досье: председатель называет до PART_LEADERS
+    сильнейших в каждой части, в том числе лидеров по разным критериям. Часть не ответила — её компании остаются в
+    общем выводе коротко, а число неразобранных видно в охвате."""
+    parts = [ids[i:i + FIT_FULL] for i in range(0, len(ids), FIT_FULL)]
+
+    async def one(k: int, part: list[str]) -> list[tuple[str, str]] | None:
+        rows = "\n".join(f"{n}. {byid[i]['name']}: {S.dossier_line(byid[i].get('dossier') or {}, 300)}"
+                         for n, i in enumerate(part, 1))
+        try:
+            r = await c._ask(chair, "review_part", S.dossier_part_prompt(frame, rows, k + 1, len(parts), PART_LEADERS),
+                             S.PartLeaders, meta={**META, "part": k + 1}, max_tokens=2000)
+        except (ProviderError, InvalidResponse) as e:
+            if not _soft(e):
+                raise
+            c.stats.setdefault(chair.name, MemberStats()).failures.append(f"review_part {k + 1}: {e}")
+            return None
+        return [(part[x.n - 1], x.why[:200]) for x in r.leaders[:PART_LEADERS] if 1 <= x.n <= len(part)]
+
+    c._emit("stage", stage="verdict", title=f"Разбор «подходят» по частям: {len(ids)} компаний, {len(parts)} "
+                                            f"{_word(len(parts), 'часть', 'части', 'частей')} по {FIT_FULL}")
+    got = await asyncio.gather(*(one(k, p) for k, p in enumerate(parts)))
+    leaders: list[str] = []
+    why: dict[str, str] = {}
+    for r in got:
+        for i, w in r or []:
+            if i not in why:
+                leaders.append(i)
+                why[i] = w
+    ok = [p for p, r in zip(parts, got) if r is not None]
+    return {"parts": len(parts), "reviewed": sum(len(p) for p in ok), "failed": len(parts) - len(ok),
+            "leaders": leaders, "why": why}
+
+
 async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start: str, entities: list[dict[str, Any]],
                       over: list[dict[str, Any]], cap_c: int, found_meta: dict[str, Any], *, followup_of: str,
                       started: str, t0: float) -> SessionResult:
@@ -2512,22 +2684,36 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
         d = e.get("dossier") or {}
         return (not e.get("seed"), e.get("link") != "ok", -len(d.get("sources") or []), d.get("memory", False))
 
-    def lines(g: str, full: int, total: int) -> str:
+    def lines(ids: list[str], full: int, total: int) -> str:
         """Председатель видит всех: первые full — подробно, следующие до total — коротко, порядок — по силе
         подтверждения, а не по алфавиту (аудит 13.12, S09: 61-й «подходит» с лучшей мощностью не попадал в вывод)."""
-        ids = sorted(groups[g], key=strength)
         out = [f"- {byid[i]['name']}: {S.dossier_line(byid[i].get('dossier') or {}, 300 if k < full else 140)}"
                for k, i in enumerate(ids[:total])]
         if len(ids) > total:
             out.append(f"- … and {len(ids) - total} more (not shown here for size; the user sees them in the full list)")
         return "\n".join(out)
+    fit_ids = sorted(groups["fit"], key=strength)
+    # длинный список «подходят» — сначала по частям с полными досье, лидеры частей — первыми в общем выводе: никто
+    # не теряется из-за размера запроса, у всех частей одни критерии (аудит 13.12, S09)
+    review = await review_fit_parts(c, chair, frame, fit_ids, byid) if len(fit_ids) > FIT_FULL else {}
+    lead = [i for i in review.get("leaders") or [] if i in byid]
+    order = lead + [i for i in fit_ids if i not in set(lead)]
+    note = ""
+    if review:
+        note = (f" All {review['reviewed']} of {len(fit_ids)} fit companies were compared in {review['parts']} parts with "
+                f"full dossiers; the {len(lead)} leaders of the parts come first below (others are listed briefly).")
+    sel["review"] = {"fit": len(fit_ids), "parts": review.get("parts", 0), "reviewed": review.get("reviewed", 0),
+                     "failed_parts": review.get("failed", 0), "leaders": lead,
+                     "why": review.get("why") or {}, "shown_full": min(len(order), max(FIT_FULL, len(lead))),
+                     "shown": min(len(order), FIT_TOTAL)}
     conclusion = None
     try:
         conclusion = await c._ask(
             chair, "conclusion",
-            S.dossier_conclusion_prompt(frame, lines("fit", 60, 200), lines("maybe", 30, 80),
+            S.dossier_conclusion_prompt(frame, lines(order, max(FIT_FULL, len(lead)), FIT_TOTAL),
+                                        lines(sorted(groups["maybe"], key=strength), 30, 80),
                                         f"Found {len(entities)} candidates: fit {stats['fit']}, unclear {stats['maybe']}, "
-                                        f"do not fit {stats['unfit']}.", c.cfg.answer_size == "brief"),
+                                        f"do not fit {stats['unfit']}.{note}", c.cfg.answer_size == "brief"),
             S.Conclusion, meta=META, max_tokens=6000)
     except (ProviderError, InvalidResponse) as e:
         if not _soft(e):

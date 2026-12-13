@@ -25,7 +25,7 @@ from .conditions import STATUS_RU, issues
 log = logging.getLogger("council.decision")
 
 TITLE = {"final": "Окончательный результат", "preliminary": "Предварительный результат",
-         "none_fit": "Подходящих нет", "unfinished": "Проверка не завершена"}
+         "none_fit": "Подходящих нет", "unfinished": "Проверка не завершена", "list": "Список для обсуждения"}
 ROW_RU = {"eligible": "допущен", "pending": "на уточнении", "excluded": "исключён", "open": "без условий"}
 COUNCIL_MODES = ("debate", "quick", "evaluate")
 
@@ -270,10 +270,107 @@ def _join(xs: list[str]) -> str:
 # ------------------------------------------------------------------ табличный «Отбор»
 
 
+def _n(n: int, one: str, few: str, many: str) -> str:
+    n10, n100 = n % 10, n % 100
+    w = one if n10 == 1 and n100 != 11 else few if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else many
+    return f"{n} {w}"
+
+
+def coverage(sel: dict[str, Any]) -> dict[str, Any]:
+    """Охват «Отбора» (этап Д1): сколько найдено, сколько дошло до сравнения, кто не рассмотрен и почему, какие
+    направления поиска не выполнены. Только из сохранённого результата — работает и для старых заседаний (у них часть
+    счётчиков просто отсутствует). complete — ничего не потеряно по пути: все направления выполнены, предел никого не
+    отрезал, все «подходят» разобраны, таблица — без недошедших."""
+    disc = sel.get("discovery") or {}
+    plan = (disc.get("plan") or {}).get("counts") or {}
+    cap = disc.get("cap") or {}
+    comp = disc.get("completeness") or {}
+    method = sel.get("method") or "table"
+    pending = sel.get("pending") or []
+    lines: list[str] = []
+    gaps: list[str] = []
+    cut = [p for p in pending if "за пределом" in str(p.get("reason") or "")]
+    n_cut = int(cap.get("cut") or len(cut))
+    total = int(sel.get("candidates") or 0) + (n_cut if method == "dossier" else 0)
+    if sel.get("start") == "check":
+        lines.append(f"Ваш список: {_n(total, 'строка', 'строки', 'строк')}.")
+    elif total:
+        share = comp.get("share")
+        lines.append(f"Найдено кандидатов: {total}" + (f", полнота списка ≈ {round(share * 100)}% (оценка по повторным "
+                                                       f"находкам)" if isinstance(share, (int, float)) else "") + ".")
+    if plan.get("total"):
+        t = f"Направления поиска: выполнено {plan.get('done', 0)} из {plan['total']}"
+        if plan.get("required"):
+            t += f" (обязательных {plan.get('required_done', 0)} из {plan['required']})"
+        lines.append(t + ".")
+        nd = plan.get("not_done") or []
+        if nd:
+            gaps.append(f"Не выполнены направления поиска: {'; '.join(nd[:3])}" + (" …" if len(nd) > 3 else "")
+                        + " — в них могут найтись другие кандидаты.")
+    if n_cut:
+        lines.append(f"За пределом списка ({cap.get('limit') or '—'}) не проверялись: {n_cut}.")
+        gaps.append(f"{_n(n_cut, 'найденный кандидат', 'найденных кандидата', 'найденных кандидатов')} не "
+                    "проверялись (предел списка) — среди них может быть подходящий.")
+        if cap.get("uncovered"):
+            gaps.append(f"Без места в пределе остались обязательные поиски: {'; '.join(cap['uncovered'][:3])}.")
+    if method == "dossier":
+        st = sel.get("dossier_stats") or {}
+        groups = sel.get("groups") or {}
+        fit, maybe = len(groups.get("fit") or []), len(groups.get("maybe") or [])
+        if st:
+            got = int(st.get("searched", 0)) + int(st.get("memory", 0))
+            t = f"Досье собрано: {got} из {st.get('total', got)}"
+            if st.get("memory"):
+                t += f", из них по памяти модели {st['memory']}"
+            lines.append(t + ".")
+            if st.get("total") and got < st["total"]:
+                gaps.append(f"У {st['total'] - got} компаний досье не собрано — они «под вопросом» без данных.")
+        rv = sel.get("review") or {}
+        if rv.get("parts"):
+            lines.append(f"«Подходят» ({rv.get('fit', fit)}) председатель разобрал {rv['parts']} частями с полными досье"
+                         + (f"; не разобрано частей: {rv['failed_parts']}" if rv.get("failed_parts") else "") + ".")
+            if rv.get("failed_parts"):
+                gaps.append(f"Не разобрано частей списка «подходят»: {rv['failed_parts']} — их компании в выводе "
+                            "председателя только коротко.")
+        elif fit > 200:
+            lines.append(f"В выводе председателя — 200 из {fit} «подходят».")
+            gaps.append(f"{fit - 200} «подходят» не попали в вывод председателя (старое заседание без разбора частями).")
+        if maybe:
+            gaps.append(f"У {_n(maybe, 'компании', 'компаний', 'компаний')} «под вопросом» не подтверждены условия — "
+                        f"подтверждение может добавить {'её' if maybe == 1 else 'их'} к «подходят».")
+    else:
+        ranked = len(sel.get("ranking") or [])
+        excl = len(sel.get("excluded") or [])
+        rest = len([p for p in pending if p not in cut])
+        lines.append(f"Подробно сравнено (таблица): {ranked}" + (f"; исключено при отсеве: {excl}" if excl else "")
+                     + (f"; не дошли до таблицы: {rest}" if rest else "") + ".")
+        if rest:
+            gaps.append(f"{_n(rest, 'кандидат', 'кандидата', 'кандидатов')} не дошли до таблицы (предел подробной "
+                        "проверки) — они не сравнивались с победителем.")
+    complete = not gaps or (method == "dossier" and all("под вопросом" in g for g in gaps))
+    return {"lines": lines, "gaps": gaps, "complete": complete, "found": total, "cut": n_cut, "plan": plan}
+
+
+def _dossier(d: dict[str, Any]) -> dict[str, Any]:
+    """«Отбор» по досье: решения нет (его принимают «Дебаты»), экран — список и его охват: что могло бы его изменить."""
+    sel = d.get("selection") or {}
+    groups = sel.get("groups") or {}
+    fit, maybe, unfit = (len(groups.get(k) or []) for k in ("fit", "maybe", "unfit"))
+    if not (fit or maybe or unfit):
+        return {}
+    cov = coverage(sel)
+    changes = [{"kind": "coverage", "text": g} for g in cov["gaps"]]
+    return {"kind": "dossier", "status": "list", "title": TITLE["list"], "leader": [],
+            "head": f"Подходят {fit} · под вопросом {maybe} · не подходят {unfit}", "covers": [], "reasons": [],
+            "rows": [], "changes": changes[:8], "conditions": False,
+            "scope": "в вашем списке" if sel.get("start") == "check" else "среди найденных — лучших выберут «Дебаты»",
+            "evidence": {"objects": fit + maybe + unfit}, "coverage": cov}
+
+
 def _selection(d: dict[str, Any]) -> dict[str, Any]:
     sel = d.get("selection") or {}
     if sel.get("method") == "dossier":
-        return {}
+        return _dossier(d)
     rank = list(sel.get("ranking") or [])
     elig = sel.get("eligibility") or {}
     names = {o.get("id"): o.get("name") or o.get("id") for o in sel.get("objects") or []}
@@ -345,10 +442,14 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
         rows.append({"label": oid, "title": nm(oid), "place": r.get("rank"), "score": r.get("score"), "status": s,
                      "status_ru": ROW_RU[s], "issues": why(oid) if s != "eligible" else [], "winner": oid == win,
                      "vote_leader": oid == (rank[0]["object"] if rank else "")})
-    scope = ("в вашем списке" if sel.get("start") == "check" else
+    cov = coverage(sel)
+    for g in cov["gaps"]:  # что не дошло до сравнения — тоже может изменить выбор
+        change("coverage", g)
+    scope = ("в вашем списке" if sel.get("start") == "check" and cov["complete"] else
+             "лучший среди проверенных — не все найденные сравнивались" if not cov["complete"] else
              "среди найденных и проверенных — полнота открытого рынка не гарантируется")
     head = nm(win) if win else ("Никто не прошёл обязательные условия" if rank else "Решение не принято")
     return {"kind": "selection", "status": st, "title": TITLE[st], "leader": [win] if win else [], "head": head,
             "covers": [],
             "reasons": reasons, "rows": rows, "changes": changes[:8], "conditions": bool(elig), "scope": scope,
-            "evidence": {"objects": len(rank)}}
+            "evidence": {"objects": len(rank)}, "coverage": cov}

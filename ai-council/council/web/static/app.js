@@ -2320,7 +2320,7 @@ const AGREE_HINT = {
 };
 
 // экран решения (этап Г2, council/decision.py): статус итога, что может изменить выбор, допуск вариантов
-const DEC_KIND = { final: "ok", preliminary: "warn", none_fit: "bad", unfinished: "bad" };
+const DEC_KIND = { final: "ok", preliminary: "warn", none_fit: "bad", unfinished: "bad", list: "list" };
 const DEC_ROW = { eligible: "ok", pending: "warn", excluded: "bad", open: "plain" };
 function renderDecision(s) {
   const box = $("vDecision");
@@ -2335,8 +2335,10 @@ function renderDecision(s) {
     const pr = e.pair, [a, b] = e.pair_labels || [];
     if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}: ${pr.a}–${pr.b}`
       : `${a} и ${b} напрямую никто не сравнил`);
-  } else if (e.objects) ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
+  } else if (d.kind === "dossier") { if (d.head) ev.push(d.head.toLowerCase()); }
+  else if (e.objects) ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
   if (d.scope) ev.push(d.scope);
+  const cov = (d.coverage || {}).lines || [];
   const rows = d.rows || [];
   const cnt = (k) => rows.filter((r) => r.status === k).length;
   const sum = d.conditions
@@ -2348,9 +2350,11 @@ function renderDecision(s) {
   box.innerHTML = `<div class="dscr-label">${esc(d.title)}</div>`
     + ((d.reasons || []).length ? `<ul>${d.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
     + (ev.length ? `<div class="dscr-ev muted small">${esc(ev.join(" · ").replace(/^./, (c) => c.toUpperCase()))}</div>` : "")
-    + `<div class="dscr-h">Что может изменить выбор</div>`
+    + (cov.length ? `<div class="dscr-cov"><b>Охват:</b> ${esc(cov.join(" "))}</div>` : "")
+    + `<div class="dscr-h">${d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"}</div>`
     + (changes.length ? `<ul>${changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>`
-      : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают." : "—"}</div>`)
+      : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают."
+        : d.status === "list" ? "Ничего существенного: направления поиска выполнены, все найденные получили досье." : "—"}</div>`)
     + (rows.length ? `<details class="dscr-rows"><summary>Допуск вариантов <span class="muted small">· ${esc(sum)}</span></summary><ol>`
       + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
         + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">— решение</span>` : ""}`

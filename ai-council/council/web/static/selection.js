@@ -58,8 +58,11 @@ function selEvent(s, ev) {
       return true;
     case "candidates": {
       const c = ev.completeness || {};
+      const pl = ev.plan || {};
       logAdd(s, `Найдено ${n(ev.count, "кандидат", "кандидата", "кандидатов")}${ev.merged ? `, склеено дублей: ${ev.merged}` : ""}`
-        + (c.share != null ? ` · полнота списка ≈ ${Math.round(c.share * 100)}% (оценка ~${c.estimate})` : ""), "k-ok");
+        + (c.share != null ? ` · полнота списка ≈ ${Math.round(c.share * 100)}% (оценка ~${c.estimate})` : "")
+        + (pl.total ? ` · направлений поиска выполнено ${pl.done} из ${pl.total}${pl.required ? ` (обязательных ${pl.required_done} из ${pl.required})` : ""}` : ""),
+        pl.required && pl.required_done < pl.required ? "k-warn" : "k-ok");
       return true;
     }
     case "coverage": {
@@ -69,7 +72,8 @@ function selEvent(s, ev) {
       return true;
     }
     case "candidates_cut":  // предел можно снять: «Без предела кандидатов» там же
-      logAdd(s, `Найдено больше предела: показаны ${ev.shown}, ещё ${ev.cut} не вошли (предел ${ev.limit} — «Настройки → Проверка и голосование → Отбор»: «Кандидатов всего, до» или переключатель «Без предела кандидатов»). Отобраны по очереди из каждого направления поиска`, "k-warn");
+      logAdd(s, `Найдено больше предела: показаны ${ev.shown}, ещё ${ev.cut} не вошли (предел ${ev.limit} — «Настройки → Проверка и голосование → Отбор»: «Кандидатов всего, до» или переключатель «Без предела кандидатов»). Каждому обязательному поиску задания — хотя бы одно место, остальные — по силе подтверждения`
+        + ((ev.uncovered || []).length ? `; без места остались обязательные поиски: ${ev.uncovered.map((x) => shortTitle(x, 50)).join("; ")}` : ""), "k-warn");
       return true;
     case "screen_undone":
       logAdd(s, `Отсев: ${ev.count} из ${ev.total} исключений отменено — цитата «не подходит» не найдена на странице или вторая модель не согласилась, что она исключает; кандидаты остаются сомнительными`, "k-warn");
@@ -252,7 +256,7 @@ function renderReview(s) {
         ≈ $${Number(pl.dossier.per || 0).toFixed(3)} за компанию — на всех ${items.length} ≈ <b>$${(items.length * (pl.dossier.per || 0)).toFixed(2)}</b>.
         Лучших потом выберет совет («Обсудить финалистов советом»).</p>` : "")
       + selPassedNote(rv, items, short)
-      + selCoverage(pl.coverage) + selGroups(pl.groups, items)
+      + (rv.gate === "candidates" ? selPlan(pl.plan) : "") + selCoverage(pl.coverage) + selGroups(pl.groups, items)
       + `<p class="muted small">${rv.gate === "candidates" ? "Снимите галочку у лишних; склеенные дубли отмечены «склеено»." : "Галочка — проверять подробно. Исключённые при отсеве можно вернуть."}
         ${rv.gate === "shortlist" ? `<button type="button" class="link small" id="rvSug">как предложено (${short.size})</button> · ` : ""}${rv.gate === "shortlist" && selPassed(items).length ? `<button type="button" class="link small" id="rvPass">все подходящие (${new Set([...short, ...selPassed(items)]).size})</button> · ` : ""}<button type="button" class="link small" id="rvAll">отметить всех (${items.length})</button> · <button type="button" class="link small" id="rvNone">снять все</button></p>
       <div class="sel-review-list">${items.map((x) => {
@@ -390,6 +394,25 @@ function selCoverage(cov) {
   return `<details class="sel-help" ${low ? "open" : ""}><summary>Охват обязательных поисков задания${low ? ` — <span class="warn-text">мало в ${low}</span>` : ""}</summary>
     <p class="muted small">Сколько кандидатов каждого поиска из задания (категория, тип производителя) в коротком списке. Если меньше 3, программа сама добавила лучших из этого поиска; если и найдено меньше — больше взять неоткуда.</p>
     <div class="table-wrap"><table class="sel-table"><thead><tr><th>Поиск</th><th>В списке</th><th>Найдено</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+// план поиска: судьба каждого направления — выполнено, пропущено (и почему), не ответило; сколько нашло только оно
+const SEL_PLAN = { done: ["ok", "выполнено"], skipped: ["plain", "пропущено"], failed: ["bad", "не ответило"], planned: ["plain", "не начато"] };
+function selPlan(plan) {
+  const items = (plan || {}).items || [], c = (plan || {}).counts || {};
+  if (!items.length) return "";
+  const bad = items.filter((x) => x.status !== "done");
+  const rows = items.map((x) => {
+    const b = SEL_PLAN[x.status] || SEL_PLAN.planned;
+    return `<li><span class="badge ${b[0]}">${b[1]}</span> <b>${esc(shortTitle(x.angle, 90))}</b>`
+      + `${x.required ? ' <span class="badge plain">обязательный</span>' : ""}${x.new ? ' <span class="badge plain">новое</span>' : ""}`
+      + `<div class="muted small">${x.searches ? `ответило поисков ${x.ok} из ${x.searches} · нашло ${x.found} · только оно ${x.unique}` : "не искали"}`
+      + `${x.reason ? ` · ${esc(x.reason)}` : ""}</div></li>`;
+  }).join("");
+  return `<details class="sel-help" ${c.required && c.required_done < c.required ? "open" : ""}><summary>План поиска: выполнено ${c.done} из ${c.total}`
+    + (c.required ? `, обязательных ${c.required_done} из ${c.required}` : "") + (bad.length ? ` — <span class="warn-text">не выполнено ${bad.length}</span>` : "") + `</summary>
+    <p class="muted small">По каждому направлению: сколько поисков ответило, сколько кандидатов нашло и сколько из них не нашло ни одно другое направление. Необязательные направления пропускаются, только если список почти полон и контрольный поиск не принёс новых.</p>
+    <ul class="sel-plan">${rows}</ul></details>`;
 }
 
 // возможно, одна группа компаний: склеить — по галочке

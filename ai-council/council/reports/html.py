@@ -447,7 +447,8 @@ def _status(v: View) -> str:
     return (f'<div class="callout {"" if kind == "warn" else kind}"><b class="t">{_e(title)}</b>'
             + "".join(f"<div>{_e(r)}</div>" for r in v.decision_reasons)
             + (f'<div class="muted">{_e(ev)}</div>' if ev else "")
-            + f'<b class="t" style="margin-top:4pt">Что может изменить выбор</b>{_list(v.decision_changes)}</div>')
+            + (f'<div><b>Охват:</b> {_e(" ".join(v.decision_coverage))}</div>' if v.decision_coverage else "")
+            + f'<b class="t" style="margin-top:4pt">{_e(v.decision_changes_title)}</b>{_list(v.decision_changes)}</div>')
 
 
 def _admission(v: View) -> str:

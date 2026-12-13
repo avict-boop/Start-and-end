@@ -877,8 +877,10 @@ class _Report:
         """Статус итога и что может изменить выбор (этап Г2) — над решением."""
         kind, title, ev = self.v.decision_status
         if title:
+            cov = self.v.decision_coverage
             self.callout(title, "".join(f"{r}\n" for r in self.v.decision_reasons) + (f"{ev}.\n" if ev else "")
-                         + "Что может изменить выбор:\n"
+                         + (f"Охват: {' '.join(cov)}\n" if cov else "")
+                         + f"{self.v.decision_changes_title}:\n"
                          + "\n".join(f"• {x}" for x in self.v.decision_changes), kind)
 
     def admission(self) -> None:
