@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import brand
 from .view import View, md_to_html, readable_flaw
+from ..costs import unknown_note
 
 TURQUOISE = "#1f7a45"   # «решение принято» — зелёный (имя прежнее: в коде так называется цвет решения)
 INK = "#15171a"
@@ -829,7 +830,8 @@ def _members(v: View) -> str:
                                f'<td class="num">{r["cache_share"]:.0%}</td><td class="num">${r["cost"]:.4f}</td>'
                                f'<td class="num">{r["share"]:.0%}</td></tr>' for r in sc["stages"])
                      + "</tbody></table>"
-                     + (f'<p class="muted small">На повторы и продолжения ушло ${sc["extra_cost"]:.4f}.</p>' if sc["extra_cost"] else ""))
+                     + (f'<p class="muted small">На повторы и продолжения ушло ${sc["extra_cost"]:.4f}.</p>' if sc["extra_cost"] else "")
+                     + (f'<p class="muted small">{escape(unknown_note(sc))}</p>' if unknown_note(sc) else ""))
     fails = v.failures()
     if fails:
         parts.append('<h3>Сбои</h3><table><thead><tr><th style="width:18%">Участник</th><th style="width:18%">Этап</th>'

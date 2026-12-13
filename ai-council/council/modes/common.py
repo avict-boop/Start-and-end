@@ -32,8 +32,8 @@ from ..session import (
     InvalidResponse,
     SessionResult,
     _critique_notes,
-    _is_placeholder,
     _letters,
+    has_answer,
     _normalize_revision,
     check_substance,
     normalize_ideas,
@@ -342,11 +342,12 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
         deviation = v.deviation.strip()
         if w == leader or (len(k.tied) > 1 and w in k.tied):
             deviation = ""  # лидер или один из разделивших первое место — это не отступление
-        elif follow and not re.match(r"^\W*(fact|risk|process)\b", deviation, re.I):
+        elif follow and not deviation_ok(deviation):
             raise ValueError(
-                f"the winner must be the voting leader {leader}; choosing {w} requires 'deviation' that starts with "
-                f"fact, risk or process and explains the specific reason, otherwise set winner to {leader}")
-        if _letters(v.final_answer) < 3 or _is_placeholder(v.final_answer):
+                f"the winner must be the voting leader {leader}; choosing {w} requires 'deviation' in the form "
+                f"'<fact|risk|process>: which specific fact, risk or condition, its basis and how it changes the "
+                f"choice' — a bare code word like 'risk' is not a reason. Otherwise set winner to {leader}")
+        if not has_answer(v.final_answer):
             raise ValueError('"final_answer" is empty or a placeholder ("...") — write the complete final answer')
         checks[0] += 1
         decided = normalize_ideas(v.ideas, idea_ids, strict=checks[0] <= c.cfg.json_retries)
@@ -374,11 +375,43 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
         # Председатель недоступен — итог по результатам голосования без синтеза.
         c.stats[chair.name].failures.append(f"verdict: {e}")
         c._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
-        top = b.proposals[leader]
-        v = Verdict(winner=leader, final_answer=top.summary,
-                    why="Председатель не ответил; победитель определён по голосованию.", risks=top.risks)
+        v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.req))
     decide_ideas(c, v, ideas)
     return v
+
+
+DEVIATION_RE = re.compile(r"^\W*(fact|risk|process)\b\W*(.*)$", re.I | re.S)
+
+
+def deviation_ok(text: str) -> bool:
+    """Отступление от лидера голосования: код причины и конкретное пояснение, а не одно слово «risk»
+    (аудит 13.12, №10)."""
+    m = DEVIATION_RE.match(text or "")
+    return bool(m) and _letters(m.group(2)) >= 20
+
+
+def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verdict:
+    """Председатель не ответил — итог НЕ завершён. Лидер голосования показан как есть, без синтеза. Ничья остаётся
+    ничьей: оба варианта в одном порядке при любом порядке ввода, «выбор председателя» не выдумывается. Пригодность
+    не утверждается — её никто не проверил (аудит 13.12, №01, №02)."""
+    tied = sorted(k.tied, key=lambda x: (b.proposals[x].summary, x)) if len(k.tied) > 1 else []
+    top = b.proposals[k.leader]
+    if tied:
+        # без меток: метки зависят от порядка ввода, а текст итога не должен (тот же состав — тот же ответ)
+        body = (f"Первое место по голосам делят несколько вариантов ({len(tied)}) — выбор между ними не сделан.\n\n"
+                + "\n\n---\n\n".join(f"**{b.proposals[x].title}**\n\n{b.proposals[x].summary}" for x in tied))
+        why = f"{FALLBACK_WHY}; по голосам первое место делят {', '.join(tied)} — выбор между ними не сделан."
+    else:
+        body = top.summary
+        why = f"{FALLBACK_WHY}; первое место — по голосованию, итог не синтезирован."
+    if checks_needed:
+        why += " Соответствие обязательным условиям никто не проверил."
+    risks = list(dict.fromkeys(r for x in (tied or [k.leader]) for r in b.proposals[x].risks))
+    return Verdict(winner=k.leader, final_answer=body, why=why, risks=risks,
+                   unfinished="председатель не ответил" + ("; пригодность не проверена" if checks_needed else ""))
+
+
+FALLBACK_WHY = "Председатель не ответил"
 
 
 def decide_ideas(c: Council, v: Any, ideas: list[dict[str, Any]]) -> None:

@@ -1530,8 +1530,9 @@ def apply_links(ledger: dict[str, Any], results: dict[str, dict[str, Any]], quot
             hits = r["quotes"]
             e["quote_hits"] = {cid: hits.get(q) for cid, q in e["quotes"].items()}
             e["page_text"] = r.get("text_len", 0)
+    # индекс источников нужен и без проверки цитат — ниже по нему снимается подтверждение (аудит 13.12, R01)
+    ev_by = {e["id"]: e for e in ledger.get("evidence", [])}
     if quote_check:
-        ev_by = {e["id"]: e for e in ledger.get("evidence", [])}
         for c in ledger.get("claims", []):
             # поиск видел только фрагмент, но программа нашла его дословную фразу на самой странице (или в PDF):
             # страница прочитана — подтверждение засчитывается
@@ -1965,18 +1966,18 @@ def _known_problem(k: KnownItem, *, ok_ids: set[str], claim_by: dict[str, Any], 
 def _mark_answer(answer: str, bad: list[tuple[KnownItem, str]], all_ids: set[str], ok_ids: set[str],
                  mark: bool) -> str:
     """Неподтверждённое — видно и там, где читают сначала: предупреждение в начале, пометки в тексте, полный список.
-    Ссылка [E…] на источник, которого нет в реестре или который ничего не подтвердил, помечается на месте."""
-    if all_ids:
-        def fix(m: re.Match) -> str:
-            ids = re.findall(SOURCE_ID_RE, m.group(0))  # P2-E10 — источник части целиком, не «E10»
-            if not ids or "⚠" in m.group(0):
-                return m.group(0)
-            if any(i not in all_ids for i in ids):
-                return m.group(0)[:-1] + " ⚠ нет в реестре]"
-            if all(i not in ok_ids for i in ids):
-                return m.group(0)[:-1] + " · не подтверждено]"
+    Ссылка [E…] на источник, которого нет в реестре или который ничего не подтвердил, помечается на месте —
+    и при пустом реестре (поиск не сработал): тогда любая такая ссылка выдумана (аудит 13.12, R15)."""
+    def fix(m: re.Match) -> str:
+        ids = re.findall(SOURCE_ID_RE, m.group(0))  # P2-E10 — источник части целиком, не «E10»
+        if not ids or "⚠" in m.group(0):
             return m.group(0)
-        answer = re.sub(r"\[[^\]\n]{0,60}\]", fix, answer)
+        if any(i not in all_ids for i in ids):
+            return m.group(0)[:-1] + " ⚠ нет в реестре]"
+        if all(i not in ok_ids for i in ids):
+            return m.group(0)[:-1] + " · не подтверждено]"
+        return m.group(0)
+    answer = re.sub(r"\[[^\]\n]{0,60}\]", fix, answer)
     if not (bad and mark):
         return answer
     for k, _ in bad:
@@ -2100,7 +2101,7 @@ def fallback_verdict(leader: str, proposals: dict[str, Proposal], ledger: dict[s
     body = ("**Синтез не выполнен:** председатель не ответил. Ниже — вариант-лидер голосования без синтеза; "
             "проверенные факты и спорное — в разделах «Известно» и «Спорно».\n\n" + (top.summary if top else ""))
     return ResearchVerdict(winner=leader, final_answer=body, why="Председатель не ответил; итог не синтезирован.",
-                           known=known, contested=contested,
+                           known=known, contested=contested, unfinished="председатель не ответил",
                            coverage_audit=[CoverageItem(subquestion_id=f"Q{i}", status="unknown", note="синтез не выполнен")
                                            for i in range(1, len(subq) + 1)],
                            risks=list(top.risks) if top else [])

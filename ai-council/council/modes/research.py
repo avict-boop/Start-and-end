@@ -25,8 +25,7 @@ from ..session import (
     MemberStats,
     SessionResult,
     _critique_notes,
-    _is_placeholder,
-    _letters,
+    has_answer,
     _normalize_revision,
     check_substance,
     collect_ideas,
@@ -377,7 +376,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
         elif follow and not re.match(r"^\W*(fact|risk|process)\b", deviation, re.I):
             deviation = f"process: председатель взял за общий каркас вариант {w}, а не лидера голосования {leader}" + (
                 f" ({deviation})" if deviation else "")
-        if _letters(v.final_answer) < 3 or _is_placeholder(v.final_answer):
+        if not has_answer(v.final_answer):
             raise ValueError('"final_answer" is empty or a placeholder ("...") — write the research synthesis')
         moved = len(v.known)
         v = R.check_verdict(v, ledger=ledger, n_subq=len(subq), strict=strict, mark=rc.mark_unconfirmed,
@@ -668,12 +667,22 @@ async def search(sess: Council, R: Any, question: str, as_of: str, scope: str, s
             for i, chunk in plan]
     found = await asyncio.gather(*jobs, return_exceptions=True)
     ok = []
-    for i, res in enumerate(found, 1):
+    for i, ((_, chunk), res) in enumerate(zip(plan, found), 1):
         if isinstance(res, (BudgetExceeded, OutOfCredits)):
             raise res
         if isinstance(res, BaseException):
             sess.stats[FACT_CHECKER].failures.append(f"{stage}: задание {i}: {res}")
             sess._emit("member_failed", stage=stage, member=f"{FACT_CHECKER} (задание {i})", error=str(res))
             continue
+        # ответ засчитывается только по утверждениям, которые этому заданию отправили: номер из чужой пачки —
+        # не проверка (аудит 13.12, R12: поиск по A-C1…A-C5 вернул «A-C6 подтверждено»)
+        sent = {str(c["id"]).strip().upper() for c in chunk}
+        foreign = [x.claim_id for x in res.checked_claims if x.claim_id.strip().upper() not in sent]
+        if foreign:
+            res = res.model_copy(update={"checked_claims": [x for x in res.checked_claims
+                                                            if x.claim_id.strip().upper() in sent]})
+            sess._emit("warning", stage=stage, member=FACT_CHECKER,
+                       text=f"поиск (задание {i}) ответил про утверждения, которые ему не отправляли: "
+                            f"{', '.join(foreign[:5])}{' …' if len(foreign) > 5 else ''} — не засчитано")
         ok.append(res)
     return ok

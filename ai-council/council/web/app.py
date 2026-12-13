@@ -198,15 +198,17 @@ class RankRequest(BaseModel):
 
 class FinalistsRequest(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=300)  # пусто — все «подходят»
+    preview: bool = False  # только показать, что и с какими настройками уйдёт в «Дебаты», и цену — без запуска
 
 
 DEBATE_TASK = """{task}
 
 По этой задаче уже прошёл «Отбор» (заседание «{title}»): найдено {total} кандидатов, на каждого собрано короткое досье \
-поиском в интернете. Совету переданы {n} финалистов — их досье в приложенном файле «finalisty.md».
+поиском в интернете. Совету переданы {n} финалистов — их досье в {files}.
 
-Выберите лучших для этой задачи: назовите 3–5 сильнейших из списка с обоснованием по досье и свежим данным, кого из \
-списка стоит исключить и почему, и что проверить у каждого лидера до переговоров. Досье могли ошибиться — проверяйте \
+Выберите лучших для этой задачи: назовите сильнейших из списка — столько, сколько просит задача (если число не \
+задано — 3–5), с обоснованием по досье и свежим данным, кого из списка стоит исключить и почему, и что проверить у \
+каждого лидера до переговоров. Пометки «под вопросом» и вторые версии досье — не мелочь: разберите их. Досье могли ошибиться — проверяйте \
 важное поиском. Компании вне списка не добавляйте; если уверены, что пропущен явный лидер рынка, назовите его отдельно."""
 
 
@@ -1305,20 +1307,28 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         objs = {o["id"]: o for o in sel.get("objects") or []}
         keys = ("website", "location", "kind", "products", "facts", "fit", "reason", "sources", "memory")
 
+        from .. import selection as S
+        from ..modes.selection import dossier_doubt
+
         def card(o: dict[str, Any]) -> dict[str, Any]:
             dd = o.get("dossier") or {}
             return {"id": o["id"], "name": o["name"], "names": [n for n in o.get("names") or [] if n not in o["name"]][:4],
                     **{k: dd.get(k) for k in keys}, "website": dd.get("website") or o.get("website") or "",
                     "location": dd.get("location") or o.get("location") or "", "link": o.get("link") or "",
-                    "seed": bool(o.get("seed"))}
+                    "seed": bool(o.get("seed")),
+                    # почему «под вопросом» и вторая версия досье склеенной карточки (аудит 13.12, S21)
+                    "doubt": dossier_doubt(o), "other": S.other_versions(o)}
         return {"groups": {g: [card(objs[i]) for i in ids if i in objs] for g, ids in (sel.get("groups") or {}).items()},
                 "stats": sel.get("dossier_stats") or {}, "pending": len(sel.get("pending") or [])}
 
-    @app.post("/api/sessions/{sid}/selection/debate")
-    async def selection_debate(sid: str, body: FinalistsRequest) -> dict[str, Any]:
-        """«Обсудить финалистов советом»: обычные «Дебаты» по задаче отбора, досье выбранных — приложенным файлом."""
+    # что «Обсудить финалистов» берёт из заседания «Отбора»: условия задачи, поиск и проверку, лимит денег, объём итога
+    # (аудит 13.12, S10: контекст, критерии, поиск, проверка фактов и лимит терялись — лимит 0,25 $ становился 2 $)
+    HANDOFF_FIELDS = ("members", "chair", "devil_advocate", "models", "extra_members", "answer_size", "mock",
+                      "context", "criteria", "web_search", "fact_check", "budget")
+
+    async def finalists_handoff(sid: str, body: FinalistsRequest) -> tuple[RunRequest, list, dict[str, Any]]:
+        """Запрос «Дебатов» по финалистам, их вложения (список с досье и файлы исходного заседания) и сводка."""
         from .. import selection as S
-        from ..attachments import load_attachment
         arch = archive()
         try:
             d = await asyncio.to_thread(arch.load, sid)
@@ -1329,23 +1339,64 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             raise HTTPException(404, "это не «Отбор» по досье")
         groups = sel.get("groups") or {}
         known = {i for ids in groups.values() for i in ids}
-        ids = [i for i in dict.fromkeys(body.ids) if i in known] or list(groups.get("fit") or [])
+        asked = list(dict.fromkeys(body.ids))
+        ids = [i for i in asked if i in known]
+        if asked and not ids:  # раньше подставлялись все «подходят» — молча, вместо выбранных
+            raise HTTPException(400, "выбранные компании не найдены в этом отборе — обновите страницу")
+        ids = ids or list(groups.get("fit") or [])
         if not ids:
             raise HTTPException(400, "не выбрано ни одной компании")
-        pick = {**sel, "groups": {"fit": [i for i in groups.get("fit") or [] if i in ids],
-                                  "maybe": [i for i in groups.get("maybe") or [] if i in ids],
-                                  "unfit": [i for i in groups.get("unfit") or [] if i in ids]}}
-        doc = (f"# Финалисты отбора: {d.get('refined_question') or d.get('question', '')}\n\n"
-               + S.finalists_text(pick, ("fit", "maybe", "unfit")))
-        att = load_attachment(doc.encode("utf-8"), "finalisty.md")
+        pick = {**sel, "groups": {g: [i for i in groups.get(g) or [] if i in ids] for g in ("fit", "maybe", "unfit")}}
+        # все выбранные, без обрезки: API принимает до 300 (раньше файл молча обрезался до 120 на группу)
+        text = S.finalists_text(pick, ("fit", "maybe", "unfit"), limit=None, line=600 if len(ids) <= 80 else 350)
+        docs = S.split_md(f"# Финалисты отбора: {d.get('refined_question') or d.get('question', '')}", text, 55_000)
+        atts = [load_attachment(doc.encode("utf-8"), "finalisty.md" if k == 1 else f"finalisty-{k}.md")
+                for k, doc in enumerate(docs, 1)]
+        for m in d.get("attachments") or []:  # файлы исходного заседания — совету тоже
+            try:
+                data = await asyncio.to_thread(arch.attachment(sid, m["file"]).read_bytes)
+                atts.append(await asyncio.to_thread(load_attachment, data, m["name"]))
+            except (KeyError, OSError, AttachmentError):
+                continue
         old = await asyncio.to_thread(arch.request_of, sid)
         title = await asyncio.to_thread(lambda: arch.view(sid).title_text)
+        files = (f"приложенных файлах {', '.join('«' + a.name + '»' for a in atts[:len(docs)])}" if len(docs) > 1
+                 else "приложенном файле «finalisty.md»")
         question = DEBATE_TASK.format(task=d.get("question", "").strip(), title=title, total=sel.get("candidates") or len(known),
-                                      n=len(ids))
-        fields = ("members", "chair", "devil_advocate", "models", "extra_members", "answer_size", "mock")
+                                      n=len(ids), files=files)
         req = RunRequest(question=question, mode="debate",
-                         **{k: old[k] for k in fields if old.get(k) not in (None, "") and k in RunRequest.model_fields})
-        new = await create_session(req, extra_atts=[att], request_extra={"finalists_of": sid, "finalists": len(ids)})
+                         **{k: old[k] for k in HANDOFF_FIELDS
+                            if old.get(k) not in (None, "", []) and k in RunRequest.model_fields})
+        warnings = limit_total(atts)
+        info = {"count": len(ids), "groups": {g: len(v) for g, v in pick["groups"].items() if v},
+                "context": bool(req.context), "criteria": req.clean_criteria or [],
+                "web_search": len(req.web_search or []), "fact_check": req.fact_check,
+                "budget": req.budget, "files": [a.name for a in atts],
+                "truncated": [a.name for a in atts if getattr(a, "truncated", False)], "warnings": warnings}
+        return req, atts, info
+
+    @app.post("/api/sessions/{sid}/selection/debate")
+    async def selection_debate(sid: str, body: FinalistsRequest) -> dict[str, Any]:
+        """«Обсудить финалистов советом»: обычные «Дебаты» по задаче отбора, досье выбранных — приложенным файлом.
+        С preview — только сводка: сколько уходит, что наследуется из «Отбора», файлы и оценка цены."""
+        req, atts, info = await finalists_handoff(sid, body)
+        if body.preview:
+            cfg = build_config(req)
+            price: dict[str, Any] = {"low": None, "high": None, "budget": cfg.max_cost_usd}
+            if not req.mock:
+                models = await catalog.get()
+                if models is not None:
+                    pricing = parse_pricing(models)
+                    lengths = await asyncio.to_thread(learn_lengths, runs_dir(cfg), compact=cfg.compact_proposals)
+                    est = estimate(cfg, pricing, mode="debate", rounds=cfg.debate_rounds, n_options=None,
+                                   has_criteria=bool(req.clean_criteria),
+                                   doc_tokens=sum(a.tokens for a in atts if a.kind == "document"),
+                                   images=sum(1 for a in atts if a.kind == "image"),
+                                   vision=vision_map(cfg, models), question_chars=len(req.question) + len(req.context or ""),
+                                   options_chars=0, lengths=lengths, objects=0)
+                    price.update(low=est.low, high=est.high)
+            return {**info, **price}
+        new = await create_session(req, extra_atts=atts, request_extra={"finalists_of": sid, "finalists": info["count"]})
         return {"id": new}
 
     @app.get("/api/sessions/{sid}/selection.xlsx")

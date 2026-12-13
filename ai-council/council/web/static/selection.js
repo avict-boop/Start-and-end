@@ -671,6 +671,8 @@ async function selDossiers(id) {
         ${o.facts ? `<p>${esc(o.facts)}</p>` : ""}
         <p><span class="badge ${(SEL_GROUP[g] || [])[1] || "plain"}">${esc(SEL_FIT[o.fit] || "не выяснено")}</span> ${esc(o.reason || "")}
           ${marks.length ? `<span class="muted small">(${esc(marks.join(", "))})</span>` : ""}</p>
+        ${o.doubt ? `<p class="small">⚠ Под вопросом: ${esc(o.doubt)}</p>` : ""}
+        ${(o.other || []).map((v) => `<p class="small muted">Другая версия досье — ${esc(v)}</p>`).join("")}
         ${src.length ? `<p class="small">Источники: ${src.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\//, "").split("/")[0])}</a>`).join(", ")}</p>` : ""}
       </div></details>`;
   };
@@ -702,6 +704,21 @@ async function selDossiers(id) {
     const ids = [...box.querySelectorAll(".sel-dos-chk:checked")].map((c) => c.dataset.id);
     if (!ids.length) return;
     $("selDebate").disabled = true;
+    // сначала — что уйдёт в «Дебаты» и сколько это может стоить (аудит 13.12, S10)
+    let p;
+    try { p = await api(`/api/sessions/${encodeURIComponent(id)}/selection/debate`, { method: "POST", body: { ids, preview: true } }); }
+    catch (e) { toast(`Не получилось подготовить: ${e.message}`, 6000); $("selDebate").disabled = false; return; }
+    const usd = (x) => (x == null ? "?" : `$${Number(x).toFixed(x < 1 ? 2 : 1)}`);
+    const grp = Object.entries(p.groups || {}).map(([g, n]) => `${(SEL_GROUP[g] || [g])[0].toLowerCase()} ${n}`).join(", ");
+    const kept = [p.context ? "контекст" : "", (p.criteria || []).length ? `критерии (${p.criteria.length})` : "",
+      p.web_search ? `поиск у ${p.web_search} участн.` : "", p.fact_check ? "проверка фактов" : ""].filter(Boolean);
+    const msg = [`В «Дебаты» уйдут ${p.count} компаний (${grp}).`,
+      `Из «Отбора» переносятся: ${kept.length ? kept.join(", ") : "только состав участников"}.`,
+      `Файлы: ${(p.files || []).join(", ")}.`,
+      ...(p.warnings || []).map((w) => `⚠ ${w}`),
+      p.low != null ? `Оценка цены: ${usd(p.low)}–${usd(p.high)}, лимит ${usd(p.budget)}.` : `Лимит расходов: ${usd(p.budget)}.`,
+      "Запустить?"].join("\n");
+    if (!window.confirm(msg)) { $("selDebate").disabled = false; return; }
     try {
       const r = await api(`/api/sessions/${encodeURIComponent(id)}/selection/debate`, { method: "POST", body: { ids } });
       toast(`«Дебаты» по ${ids.length} финалистам запущены`);

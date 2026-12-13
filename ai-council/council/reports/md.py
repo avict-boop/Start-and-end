@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from .view import View, readable_flaw
+from ..costs import unknown_note
 
 AGREE = {"high": "высокое", "medium": "среднее", "low": "низкое"}
 KIND = {"full": "Отчёт о заседании", "summary": "Итог заседания", "decision": "Решение совета"}
@@ -281,6 +282,8 @@ def _costs(v: View) -> list[str]:
                 for r in sc["stages"]]
         if sc["extra_cost"]:
             out += ["", f"*На повторы и продолжения ушло ${sc['extra_cost']:.4f}.*"]
+        if unknown_note(sc):
+            out += ["", f"*{unknown_note(sc)}*"]
     return out
 
 

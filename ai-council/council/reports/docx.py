@@ -22,6 +22,7 @@ from lxml import html as LH
 from . import brand
 from .html import AGREE_DOTS, AGREE_SENT, AGREE_WORD, FACT_SIGN, FACT_WORD, IDEAS_INTRO, KIND, SUMMARY_NOTE, TURQUOISE, _accent_soft, _plural
 from .view import View, md_to_html, readable_flaw
+from ..costs import unknown_note
 
 FONT = "Calibri"           # есть в Word на Windows и Mac; LibreOffice подставляет метрически совместимый Carlito
 MONO = "Consolas"
@@ -1289,6 +1290,8 @@ class _Report:
                     _cell_text(t.cell(i, j), val, align=WD_ALIGN_PARAGRAPH.RIGHT if j else None)
             if sc["extra_cost"]:
                 self.meta(f"На повторы и продолжения ушло ${sc['extra_cost']:.4f}.")
+            if unknown_note(sc):
+                self.meta(unknown_note(sc))
         fails = v.failures()
         if fails:
             self.h("Сбои", 2)

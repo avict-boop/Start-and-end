@@ -18,7 +18,7 @@ log = logging.getLogger("council.session")
 
 from . import prompts
 from .checkpoint import Journal, call_key
-from .client import Completion, KeyLimit, LLMClient, OutOfCredits, ProviderError
+from .client import Completion, KeyLimit, LLMClient, OutOfCredits, ProviderError, RetryBudgetStop
 from .config import CouncilConfig, MemberConfig, Mode
 from .attachments import Attachment, documents_block, image_parts, images_note
 from .inflight import InFlight
@@ -594,6 +594,13 @@ class Council:
                             extra["web_fetch"] = web_fetch
                         if self.cfg.json_mode and not acc:  # продолжение обрывка — не JSON-объект целиком
                             extra["json_mode"] = True
+
+                        def can_retry(spent_cost: float, attempts: int, est: float = cost_est) -> bool:
+                            """Повтор внутри клиента — тоже платная отправка: помещается ли ещё одна попытка в лимит
+                            (резерв этого запроса уже в _reserved и есть цена следующей попытки; аудит 13.12, T1)."""
+                            nxt = est or spent_cost / max(1, attempts)
+                            return self.total_cost + spent_cost + max(0.0, self._reserved - est) + nxt <= self.budget
+                        extra["can_retry"] = can_retry
                         log.info("%s→ %s [%s] · %s#%d · попытка %d%s: вход ≈%d зн., предел %s, t=%s, рассуждения %s%s%s%s",
                                  self._tag, name, member.model, stage, call_n, attempt + 1,
                                  f" · продолжение {continuations}" if acc else "",
@@ -637,6 +644,10 @@ class Council:
                                                 "http_attempts": max(1, e.spent.attempts)})
                 self._call(name, stage, "failed", started, detail=str(e)[:300])
                 self._thought(name, stage, call_n, None)
+                if isinstance(e, RetryBudgetStop):  # не хватило лимита на повтор — пауза, как у любого запроса
+                    raise BudgetExceeded(
+                        f"бюджет ${self.budget:g}: {e}. Пауза, чтобы не превысить лимит; поднимите бюджет примерно до "
+                        f"${self.total_cost + self._reserved + 0.5:.2f} и продолжите") from e
                 raise
             self._account(member, comp)
             log.info("%s← %s · %s: %s, вход %d (кэш %d), выход %d (рассужд. %d), $%.5f, %.1f с, finish=%s, %d зн., модель %s, "
@@ -1169,6 +1180,13 @@ def _is_placeholder(text: str) -> bool:
     return bool(PLACEHOLDER_RE.search(t)) and _letters(t) < 400
 
 
+def has_answer(text: str, need: int = 3) -> bool:
+    """Ответ по существу: не заглушка и хотя бы need букв — или число. Короткий точный ответ («391», «2,5 млн»)
+    тоже ответ, его нельзя отклонять как пустой (аудит 13.12, Q1)."""
+    t = (text or "").strip()
+    return bool(t) and not _is_placeholder(t) and (_letters(t) >= need or bool(re.search(r"\d", t)))
+
+
 def _unclosed(text: str) -> bool:
     """В конце ответа остался незакрытый JSON-объект (скобки вне строк не сходятся)."""
     depth, in_str, esc = 0, False, False
@@ -1194,10 +1212,10 @@ def check_substance(p: Proposal, *, previous: Proposal | None = None, compact: b
     или посторонние поля вместо ответа. Такой ответ возвращается модели с объяснением, а не принимается.
     Доработка, потерявшая почти весь текст, тоже не принимается — иначе она затрёт хороший вариант."""
     need = MIN_LETTERS_COMPACT if compact else MIN_LETTERS
-    if _letters(p.summary) < need or _is_placeholder(p.summary):
+    if not has_answer(p.summary, need):
         raise ValueError('"summary" is empty or a placeholder copied from the format example ("...") — write your '
                          "complete answer in it")
-    if _letters(p.title) < 2 or _is_placeholder(p.title):
+    if not has_answer(p.title, 2):
         raise ValueError('"title" is a placeholder — give a short descriptive title of your proposal')
     if previous is not None:
         before, after = _letters(previous.summary), _letters(p.summary)

@@ -1019,16 +1019,23 @@ def merge_candidates(found: list[tuple[str, Candidate]], seeds: list[str] | None
             site_groups.setdefault(site, set()).add(find(i))
     # чужой — у трёх и более групп после склейки, если это и по названиям разные компании (см. brand_names)
     foreign = {st for st, g in site_groups.items() if len(g) >= 3 and len(brand_names.get(st, g)) >= 3}
-    by_site: dict[str, int] = {}
+    def name_keys(r: int) -> set[str]:
+        return {k for j in members.get(r, [r]) for k in item_keys.get(j, set()) if not k.startswith("c:")}
+
+    by_site: dict[str, list[int]] = {}
     for i, it in enumerate(items):
         site = site_brand(site_of(it["c"].website) or "")
         # статья на новостном сайте или карточка площадки — не сайт компании: две компании из статей одного издания
         # иначе склеивались в одну карточку
         if site and site not in foreign and not weak_source(it["c"].website) and site_like(it["c"].website):
-            if site in by_site:
-                join(i, by_site[site])
-            else:
-                by_site[site] = i
+            full = site_of(it["c"].website)
+            for h in by_site.get(site, []):
+                # тот же сайт — одна компания; разные доменные зоны (nutraplant.com и nutraplant.net) — только при
+                # общем названии, как и в поздней склейке merge_by_site (аудит 13.12, S05)
+                if site_of(items[h]["c"].website) == full or name_keys(find(i)) & name_keys(find(h)):
+                    join(i, h)
+                    break
+            by_site.setdefault(site, []).append(i)
     groups: dict[int, list[int]] = {}
     for i in range(len(items)):
         groups.setdefault(find(i), []).append(i)
@@ -2518,8 +2525,37 @@ def dossier_report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str
     return "\n\n".join(out)
 
 
-def finalists_text(sel: dict[str, Any], groups: tuple[str, ...] = ("fit", "maybe"), limit: int = 120) -> str:
-    """Список с досье для «Дебатов»: подходящие и под вопросом, с сайтами и ссылками."""
+def split_md(title: str, text: str, size: int) -> list[str]:
+    """Длинный список финалистов — на файлы до size знаков, не разрывая карточку компании (у одного файла предел
+    объёма: иначе хвост списка молча обрезался бы)."""
+    blocks = re.split(r"\n(?=- \*\*|## )", text)
+    parts: list[list[str]] = [[]]
+    used = 0
+    for b in blocks:
+        if parts[-1] and used + len(b) + 1 > size:
+            parts.append([])
+            used = 0
+        parts[-1].append(b)
+        used += len(b) + 1
+    n = len(parts)
+    return [f"{title}" + (f" (часть {k} из {n})" if n > 1 else "") + "\n\n" + "\n".join(p)
+            for k, p in enumerate(parts, 1)]
+
+
+def other_versions(o: dict[str, Any]) -> list[str]:
+    """Досье склеенных карточек, которые расходятся с основным: «Atlas LLC: не подходит — только розница; …»."""
+    out = []
+    for x in o.get("other_dossiers") or []:
+        bits = [FIT_RU.get(x.get("fit") or "unknown", ""), x.get("reason") or "", x.get("facts") or ""]
+        out.append(f"{x.get('name') or '—'}: " + " — ".join(b for b in bits if b)[:300])
+    return out
+
+
+def finalists_text(sel: dict[str, Any], groups: tuple[str, ...] = ("fit", "maybe"), limit: int | None = 120,
+                   line: int = 600) -> str:
+    """Список с досье для «Дебатов»: подходящие и под вопросом, с сайтами и ссылками. Сомнение и вторая версия
+    досье — тоже (аудит 13.12, S21: в файл попадала только положительная версия)."""
+    from .modes.selection import dossier_doubt
     objs = {o["id"]: o for o in sel.get("objects") or []}
     out = []
     for g in groups:
@@ -2532,7 +2568,10 @@ def finalists_text(sel: dict[str, Any], groups: tuple[str, ...] = ("fit", "maybe
             d = o.get("dossier") or {}
             site = d.get("website") or o.get("website") or ""
             also = [n for n in o.get("names") or [] if n not in o["name"]][:2]
+            doubt = dossier_doubt(o)
             out.append(f"- **{o['name']}**" + (f" ({'; '.join(also)})" if also else "") + (f" — {site}" if site else "")
-                       + f"\n  {dossier_line(d, 600)}"
+                       + f"\n  {dossier_line(d, line)}"
+                       + (f"\n  ⚠ Под вопросом: {doubt}" if doubt else "")
+                       + "".join(f"\n  Другая версия досье — {v}" for v in other_versions(o))
                        + (f"\n  Источники: {', '.join((d.get('sources') or [])[:3])}" if d.get("sources") else ""))
     return "\n".join(out)

@@ -415,6 +415,8 @@ class View:
         """Предупреждения к решению — один список для всех форматов (аудит 10.12: в HTML и Word краткого решения
         «ни один вариант не подходит» пропадало). (вид: bad или "", заголовок, текст)."""
         out: list[tuple[str, str, str]] = []
+        if self.unfinished_line:
+            out.append(("bad", "Итог не завершён", self.unfinished_line))
         if self.unacceptable:
             out.append(("bad", "Ни один вариант не подходит", "; ".join(self.unacceptable)))
         if self.tie_line:
@@ -434,6 +436,26 @@ class View:
         """Те же предупреждения для «только решения»: там нет разделов — ссылка на полный отчёт."""
         return [(k, "Опровергнуты факты вариантов" if t == "Проверка фактов нашла ошибки" else t,
                  x.replace("в разделе «Проверка фактов»", "в полном отчёте")) for k, t, x in self.callouts]
+
+    @property
+    def chair_missing(self) -> bool:
+        """Итог написан без председателя (запасной путь): рекомендация не окончательная."""
+        return bool(self.verdict.get("unfinished")) or chair_failure(self.d) is not None
+
+    @property
+    def unfinished_line(self) -> str:
+        """Почему итог не окончательный — для предупреждения над решением (аудит 13.12, №02)."""
+        if not self.chair_missing:
+            return ""
+        tie = self.top_tie
+        what = (f"первое место по голосам делят {', '.join(tie)}, выбор между ними не сделан" if len(tie) > 1
+                else f"показан лидер голосования {self.winner} без итогового разбора")
+        unchecked = "пригодность не проверена" in str(self.verdict.get("unfinished", ""))
+        return ("Председатель не ответил — " + what + "."
+                + (" Соответствие обязательным условиям никто не проверил: вариант может им не подходить."
+                   if unchecked else "")
+                + " Чтобы получить окончательный итог, повторите заседание кнопкой «Повторить» — при необходимости"
+                  " с другим председателем.")
 
     @property
     def unacceptable(self) -> list[str] | None:
@@ -569,7 +591,7 @@ class View:
             return ""
         w = self.winner
         return (f"Ничья за первое место: {', '.join(t)} — по голосам их не различить"
-                + (f"; председатель выбрал {w}" if w in t else ""))
+                + (f"; председатель выбрал {w}" if w in t and not self.chair_missing else ""))
 
     @property
     def decisive_notes(self) -> list[str]:

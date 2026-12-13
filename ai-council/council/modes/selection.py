@@ -1845,8 +1845,7 @@ def _names_same(name: str, e: dict[str, Any]) -> bool:
     site = S.site_of(name) if "." in name else ""
     if site and S.site_of(e.get("website") or "") == site:
         return True
-    toks = _name_tokens(e)
-    return bool(toks) and any(t in S.plain(name) for t in toks)
+    return _mentions(name, e)
 
 
 def _match_entity(name: str, items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -2205,18 +2204,78 @@ def dossier_member(c: Council) -> MemberConfig:
                         temperature=0.1, reasoning_effort="none")
 
 
-def _name_tokens(e: dict[str, Any]) -> list[str]:
-    """Слова названия, по которым страница узнаёт компанию: самое длинное слово каждого имени (без «Co», «Ltd»)."""
-    stop = {"co", "ltd", "inc", "llc", "corp", "corporation", "company", "group", "limited", "the", "kk", "gmbh",
-            "株式会社", "有限公司", "co.,", "ltd."}
-    out = []
+# общие слова названий: по ним одна компания «узнавала» другую — «Alpha Pharmaceuticals» и «Beta Pharmaceuticals»
+# (аудит 13.12, S06). Формы собственности и отраслевые слова снимают S.LEGAL*, здесь — остальные частые
+NAME_GENERIC = re.compile(
+    r"\b(labs?|laborator(?:y|ies)|capsules?|foods?|trading|traders?|chemicals?|medical|medicines?|life|naturals?|"
+    r"nutraceuticals?|cosmetics?|enterprises?|global|solutions?|systems?|contract|specialty|speciality|plant|"
+    r"factory|partners?|services?|supply|supplies|import|export|china|asia|europe|usa|new|first|best|"
+    r"производство|производитель|торговый|дом|технологии|фарм|фарма|лаборатория|снабжение)\b")
+
+
+def _name_words(n: str) -> list[str]:
+    """Различительные слова одного названия: без форм собственности, отраслевых и общих слов. Ничего не осталось
+    (название целиком из общих слов) — самое длинное слово, как раньше."""
+    t = S.plain(n).translate(S._T2S)
+    t = re.sub(r"[^\w\s]", " ", t)
+    raw = [w for w in t.split() if w]
+    t = S.LEGAL_ZH.sub(" ", t)
+    for rx in (S.LEGAL, S.LEGAL_RU, S.LEGAL_INTL, NAME_GENERIC):
+        t = rx.sub(" ", t)
+    words = [w for w in t.split() if len(w) >= (2 if S.CJK.search(w) else 3)]
+    if not words and raw:
+        w = max(raw, key=len)
+        words = [w] if len(w) >= 3 else []
+    return list(dict.fromkeys(words))
+
+
+def _name_tokens(e: dict[str, Any]) -> list[list[str]]:
+    """Наборы различительных слов по каждому названию компании (основное, другие написания)."""
+    out: list[list[str]] = []
     for n in [e.get("name") or "", *(e.get("names") or [])]:
-        words = [w for w in re.split(r"[\s,.()（）/&·-]+", S.plain(n)) if w and w not in stop]
-        if words:
-            w = max(words, key=len)
-            if len(w) >= 3 and w not in out:
-                out.append(w)
+        w = _name_words(n)
+        if w and w not in out:
+            out.append(w)
     return out
+
+
+def _has_word(word: str, text: str) -> bool:
+    if S.CJK.search(word):
+        return word in text
+    return re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text) is not None
+
+
+def _mentions(text: str, e: dict[str, Any]) -> bool:
+    """В тексте названа именно эта компания: для какого-то её названия есть все различительные слова (из трёх и
+    более — хотя бы два). Одно общее слово («pharmaceuticals», «steel») — не совпадение."""
+    t = S.plain(text)
+    for words in _name_tokens(e):
+        need = len(words) if len(words) <= 2 else 2
+        if sum(_has_word(w, t) for w in words) >= need:
+            return True
+    return False
+
+
+# страница самой компании прямо пишет, что она не производитель (аудит 13.12, S07: модель записала «своё
+# производство», а на странице — «мы не производим, только перепродаём»). Проверяется, только если в задаче нужна
+# собственная фабрика или производство
+DENIES_PRODUCTION = re.compile(
+    r"\b(?:we|it|company)\s+(?:do|does)\s+not\s+(?:manufactur|produc|make)\w*|\bno\s+(?:own\s+)?(?:factory|"
+    r"production\s+(?:facility|site|plant))\b(?![\s-]*(?:minimum|direct|outlet|price))|\b(?:only|just|solely)\s+an?\s+(?:reseller|distributor|trader|"
+    r"trading\s+company|agent)\b|\bnot\s+an?\s+manufacturer\b|не\s+(?:является|являемся)\s+производител\w*|"
+    r"\b(?:мы|компания)\s+не\s+(?:производим|производит|изготавливаем|изготавливает)\b"
+    r"(?!\s+(?:отход|выброс|шум|вред|загрязн))|собственного\s+производства\s+"
+    r"(?:нет|не\s+имеем)|\bтолько\s+(?:перепрода\w*|дистрибьют\w*|дилер\w*)|我们不生产|没有工厂|仅为贸易|纯贸易")
+NEEDS_PRODUCTION = re.compile(r"производ|фабрик|завод|изготов|manufactur|factory|producer|production|工厂|生产", re.I)
+
+
+def _needs_production(frame: Any) -> bool:
+    if frame is None:
+        return False
+    parts = [*(getattr(frame, "inclusion", None) or []), *(getattr(frame, "exclusion", None) or []),
+             getattr(frame, "object_kind", "") or ""]
+    parts += [f"{a.name} {a.knockout or ''}" for a in getattr(frame, "attributes", None) or [] if getattr(a, "screen", False)]
+    return bool(NEEDS_PRODUCTION.search(" ".join(parts)))
 
 
 def dossier_price(c: Council) -> float:
@@ -2232,9 +2291,10 @@ def dossier_price(c: Council) -> float:
     return round((inp * p.prompt + out * p.completion + p.request + (0 if ppx else b * 5 * 0.004)) / b, 4)
 
 
-async def check_dossier_links(c: Council, ents: list[dict[str, Any]]) -> dict[str, int]:
+async def check_dossier_links(c: Council, ents: list[dict[str, Any]], frame: Any = None) -> dict[str, int]:
     """Бесплатная проверка «подходит»: ссылки досье открываются и на странице есть название компании. Ни одна не
-    открылась или открылась без названия компании — «под вопросом» (ссылки могли быть выдуманы или о другом)."""
+    открылась или открылась без названия компании — «под вопросом» (ссылки могли быть выдуманы или о другом).
+    Страница компании прямо отрицает производство, а оно в задаче обязательно, — тоже «под вопросом»."""
     urls: dict[str, list[str]] = {}
     for e in ents:
         d = e.get("dossier") or {}
@@ -2245,6 +2305,7 @@ async def check_dossier_links(c: Council, ents: list[dict[str, Any]]) -> dict[st
         return {"checked": 0, "dead": 0, "no_name": 0}
     pages = await fetch_pages(c, allu, browser=False)
     n = {"checked": 0, "dead": 0, "no_name": 0}
+    production = _needs_production(frame)
     for e in ents:
         xs = urls.get(e["id"]) or []
         if not xs:
@@ -2255,12 +2316,17 @@ async def check_dossier_links(c: Council, ents: list[dict[str, Any]]) -> dict[st
             e["link"] = "dead"
             n["dead"] += 1
             continue
-        toks = _name_tokens(e)
-        if toks and not any(t in p["text"] for p in opened for t in toks):
+        named = [p for p in opened if _mentions(p["text"], e)] if _name_tokens(e) else opened
+        if not named:
             e["link"] = "no_name"
             n["no_name"] += 1
-        else:
-            e["link"] = "ok"
+            continue
+        e["link"] = "ok"
+        if production and (d := e.get("dossier") or {}).get("fit") in ("yes", "partly"):
+            m = next((m for p in named if (m := DENIES_PRODUCTION.search(S.plain(p["text"])))), None)
+            if m:
+                e["page_denies"] = m.group(0)[:120]
+                n["denied"] = n.get("denied", 0) + 1
     return n
 
 
@@ -2326,8 +2392,11 @@ def dossier_group(e: dict[str, Any]) -> str:
     d = e.get("dossier") or {}
     fit = d.get("fit") or "unknown"
     if fit == "no" and not e.get("dossier_conflict"):
-        return "maybe" if e.get("seed") else "unfit"  # ваш список не выбрасываем — «под вопросом» с причиной
-    if fit == "yes" and not d.get("memory") and e.get("link") == "ok" and not e.get("dossier_conflict"):
+        # ваш список не выбрасываем; «не подходит» по памяти модели, без источника, — тоже не повод выбросить
+        # (аудит 13.12, S08: «подходит» по памяти — под вопросом, значит и «не подходит» по памяти — под вопросом)
+        return "maybe" if e.get("seed") or d.get("memory") else "unfit"
+    if (fit == "yes" and not d.get("memory") and e.get("link") == "ok" and not e.get("dossier_conflict")
+            and not e.get("page_denies")):
         return "fit"
     return "maybe"
 
@@ -2340,9 +2409,11 @@ def dossier_doubt(e: dict[str, Any]) -> str:
     if e.get("dossier_conflict"):
         return "досье склеенных карточек противоречат друг другу"
     if d.get("fit") == "no":
-        return ""
+        return "«не подходит» — по памяти модели, без источника" if d.get("memory") and not e.get("seed") else ""
     if d.get("memory"):
         return "по памяти модели, без поиска"
+    if e.get("page_denies"):
+        return f"страница компании пишет обратное: «{e['page_denies']}»"
     return {"dead": "ссылки досье не открываются", "no_name": "на открытой странице нет названия компании",
             None: "нет источника, который можно открыть"}.get(e.get("link"), "подтверждение не проверено")
 
@@ -2375,10 +2446,14 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
     for e in entities:
         e.setdefault("dossier", {"fit": "unknown", "reason": "досье не собрано", "sources": []})
     fit0 = [e for e in entities if (e.get("dossier") or {}).get("fit") == "yes"]
-    links = await check_dossier_links(c, fit0)
+    links = await check_dossier_links(c, fit0, frame)
     if links["dead"]:
         c._emit("warning", stage="dossier", member="",
                 text=f"досье: у {links['dead']} компаний с «подходит» ни одна ссылка не открылась — «под вопросом»")
+    if links.get("denied"):
+        c._emit("warning", stage="dossier", member="",
+                text=f"досье: у {links['denied']} компаний с «подходит» страница самой компании пишет, что она не "
+                     "производитель — «под вопросом»")
     groups: dict[str, list[str]] = {"fit": [], "maybe": [], "unfit": []}
     status_of = {"fit": "fit", "maybe": "unknown", "unfit": "unfit"}
     for e in sorted(entities, key=lambda e: (-evidence(e), e["name"].lower())):
@@ -2415,14 +2490,25 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
     c._emit("stage", stage="verdict", title="Вывод председателя по списку")
     byid = {e["id"]: e for e in keep}
 
-    def lines(g: str, limit: int) -> str:
-        return "\n".join(f"- {byid[i]['name']}: {S.dossier_line(byid[i].get('dossier') or {}, 300)}"
-                         for i in groups[g][:limit])
+    def strength(i: str) -> tuple:
+        e = byid[i]
+        d = e.get("dossier") or {}
+        return (not e.get("seed"), e.get("link") != "ok", -len(d.get("sources") or []), d.get("memory", False))
+
+    def lines(g: str, full: int, total: int) -> str:
+        """Председатель видит всех: первые full — подробно, следующие до total — коротко, порядок — по силе
+        подтверждения, а не по алфавиту (аудит 13.12, S09: 61-й «подходит» с лучшей мощностью не попадал в вывод)."""
+        ids = sorted(groups[g], key=strength)
+        out = [f"- {byid[i]['name']}: {S.dossier_line(byid[i].get('dossier') or {}, 300 if k < full else 140)}"
+               for k, i in enumerate(ids[:total])]
+        if len(ids) > total:
+            out.append(f"- … and {len(ids) - total} more (not shown here for size; the user sees them in the full list)")
+        return "\n".join(out)
     conclusion = None
     try:
         conclusion = await c._ask(
             chair, "conclusion",
-            S.dossier_conclusion_prompt(frame, lines("fit", 60), lines("maybe", 30),
+            S.dossier_conclusion_prompt(frame, lines("fit", 60, 200), lines("maybe", 30, 80),
                                         f"Found {len(entities)} candidates: fit {stats['fit']}, unclear {stats['maybe']}, "
                                         f"do not fit {stats['unfit']}.", c.cfg.answer_size == "brief"),
             S.Conclusion, meta=META, max_tokens=6000)

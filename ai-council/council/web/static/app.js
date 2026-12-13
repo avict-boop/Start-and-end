@@ -295,6 +295,12 @@ function setMode(m) {
   mode = m;
   if (config && !webTouched && was !== m && $("members").children.length) { lineup.web = defaultWeb(); renderWebMembers(); }
   if ($("depthField")) $("depthField").hidden = m !== "research";
+  // профиль глубины — только для «Исследования»: в другом режиме его лимит не действует (аудит 13.12: $12 от
+  // «Тщательно» оставался у «Быстрого ответа»), при возврате — снова профиль; ваш ручной лимит не трогается
+  if (was !== m && $("depth") && $("depth").value && depthBase && !budgetManual) {
+    if (m === "research") $("depth").dispatchEvent(new Event("change"));
+    else if (was === "research") $("budget").value = depthBase.budget;
+  }
   if ($("freshField")) $("freshField").hidden = m === "evaluate" || m === "selection";
   if ($("selectionField")) $("selectionField").hidden = m !== "selection";
   for (const r of $("modeSeg").querySelectorAll("input[name=mode]")) r.checked = r.value === m;
@@ -688,7 +694,7 @@ $("repeatBtn").addEventListener("click", async () => {
   $("options").value = (r.options || []).join("\n---\n");
   $("context").value = r.context || "";
   applyLineup(r);
-  if (r.budget) $("budget").value = r.budget;
+  if (r.budget) { $("budget").value = r.budget; budgetManual = true; }  // лимит исходного заседания — ваш
   uploads = (data.uploads || []).map((m) => ({ key: ++uploadSeq, name: m.name, status: "ready", meta: m }));
   renderUploads();
   setFormMode({ kind: "repeat", id: current.id, title: data.title });
@@ -2319,9 +2325,12 @@ function renderVerdict(s) {
 
   const lead = s.tally && s.tally[0] && s.tally[0].label;
   const tie = (s.coLeaders || []).length > 1;
+  // председатель не ответил: итог не окончательный, «выбор председателя» не выдумывается (аудит 13.12, №01, №02)
+  const unfinished = s.mode !== "selection" && (!!v.unfinished || String(v.why || "").startsWith("Председатель не ответил"));
   const deviated = lead && v.winner && v.winner !== lead && !(s.coLeaders || []).includes(v.winner);
   const badges = [];
   if (s.agreement) { const [k, t] = AGREE_BADGE[s.agreement.level]; badges.push(`<span class="badge ${k}" title="${esc(AGREE_HINT[s.agreement.level])}">${t}</span>`); }
+  if (unfinished) badges.push(`<span class="badge bad">Итог не завершён</span>`);
   if (tie) badges.push(`<span class="badge warn">Ничья за первое место</span>`);
   if (v.acceptable === false) badges.push(`<span class="badge bad" title="${esc((v.decisive_defects || []).join("; "))}">Ни один вариант не подходит</span>`);
   if (deviated) badges.push(`<span class="badge bad">Председатель выбрал не лидера</span>`);
@@ -2334,7 +2343,8 @@ function renderVerdict(s) {
   const warns = [];
   if (s.agreement && s.agreement.level === "low") warns.push(`Мнения совета разошлись (τ = ${s.agreement.tau.toFixed(2)}): ${AGREE_HINT.low}.`);
   if (deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
-  if (tie) warns.push(`Варианты ${s.coLeaders.join(", ")} набрали одинаково — по голосам их не различить${s.coLeaders.includes(v.winner) ? `; председатель выбрал ${v.winner}` : ""}.`);
+  if (unfinished) warns.push(`Председатель не ответил — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
+  if (tie) warns.push(`Варианты ${s.coLeaders.join(", ")} набрали одинаково — по голосам их не различить${s.coLeaders.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
   $("vAgreeWarn").hidden = !warns.length;
   $("vAgreeWarn").innerHTML = warns.map(esc).join("<br>");
   const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"
@@ -2913,7 +2923,7 @@ async function loadCosts(sid) {
   try { c = await api(`/api/sessions/${encodeURIComponent(sid)}/costs`); } catch { return; }
   if (!c.stages || !c.stages.length) return;
   $("costSec").hidden = false;
-  $("costSum").textContent = `${money(c.total)} · из кэша ${Math.round(c.cache_share * 100)}% входа${c.extra_cost ? ` · на повторы ${money(c.extra_cost)}` : ""}`;
+  $("costSum").textContent = `${c.cost_unknown ? "не меньше " : ""}${money(c.total)} · из кэша ${Math.round(c.cache_share * 100)}% входа${c.extra_cost ? ` · на повторы ${money(c.extra_cost)}` : ""}${c.cost_unknown ? ` · цена неизвестна у ${c.cost_unknown} попыт.` : ""}`;
   const top = c.members.slice(0, 8);
   $("costBody").innerHTML = `<h4>По этапам</h4>${costTable(c.stages)}
     <h4>Самые дорогие участники на этапах</h4>${costTable(top)}
@@ -3420,13 +3430,21 @@ const DEPTH = {
     rs: { max_claims: 12, arbitration_claims: 30, missions: 2, recheck_unclear: 5, post_revision_claims: 4, section_vote: true } },
 };
 // ваши длина и бюджет до выбора глубины: с ними сравнивает каждый пресет («как в настройках» их возвращает)
-let depthBase = null;
+var depthBase = null;  // var: setMode обращается к нему и до этой строки
+// лимит расходов введён вручную — профиль глубины его не меняет, только подсказывает (аудит 13.12: ввели 3 —
+// профиль ставил 4, а подсказка после ручной правки продолжала называть бюджет профиля)
+var budgetManual = false;
+$("budget").addEventListener("input", () => {
+  budgetManual = true;
+  if (mode === "research" && $("depth").value) $("depth").dispatchEvent(new Event("change"));  // обновить подсказку
+});
 $("depth").addEventListener("change", () => {
   const d = DEPTH[$("depth").value];
   if (!depthBase) depthBase = { words: $("researchWords").value, noLimit: noLimit(), budget: $("budget").value };
   if (!d) {
     researchTuned = {}; $("depthHint").textContent = "";
-    $("researchWords").value = depthBase.words; $("researchNoLimit").checked = depthBase.noLimit; $("budget").value = depthBase.budget;
+    $("researchWords").value = depthBase.words; $("researchNoLimit").checked = depthBase.noLimit;
+    if (!budgetManual) $("budget").value = depthBase.budget;
     depthBase = null; updateShortenHint(); renderResearchTuned(); formChanged(); return;
   }
   // «Стандарт» и «Тщательно» не опускают ниже того, что вы сами подняли в настройках или на экране (утверждения,
@@ -3449,12 +3467,15 @@ $("depth").addEventListener("change", () => {
   $("researchNoLimit").checked = keepLength && depthBase.noLimit;
   updateShortenHint();
   const budget = Number(depthBase.budget) || 0;
-  $("budget").value = !cheap && budget > d.budget ? depthBase.budget : d.budget;
+  if (!budgetManual) $("budget").value = !cheap && budget > d.budget ? depthBase.budget : d.budget;
   const rs = researchTuned;
   $("depthHint").textContent = (rs.catalog ? `Каталог: число проверок и утверждений у автора программа посчитает по числу объектов в задании × «фактов на объект» (${base.facts_per_object || 1}; до 100 проверок), не меньше значений ниже. ` : "")
     + `${noLimit() ? "вариант без ограничения длины" : `вариант до ${$("researchWords").value} слов`}`
     + ` · утверждений у автора до ${rs.max_claims} · проверка ${rs.arbitration_claims} утв. · второй поиск ${rs.recheck_unclear}`
-    + ` · бюджет $${$("budget").value}. Правила «известно» не ослабляются.`
+    + (budgetManual && Number($("budget").value) !== d.budget
+      ? ` · бюджет — ваш: $${$("budget").value} (профиль предлагает $${d.budget})`
+      : ` · бюджет $${$("budget").value}`)
+    + `. Правила «известно» не ослабляются.`
     + (lower.length ? ` Ниже ваших настроек: ${lower.join("; ")}.` : "");
   renderResearchTuned(); formChanged();
 });

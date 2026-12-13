@@ -426,6 +426,7 @@ class Verdict(BaseModel):
     ideas: list[IdeaDecision] = Field(default_factory=list)  # по каждой идее «стоит сохранить» — взята или нет
     acceptable: bool = True  # «Выбор из вариантов»: false — ни один вариант не подходит
     decisive_defects: list[str] = Field(default_factory=list)  # почему не подходит (с цитатой)
+    unfinished: str = ""  # итог не завершён (председатель не ответил): почему — рекомендация не окончательная
 
     @model_validator(mode="before")
     @classmethod

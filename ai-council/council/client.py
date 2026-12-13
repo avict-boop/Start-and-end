@@ -156,6 +156,11 @@ class ProviderError(RuntimeError):
         self.spent = spent
 
 
+class RetryBudgetStop(ProviderError):
+    """Повтор запроса не отправлен: на ещё одну платную попытку не хватает лимита заседания (аудит 13.12, T1 —
+    внутренние повторы клиента шли мимо резерва бюджета). Заседание встаёт на паузу, а не превышает лимит."""
+
+
 class OutOfCredits(ProviderError):
     """На балансе OpenRouter кончились деньги (HTTP 402). Заседание приостанавливается, а не теряется."""
 
@@ -360,8 +365,12 @@ class OpenRouterClient:
         search_results: int = 5,
         search_unlimited: bool = False,
         cheap: bool = True,
+        can_retry: Callable[[float, int], bool] | None = None,
     ) -> Completion:
         """Запрос к модели с потоковой передачей ответа.
+
+        can_retry(потрачено на этот запрос, попыток) — спрашивается перед каждым повтором: хватит ли лимита
+        заседания ещё на одну платную попытку. Нет — RetryBudgetStop (пауза) вместо превышения лимита.
 
         web_tools — поиск через серверный инструмент OpenRouter openrouter:web_search (прежний плагин «web»
         объявлен устаревшим; False — по-старому). web_fetch — сколько страниц модель может прочитать целиком
@@ -438,6 +447,10 @@ class OpenRouterClient:
                 # все попытки вместе — не дольше ~15 минут: медленный провайдер не держит весь совет
                 last_error = f"{last_error}; на все попытки ушло больше {int(total_cap / 60)} мин"
                 break
+            if attempt > 1 and can_retry is not None and spent.cost > 0 and not can_retry(spent.cost, spent.attempts):
+                raise RetryBudgetStop(
+                    f"повтор запроса не отправлен: лимит расходов заседания не позволяет ещё одну попытку (на этот "
+                    f"запрос уже ушло ${spent.cost:.4f}); последняя ошибка: {last_error}", spent=spent)
             if attempt > 1 or credit_waits:  # о каждом повторе сообщаем, даже если ждать не нужно
                 report({"phase": "retry", "attempt": attempt, "wait": round(wait, 1), "detail": last_error})
                 if wait:

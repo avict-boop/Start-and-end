@@ -1393,6 +1393,9 @@ class CouncilBot:
             head = "⛔ <b>Ни один вариант не подходит</b>"
             sub = [f"лидер сравнения — вариант {w}, не рекомендован"] + sub[2:]
             short = "Причины: " + "; ".join(v.unacceptable) + "\n\n" + short
+        elif w and v.chair_missing:  # председатель не ответил — не окончательное решение (аудит 13.12, №02)
+            head = f"⏸ <b>Итог не завершён: {esc(v.title(w))}</b>"
+            short = v.unfinished_line + "\n\n" + short
         lines = [head, f"<i>{' · '.join(x for x in sub if x)}</i>", f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short)]
         if cut:
             lines += ["", "<i>Целиком — «📖 Полный ответ» или в отчёте.</i>"]
