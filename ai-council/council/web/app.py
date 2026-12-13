@@ -37,6 +37,7 @@ from .push import Push
 
 log = logging.getLogger("council.web")
 from .. import series as SR  # noqa: E402
+from ..decision import summarize as summarize_decision  # noqa: E402
 from ..diagnostics import bundle, list_failed, save_events, save_failed, setup_logging, stamp  # noqa: E402
 STATIC = Path(__file__).parent / "static"
 ID_RE = re.compile(r"^[\w\-]{1,120}$", re.U)
@@ -68,7 +69,8 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                     if d.get("followup_of") else None),
          "series": (d.get("request") or {}).get("series") or None},
         {"type": "framing", "refined_question": d.get("refined_question", d["question"]), "criteria": d["criteria"],
-         "requirements": d.get("requirements") or [], **{k: (d.get("research") or {}).get(k)
+         "requirements": d.get("requirements") or [], "requirement_kinds": d.get("requirement_kinds") or [],
+         **{k: (d.get("research") or {}).get(k)
                                                          for k in ("scope", "as_of", "subquestions", "lenses")
                                                          if (d.get("research") or {}).get(k)}},
     ]
@@ -95,6 +97,9 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                    "top_n": sel.get("top_n"), "stats": sel.get("stats") or {}})
         ev.append({"type": "stage", "stage": "verdict", "title": "Вывод по таблице"})
         ev.append({"type": "verdict", "verdict": d["verdict"], "ideas": []})
+        dec = summarize_decision(d)
+        if dec:
+            ev.append({"type": "decision", **dec})
         ev.append({"type": "done", "id": session_id, "total_cost": d.get("total_cost_usd", 0),
                    "duration_s": d.get("duration_s"), "stats": d.get("stats", {}), "semantic": None})
         return ev
@@ -110,10 +115,14 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
     if led:
         ev.append({"type": "stage", "stage": "arbitration", "title": "Арбитраж доказательств"})
         ev.append({"type": "ledger", "ledger": led})
-    revised = {l: p for l, p in d["proposals"].items() if p != d["initial_proposals"].get(l)}
+    kept = d.get("kept_originals") or {}
+    revised = {l: p for l, p in d["proposals"].items() if p != d["initial_proposals"].get(l) and l not in kept}
     if revised:
         ev.append({"type": "stage", "stage": "revision", "title": "Доработка"})
         ev.append({"type": "revisions", "revised": revised})
+    if kept:  # исходные версии сменивших подход (этап Г1) — отдельными вариантами в голосовании
+        ev.append({"type": "kept_originals", "proposals": {l: d["proposals"][l] for l in kept if l in d["proposals"]},
+                   "authors": {l: d["authors"].get(l) for l in kept}, "source": kept})
     ev.append({"type": "stage", "stage": "vote", "title": "Голосование"})
     ev += [{"type": "member_done", "stage": "vote", "member": m, "result": b} for m, b in d["ballots"].items()]
     from ..voting import agreement
@@ -122,6 +131,8 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                "ballot_flags": d.get("ballot_flags") or {}, "leader_without_flagged": d.get("leader_without_flagged"),
                "co_leaders": d.get("co_leaders") or [], "decisive": d.get("decisive") or {},
                "coverage": d.get("coverage"), "sections": (d.get("research") or {}).get("sections") or {}})
+    if (d.get("conditions") or {}).get("items"):
+        ev.append({"type": "conditions", **d["conditions"]})
     if d.get("fact_check"):
         ev.append({"type": "stage", "stage": "factcheck", "title": "Проверка фактов"})
         ev.append({"type": "factcheck", "results": d["fact_check"], "model": d.get("fact_checker", "")})
@@ -135,6 +146,9 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
     if cf and not any(f.startswith("verdict:") for s in d.get("stats", {}).values() for f in s.get("failures", [])):
         ev.append({"type": "member_failed", "stage": "verdict", "member": cf[0], "error": cf[1]})
     ev.append({"type": "verdict", "verdict": d["verdict"], "ideas": d.get("ideas") or []})
+    dec = summarize_decision(d)
+    if dec:
+        ev.append({"type": "decision", **dec})
     ev.append({"type": "done", "id": session_id, "total_cost": d.get("total_cost_usd", 0),
                "duration_s": d.get("duration_s"), "stats": d.get("stats", {}),
                "semantic": (d.get("research") or {}).get("semantic_audit")})

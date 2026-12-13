@@ -439,8 +439,30 @@ def _keyfacts(v: View, *, full: bool) -> str:
     return f'<table class="keyfacts" role="presentation"><tbody>{"".join(rows)}</tbody></table>'
 
 
+def _status(v: View) -> str:
+    """Статус итога и что может изменить выбор (этап Г2) — над решением."""
+    kind, title, ev = v.decision_status
+    if not title:
+        return ""
+    return (f'<div class="callout {"" if kind == "warn" else kind}"><b class="t">{_e(title)}</b>'
+            + "".join(f"<div>{_e(r)}</div>" for r in v.decision_reasons)
+            + (f'<div class="muted">{_e(ev)}</div>' if ev else "")
+            + f'<b class="t" style="margin-top:4pt">Что может изменить выбор</b>{_list(v.decision_changes)}</div>')
+
+
+def _admission(v: View) -> str:
+    rows = v.decision_rows
+    if not rows:
+        return ""
+    return ('<h3>Допуск вариантов</h3><p class="muted">Допущен — все обязательные условия выполнены; на уточнении — '
+            'что-то не подтверждено; исключён — установлено нарушение.</p><table><thead><tr><th>#</th><th>Вариант</th>'
+            '<th>Допуск</th><th>Почему</th></tr></thead><tbody>'
+            + "".join(f"<tr><td>{_e(r['place'])}</td><td>{_e(r['name'])}</td><td>{_e(r['status'])}</td>"
+                      f"<td>{_e(r['why'])}</td></tr>" for r in rows) + "</tbody></table>")
+
+
 def _callouts(v: View, decision: bool = False) -> str:
-    out = v.decision_callouts if decision else v.callouts
+    out = v.shown_callouts(decision)
     return "".join(f'<div class="callout {k}"><b class="t">{_e(t)}</b>{_e(x)}</div>' for k, t, x in out)
 
 
@@ -459,7 +481,8 @@ def _card(v: View) -> str:
 def _decision(v: View, *, first: bool = True) -> str:
     vd = v.verdict
     return (f'<section class="decision" id="verdict"><h2 class="{"first" if first else ""}"><span class="mark"></span>{"Итог исследования" if v.is_research else "Итог отбора" if v.is_selection else "Решение совета"}</h2>'
-            f'{_callouts(v)}{_card(v)}<div class="answer md">{md_to_html(vd.get("final_answer", ""))}</div></section>')
+            f'{_status(v)}{_callouts(v)}{_card(v)}<div class="answer md">{md_to_html(vd.get("final_answer", ""))}</div>'
+            f'{_admission(v)}</section>')
 
 
 def _rationale(v: View) -> str:
@@ -921,7 +944,7 @@ def render_decision_html(view: View, *, toolbar: str = "") -> str:
     """Только решение совета: сам ответ, без вопроса, обоснования, вариантов и голосования."""
     v = view
     title = DECISION_TITLE
-    parts = ['<main class="page">', _masthead(v, "decision"), f"<h1>{title}</h1>", _callouts(v, decision=True), _card(v),
+    parts = ['<main class="page">', _masthead(v, "decision"), f"<h1>{title}</h1>", _status(v), _callouts(v, decision=True), _card(v),
              f'<section class="decision" id="verdict"><div class="answer md">{md_to_html(v.verdict.get("final_answer", ""))}'
              "</div></section>"]
     n = len(v.members)

@@ -94,9 +94,30 @@ def _card(v: View) -> list[str]:
     return out[:-1] + [""]
 
 
+def _status(v: View) -> list[str]:
+    """Статус итога и что может изменить выбор (этап Г2) — над решением."""
+    kind, title, ev = v.decision_status
+    if not title:
+        return []
+    why = " ".join(v.decision_reasons)
+    out = [f"> {'⛔ ' if kind == 'bad' else ''}**{title}.**" + (f" {why}" if why else "") + (f" {ev}." if ev else ""), ">",
+           "> **Что может изменить выбор:**", *[f"> - {x}" for x in v.decision_changes], ""]
+    return out
+
+
+def _admission(v: View) -> list[str]:
+    """Таблица допуска вариантов (этап Г2) — после решения."""
+    rows = v.decision_rows
+    if not rows:
+        return []
+    return ["### Допуск вариантов", "", "*Допущен — все обязательные условия выполнены; на уточнении — что-то не "
+            "подтверждено; исключён — установлено нарушение.*", "", "| # | Вариант | Допуск | Почему |", "|---|---|---|---|",
+            *[f"| {r['place']} | {_cell(r['name'])} | {_cell(r['status'])} | {_cell(r['why'])} |" for r in rows], ""]
+
+
 def _callouts(v: View, decision: bool = False) -> list[str]:
     out = []
-    for kind, title, text in (v.decision_callouts if decision else v.callouts):
+    for kind, title, text in v.shown_callouts(decision):
         mark = "⛔ " if title.startswith("Ни один") else "⚠️ " if kind == "bad" else ""
         out += [f"> {mark}**{title}:** {text}", ""]
     return out
@@ -300,7 +321,8 @@ def render_decision_md(view: View) -> str:
     """Только решение совета: сам ответ, без вопроса."""
     from . import brand
     v = view
-    out = [f"# {KIND['decision']}", "", f"*{v.date} · {brand.current().title}*", "", *_callouts(v, decision=True), *_card(v),
+    out = [f"# {KIND['decision']}", "", f"*{v.date} · {brand.current().title}*", "", *_status(v),
+           *_callouts(v, decision=True), *_card(v),
            demote(v.verdict.get("final_answer", ""), 2), "",
            "---", f"*{v.date} · участники: {', '.join(v.members)}*"]
     return "\n".join(out).rstrip() + "\n"
@@ -314,8 +336,8 @@ def render_md(view: View, summary: bool = False, decision: bool = False) -> str:
     w = v.winner
     out = _head(v, "summary" if summary else "full") + _keyfacts(v)
     out += [f"## {'Итог исследования' if v.is_research else 'Итог отбора' if v.is_selection else 'Решение совета'}", "",
-            *_callouts(v), *_card(v),
-            demote(v.verdict.get("final_answer", ""), 3), ""]
+            *_status(v), *_callouts(v), *_card(v),
+            demote(v.verdict.get("final_answer", ""), 3), "", *_admission(v)]
     out += _kcu(v) + _rationale(v) + _ideas(v) + _sources(v, full=not summary) + _facts(v)
     if summary:
         out += _request(v, True)

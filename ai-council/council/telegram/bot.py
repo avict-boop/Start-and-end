@@ -287,6 +287,22 @@ def _plural(n: int, one: str, few: str, many: str) -> str:
     return one if m10 == 1 and m100 != 11 else few if 2 <= m10 <= 4 and not 12 <= m100 <= 14 else many
 
 
+def _status_lines(v: Any, limit: int = 3) -> list[str]:
+    """Статус итога и главное из «что может изменить выбор» (этап Г2) — те же данные, что на сайте и в отчётах."""
+    kind, title, ev = v.decision_status
+    if not title:
+        return []
+    icon = {"info": "✅", "warn": "⚠️", "bad": "⛔"}.get(kind, "⚠️")
+    out = [f"{icon} <b>{esc(title)}</b>" + (f" · <i>{esc(ev)}</i>" if ev else "")]
+    out += [f"{esc(r[:300])}" for r in v.decision_reasons[:2]]
+    ch = v.decision_changes
+    if ch:
+        out += ["<b>Что может изменить выбор:</b>", *[f"• {esc(x[:300])}" for x in ch[:limit]]]
+        if len(ch) > limit:
+            out.append(f"<i>…ещё {len(ch) - limit} — в отчёте и на сайте</i>")
+    return out
+
+
 def _fmt_secs(secs: int) -> str:
     return f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs} с"
 
@@ -1377,7 +1393,7 @@ class CouncilBot:
                        + gmark.get((elig.get(r["object"]) or {}).get("status", ""), "")
                        for r in (sel.get("ranking") or [])[:sel.get("top_n") or 12]]
                 lines = [f"🏆 <b>Итог по таблице: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
-                         f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
+                         *_status_lines(v), f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
                          "", "<i>Таблица с цитатами и ползунками весов — на сайте; Excel и отчёт — там же.</i>",
                          "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
             key = key_of(stem)
@@ -1399,8 +1415,13 @@ class CouncilBot:
             short = "Причины: " + "; ".join(v.unacceptable) + "\n\n" + short
         elif w and v.chair_missing:  # председатель не ответил — не окончательное решение (аудит 13.12, №02)
             head = f"⏸ <b>Итог не завершён: {esc(v.title(w))}</b>"
+            if (v.decision_screen or {}).get("status") == "unfinished":  # пригодность лидера не подтверждена (Г2)
+                head = "⏸ <b>Решение не принято</b>"
+                sub = [f"лучший по голосам из не исключённых — вариант {w} «{esc(v.title(w))}», не рекомендован"]
             short = v.unfinished_line + "\n\n" + short
-        lines = [head, f"<i>{' · '.join(x for x in sub if x)}</i>", f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short)]
+        dec = bool(v.decision_screen)  # экран решения (Г2): ничья, отступление, условия и факты — в «что может изменить»
+        lines = [head, f"<i>{' · '.join(x for x in sub if x)}</i>", *_status_lines(v), f"❓ <i>{esc(v.title_text)}</i>", "",
+                 md_to_tg(short)]
         if cut:
             lines += ["", "<i>Целиком — «📖 Полный ответ» или в отчёте.</i>"]
         a = v.agreement
@@ -1414,16 +1435,16 @@ class CouncilBot:
             lines.append(f"🧩 Из других вариантов: {esc(v.ideas_line)}")
         if v.is_research:
             lines.append(f"🔬 {esc(v.kcu_line)}" + (f"\n🔎 {esc(v.ledger_line)}" if v.ledger_line else ""))
-        if v.deviation_line:
+        if v.deviation_line and not dec:
             lines.append(f"⚖️ {esc(v.deviation_line[:400])}")
-        if v.tie_line:
+        if v.tie_line and not dec:
             lines.append(f"🤝 {esc(v.tie_line)}")
-        if v.excluded_leader_line:  # обязательные условия (аудит 13.12, Г1)
+        if v.excluded_leader_line and not dec:  # обязательные условия (аудит 13.12, Г1)
             lines.append(f"🚫 {esc(v.excluded_leader_line[:400])}")
-        if v.conditional_line:
+        if v.conditional_line and not dec:
             lines.append(f"❗ Выбор условный. {esc(v.conditional_line[:400])}")
         kind, text = v.winner_facts_line
-        if text and (kind or "не проверены" in text):
+        if text and (kind or "не проверены" in text) and not dec:
             lines.append(f"🔎 {esc(text[:400])}")
         if v.ballot_flags:
             lines.append(f"⚠️ Бюллетеней против общего мнения: {len(v.ballot_flags)}. {esc(v.robust_note)}")

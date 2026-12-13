@@ -91,7 +91,9 @@ def test_all_samples_build_in_every_format(tmp_path):
         res = arc.build(name, all_reports(), data=samples.SAMPLES[name]())
         assert not [k for k, x in res.items() if str(x).startswith("ошибка")], res
     text = (tmp_path / "03-nichya-i-sboi.md").read_text()
-    assert "Ничья за первое место" in text and "Председатель выбрал не лидера" in render_html(View(samples.tie_deviation(), "x"))
+    # отступление председателя — в статусе итога (этап Г2): решение предварительное, держится на его возражении
+    html = render_html(View(samples.tie_deviation(), "x"))
+    assert "Ничья за первое место" in text and "вопреки голосам" in html and "предварительный результат" in html
     assert re.search(r"Уточнение к заседанию «Как назвать кофейню", (tmp_path / "06-utochnenie.md").read_text())
 
 

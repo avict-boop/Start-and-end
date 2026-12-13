@@ -1099,17 +1099,24 @@ class Council:
         from .modes import creative, debate, evaluate, quick
         common = {"criteria": criteria, "context": context, "followup_of": followup_of, "started": started, "t0": t0}
         if mode == "research":
-            return await self._run_research(question, **common)
-        if mode == "selection":
+            res = await self._run_research(question, **common)
+        elif mode == "selection":
             from .modes import selection
-            return await selection.run(self, question, **common)
-        if mode == "evaluate":
-            return await evaluate.run(self, question, options=options or [], **common)
-        if mode == "quick":
-            return await quick.run(self, question, **common)
-        if mode == "creative":
-            return await creative.run(self, question, **common)
-        return await debate.run(self, question, rounds=rounds, **common)
+            res = await selection.run(self, question, **common)
+        elif mode == "evaluate":
+            res = await evaluate.run(self, question, options=options or [], **common)
+        elif mode == "quick":
+            res = await quick.run(self, question, **common)
+        elif mode == "creative":
+            res = await creative.run(self, question, **common)
+        else:
+            res = await debate.run(self, question, rounds=rounds, **common)
+        # экран решения (этап Г2): статус итога, допуск, что может изменить выбор — из того же словаря, что в архиве
+        from .decision import summarize
+        dec = summarize(res.to_dict())
+        if dec:
+            self._emit("decision", **dec)
+        return res
 
     # ------------------------------------------------------------------ режим «Исследование» — council/modes/research.py
 

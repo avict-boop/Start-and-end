@@ -870,8 +870,31 @@ class _Report:
         _toc(self.doc, entries)
 
     def callouts(self, decision: bool = False) -> None:
-        for kind, title, text in (self.v.decision_callouts if decision else self.v.callouts):
+        for kind, title, text in self.v.shown_callouts(decision):
             self.callout(title, text, kind or "warn")
+
+    def status(self) -> None:
+        """Статус итога и что может изменить выбор (этап Г2) — над решением."""
+        kind, title, ev = self.v.decision_status
+        if title:
+            self.callout(title, "".join(f"{r}\n" for r in self.v.decision_reasons) + (f"{ev}.\n" if ev else "")
+                         + "Что может изменить выбор:\n"
+                         + "\n".join(f"• {x}" for x in self.v.decision_changes), kind)
+
+    def admission(self) -> None:
+        rows = self.v.decision_rows
+        if not rows:
+            return
+        self.h("Допуск вариантов", 2)
+        _small(self.doc.add_paragraph(), "Допущен — все обязательные условия выполнены; на уточнении — что-то не "
+               "подтверждено; исключён — установлено нарушение.", MUTED, 9)
+        t = _table(self.doc, 1, 4)
+        for j, h in enumerate(["#", "Вариант", "Допуск", "Почему"]):
+            t.rows[0].cells[j].text = h
+        for r in rows:
+            cells = t.add_row().cells
+            for j, k in enumerate(("place", "name", "status", "why")):
+                cells[j].text = str(r[k])
 
     def decision(self) -> None:
         v = self.v
@@ -879,6 +902,7 @@ class _Report:
         r = h.add_run("◆  ")
         r.font.color.rgb = RGBColor.from_string(self.theme["dec"])
         h.add_run("Итог исследования" if v.is_research else "Итог отбора" if v.is_selection else "Решение совета")
+        self.status()
         self.callouts()
         c = v.decision_card
         if c:
@@ -889,6 +913,7 @@ class _Report:
                     parts.append(f"{t}: " + "; ".join(c[k]))
             self.callout("Карточка решения", "\n".join(p for p in parts if p))
         add_markdown(self.doc, v.verdict.get("final_answer", ""), heading_shift=2)
+        self.admission()
 
     def rationale(self) -> None:
         vd = self.v.verdict
@@ -1444,6 +1469,7 @@ def render_decision_docx(view: View) -> bytes:
     v = view
     rep = _Report(v, "decision")
     rep.masthead()
+    rep.status()
     rep.callouts(decision=True)
     add_markdown(rep.doc, v.verdict.get("final_answer", ""), heading_shift=2)
     n = len(v.members)

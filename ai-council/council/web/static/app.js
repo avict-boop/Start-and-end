@@ -1656,6 +1656,9 @@ function apply(s, ev) {
     case "conditions":  // обязательные условия по вариантам: да / нет / неизвестно / спорно
       s.conditions = { items: ev.items || [], options: ev.options || {} };
       break;
+    case "decision":  // экран решения: статус итога, допуск, что может изменить выбор (council/decision.py)
+      s.decision = ev;
+      break;
     case "tally":
       s.tally = ev.rows;
       s.agreement = ev.agreement || null;
@@ -2316,6 +2319,46 @@ const AGREE_HINT = {
   low: "мнения совета разошлись — относитесь к решению осторожно и посмотрите особые мнения",
 };
 
+// экран решения (этап Г2, council/decision.py): статус итога, что может изменить выбор, допуск вариантов
+const DEC_KIND = { final: "ok", preliminary: "warn", none_fit: "bad", unfinished: "bad" };
+const DEC_ROW = { eligible: "ok", pending: "warn", excluded: "bad", open: "plain" };
+function renderDecision(s) {
+  const box = $("vDecision");
+  const d = s.decision && s.decision.status ? s.decision : null;
+  box.hidden = !d;
+  if (!d) { box.innerHTML = ""; return null; }
+  const e = d.evidence || {};
+  const ev = [];
+  if (d.kind === "council") {
+    if (e.voters) ev.push(`голосовали ${e.voters} ${plural(e.voters, "судья", "судьи", "судей")}`
+      + (e.models && e.models !== e.voters ? ` (${e.models} ${plural(e.models, "модель", "модели", "моделей")})` : ""));
+    const pr = e.pair, [a, b] = e.pair_labels || [];
+    if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}: ${pr.a}–${pr.b}`
+      : `${a} и ${b} напрямую никто не сравнил`);
+  } else if (e.objects) ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
+  if (d.scope) ev.push(d.scope);
+  const rows = d.rows || [];
+  const cnt = (k) => rows.filter((r) => r.status === k).length;
+  const sum = d.conditions
+    ? [`допущено ${cnt("eligible")}`, cnt("pending") ? `на уточнении ${cnt("pending")}` : "", cnt("excluded") ? `исключено ${cnt("excluded")}` : ""].filter(Boolean).join(" · ")
+    : "обязательных условий нет — допущены все";
+  const changes = d.changes || [];
+  const name = (r) => d.kind === "council" ? `${r.label}${r.title ? ` «${r.title}»` : ""}` : (r.title || r.label);
+  box.className = `dscr ${DEC_KIND[d.status] || "warn"}`;
+  box.innerHTML = `<div class="dscr-label">${esc(d.title)}</div>`
+    + ((d.reasons || []).length ? `<ul>${d.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
+    + (ev.length ? `<div class="dscr-ev muted small">${esc(ev.join(" · ").replace(/^./, (c) => c.toUpperCase()))}</div>` : "")
+    + `<div class="dscr-h">Что может изменить выбор</div>`
+    + (changes.length ? `<ul>${changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>`
+      : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают." : "—"}</div>`)
+    + (rows.length ? `<details class="dscr-rows"><summary>Допуск вариантов <span class="muted small">· ${esc(sum)}</span></summary><ol>`
+      + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
+        + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">— решение</span>` : ""}`
+        + ((r.issues || []).length ? `<div class="why">${r.issues.map(esc).join("<br>")}</div>` : "") + `</li>`).join("")
+      + `</ol></details>` : "");
+  return d;
+}
+
 function renderVerdict(s) {
   const v = s.verdict;
   $("verdictSec").hidden = !v;
@@ -2379,13 +2422,16 @@ function renderVerdict(s) {
 
   const warns = [];
   if (s.agreement && s.agreement.level === "low") warns.push(`Мнения совета разошлись (τ = ${s.agreement.tau.toFixed(2)}): ${AGREE_HINT.low}.`);
-  if (deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
-  if (unfinished) warns.push(`Председатель не ответил — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
-  if (tie) warns.push(`Варианты ${coLead.join(", ")} набрали одинаково — по голосам их не различить${coLead.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
-  if (excl.includes(voteLead) && okLead && v.acceptable !== false) warns.push(`Лидер голосования ${voteLead} нарушает обязательное условие (${condIssues(copts[voteLead])}) — решение выбирается из подходящих; лучший из них по голосам — ${okLead}.`);
-  if (conditional) warns.push(`Выбор условный: у варианта ${v.winner} не подтверждено ${condIssues(wc)}. Прежде чем действовать, проверьте это.`);
-  if (wfRefuted.length) warns.push(`Вариант ${v.winner} проверен уже после итога (председатель выбрал его не из проверенных лидеров), и проверка опровергла: ${wfRefuted.slice(0, 3).join("; ")}. Председатель этого не видел.`);
-  else if (wfMissing) warns.push(`Проверялись факты лидеров голосования (${Object.keys(facts).join(", ")}); у выбранного варианта ${v.winner} факты не проверены.`);
+  // экран решения (этап Г2) уже говорит о статусе итога, допуске, ничьей, отступлении и фактах — без повторов
+  const dec = renderDecision(s);
+  if (dec && (dec.status === "unfinished" || dec.status === "none_fit" || (dec.leader || []).length > 1)) $("vTitle").textContent = dec.head;
+  if (!dec && deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
+  if (!dec && unfinished) warns.push(`Председатель не ответил — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
+  if (!dec && tie) warns.push(`Варианты ${coLead.join(", ")} набрали одинаково — по голосам их не различить${coLead.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
+  if (!dec && excl.includes(voteLead) && okLead && v.acceptable !== false) warns.push(`Лидер голосования ${voteLead} нарушает обязательное условие (${condIssues(copts[voteLead])}) — решение выбирается из подходящих; лучший из них по голосам — ${okLead}.`);
+  if (!dec && conditional) warns.push(`Выбор условный: у варианта ${v.winner} не подтверждено ${condIssues(wc)}. Прежде чем действовать, проверьте это.`);
+  if (!dec && wfRefuted.length) warns.push(`Вариант ${v.winner} проверен уже после итога (председатель выбрал его не из проверенных лидеров), и проверка опровергла: ${wfRefuted.slice(0, 3).join("; ")}. Председатель этого не видел.`);
+  else if (!dec && wfMissing) warns.push(`Проверялись факты лидеров голосования (${Object.keys(facts).join(", ")}); у выбранного варианта ${v.winner} факты не проверены.`);
   $("vAgreeWarn").hidden = !warns.length;
   $("vAgreeWarn").innerHTML = warns.map(esc).join("<br>");
   const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"

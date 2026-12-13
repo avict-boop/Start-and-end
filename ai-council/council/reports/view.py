@@ -441,6 +441,85 @@ class View:
             out.append((kind, "Факты выбранного варианта", text))
         return out
 
+    # ------------------------------------------------------------ экран решения (этап Г2)
+
+    @property
+    def decision_screen(self) -> dict[str, Any]:
+        """Статус итога, допуск вариантов и что может изменить выбор — та же структура, что на сайте и в боте."""
+        if "_decision" not in self.__dict__:
+            from ..decision import summarize
+            self.__dict__["_decision"] = summarize(self.d)
+        return self.__dict__["_decision"]
+
+    @property
+    def decision_status(self) -> tuple[str, str, str]:
+        """(вид для оформления: info | warn | bad, «Статус итога: …», судьи и прямые сравнения) или пустые строки."""
+        d = self.decision_screen
+        if not d:
+            return "", "", ""
+        e = d.get("evidence") or {}
+        ev = []
+        if d.get("kind") == "council":
+            if e.get("voters"):
+                ev.append(f"голосовали {e['voters']} {_plural(e['voters'], 'судья', 'судьи', 'судей')}"
+                          + (f" ({e['models']} {_plural(e['models'], 'модель', 'модели', 'моделей')})"
+                             if e.get("models") and e["models"] != e["voters"] else ""))
+            pr, ab = e.get("pair"), e.get("pair_labels") or []
+            if pr and len(ab) == 2:
+                ev.append(f"{ab[0]} и {ab[1]} напрямую сравнили {pr['n']} {_plural(pr['n'], 'судья', 'судьи', 'судей')}: "
+                          f"{pr['a']}–{pr['b']}" if pr["n"] else f"{ab[0]} и {ab[1]} напрямую никто не сравнил")
+        elif e.get("objects"):
+            ev.append(f"в ранге {e['objects']} {_plural(e['objects'], 'объект', 'объекта', 'объектов')}")
+        if d.get("scope"):
+            ev.append(d["scope"])
+        kind = {"final": "info", "preliminary": "warn", "none_fit": "bad", "unfinished": "bad"}[d["status"]]
+        text = " · ".join(ev)
+        return kind, f"Статус итога: {d['title'].lower()}", text[:1].upper() + text[1:]
+
+    @property
+    def decision_reasons(self) -> list[str]:
+        """Почему итог не окончательный — без того, что уже сказано предупреждениями «итог не завершён» и
+        «ни один вариант не подходит»."""
+        d = self.decision_screen
+        rej = set(self.unacceptable or [])
+        return [r for r in (d.get("reasons") or []) if r not in rej
+                and not (self.unfinished_line and r.startswith("Председатель не ответил"))] if d else []
+
+    @property
+    def decision_changes(self) -> list[str]:
+        d = self.decision_screen
+        if not d:
+            return []
+        out = [c["text"] for c in d.get("changes") or []]
+        if not out and d.get("status") == "final":
+            out = ["Ничего существенного: условия у решения подтверждены, голоса его различают."]
+        return out
+
+    @property
+    def decision_rows(self) -> list[dict[str, Any]]:
+        """Таблица допуска — только когда есть обязательные условия (без них допущены все)."""
+        d = self.decision_screen
+        if not d or not d.get("conditions"):
+            return []
+        council = d.get("kind") == "council"
+        return [{"place": r.get("place"), "name": (f"{r['label']} «{r['title']}»" if council and r.get("title") else
+                                                   r.get("title") or r["label"]),
+                 "status": r["status_ru"] + (" — решение" if r.get("winner") else ""),
+                 "why": "; ".join(r.get("issues") or []) or "—"} for r in d.get("rows") or []]
+
+    # то, что экран решения (Г2) уже говорит в причинах и «что может изменить выбор», — в отчётах не повторяется
+    SHOWN_BY_DECISION = {"excluded_leader": "Лидер голосования нарушает обязательное условие",
+                         "conditional": "Выбор условный", "tie": "Ничья за первое место",
+                         "deviation": "Председатель выбрал не лидера голосования",
+                         "winner_facts": "Факты выбранного варианта"}
+
+    def shown_callouts(self, decision: bool = False) -> list[tuple[str, str, str]]:
+        """Предупреждения для отчётов: без тех, что уже есть на экране решения."""
+        out = self.decision_callouts if decision else self.callouts
+        covered = {self.SHOWN_BY_DECISION[k] for k in (self.decision_screen or {}).get("covers") or []
+                   if k in self.SHOWN_BY_DECISION}
+        return [x for x in out if x[1] not in covered]
+
     @property
     def decision_callouts(self) -> list[tuple[str, str, str]]:
         """Те же предупреждения для «только решения»: там нет разделов — ссылка на полный отчёт."""

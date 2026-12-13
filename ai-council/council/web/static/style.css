@@ -1187,3 +1187,21 @@ details[open] > summary .params-edit { visibility: hidden; }
 .sel-dos-name { display: flex; flex-direction: column; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
 .sel-dos-body { padding: 0 0 .6rem 1.8rem; overflow-wrap: anywhere; }
 .sel-dos-body p { margin: .3rem 0; }
+
+/* экран решения (этап Г2): статус итога, что может изменить выбор, допуск вариантов */
+.dscr { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: var(--radius-sm); padding: .7rem .9rem; margin: .2rem 0 .8rem; background: var(--surface-2); overflow-wrap: anywhere; }
+.dscr.ok { border-left-color: var(--ok); }
+.dscr.bad { border-left-color: var(--bad); }
+.dscr-label { font-size: .78rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--warn); }
+.dscr.ok .dscr-label { color: var(--ok); }
+.dscr.bad .dscr-label { color: var(--bad); }
+.dscr ul { margin: .35rem 0 0; padding-left: 1.1rem; }
+.dscr li { margin: .2rem 0; }
+.dscr-ev { margin-top: .4rem; }
+.dscr-h { font-weight: 600; margin-top: .7rem; font-size: .95rem; }
+.dscr-rows { margin-top: .7rem; }
+.dscr-rows summary { cursor: pointer; font-weight: 600; font-size: .95rem; min-height: 32px; }
+.dscr-rows ol { list-style: none; padding: 0; margin: .3rem 0 0; }
+.dscr-rows li { padding: .4rem 0; border-top: 1px solid var(--line); margin: 0; }
+.dscr-rows .why { color: var(--muted); font-size: .85rem; margin-top: .15rem; }
+.dscr-rows .win { color: var(--ok); font-weight: 600; }
