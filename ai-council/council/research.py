@@ -1197,15 +1197,45 @@ def mentions(obj_keys: list[str], text: str) -> bool:
     return any(k in low for k in obj_keys)
 
 
+ObjectIndex = dict[str, tuple[list[str], bool, frozenset[str]]]
+
+
+def object_index(objects: list[str]) -> ObjectIndex:
+    """Признаки каждого объекта среди перечисленных в задании (аудит 13.12, R05): отличительные — слова, которых нет
+    у других объектов списка («Alpha West» и «Alpha East» — «west» и «east», а не общее «alpha»: иначе факт об одном
+    засчитывался обоим). Если своих слов у объекта нет («Alpha» рядом с «Alpha West») — нужны все его признаки.
+    Значение: (признаки для поиска, свои ли они, все признаки)."""
+    keys = {o: object_keys(o) for o in dict.fromkeys(str(x) for x in objects)}
+    count: dict[str, int] = {}
+    for ks in keys.values():
+        for k in set(ks):
+            count[k] = count.get(k, 0) + 1
+    out: ObjectIndex = {}
+    for o, ks in keys.items():
+        own = [k for k in ks if count[k] == 1]
+        out[o] = (own or ks, bool(own), frozenset(ks))
+    return out
+
+
+def objects_in(text: str, index: ObjectIndex, obj: str = "") -> list[str]:
+    """Какие объекты списка названы в утверждении. Объект, к которому утверждение отнесено при отборе («object»), —
+    главный: тогда только он."""
+    if obj and obj in index:
+        return [obj]
+    low = text.lower()
+    hit = [o for o, (ks, own, _) in index.items()
+           if ks and (any(k in low for k in ks) if own else all(k in low for k in ks))]
+    # объект без своих слов («Alpha») не засчитывается, если утверждение — о более полном («Alpha West»)
+    return [o for o in hit if index[o][1] or not any(x != o and index[x][2] > index[o][2] for x in hit)]
+
+
 def missing_objects(p: Any, objects: list[str]) -> list[str]:
     """Объекты задания, о которых в утверждениях варианта ничего нет."""
-    texts = [f"{c.text} {getattr(c, 'entity', '')}" for c in getattr(p, "claims", None) or []]
-    out = []
-    for obj in objects:
-        ks = object_keys(obj)
-        if ks and not any(mentions(ks, t) for t in texts):
-            out.append(obj)
-    return out
+    idx = object_index(objects)
+    have: set[str] = set()
+    for c in getattr(p, "claims", None) or []:
+        have.update(objects_in(f"{c.text} {getattr(c, 'entity', '')}", idx))
+    return [o for o, (ks, _, _) in idx.items() if ks and o not in have]
 
 
 def check_objects(p: Any, objects: list[str], facts: int, max_claims: int) -> Any:
@@ -1296,15 +1326,20 @@ def prepare_claims(proposals: dict[str, ResearchProposal], critiques: dict[str, 
         if c["id"] not in seen and len(out) < limit:
             out.append(c)
             seen.add(c["id"])
-    if objects:  # сначала каждый объект задания — по facts_per_object разных фактов
-        for obj in objects:
-            ks = object_keys(obj)
-            if not ks:
-                continue
-            for c in [c for c in pool if c["id"] not in seen and mentions(ks, f"{c['text']} {c.get('entity', '')}")][
-                    :facts_per_object]:
-                c["object"] = obj
-                take(c)
+    if objects:
+        # сначала каждый объект задания: по одному факту на каждый, затем вторые и так до facts_per_object — при
+        # нехватке лимита проверку получают все объекты, а не первые по списку (аудит 13.12, R06)
+        idx = object_index(objects)
+        cands: dict[str, list[dict[str, Any]]] = {o: [] for o in idx}
+        for c in pool:
+            for o in objects_in(f"{c['text']} {c.get('entity', '')}", idx, c.get("object", "")):
+                cands[o].append(c)
+        for _ in range(facts_per_object):
+            for o, lst in cands.items():
+                c = next((c for c in lst if c["id"] not in seen), None)
+                if c:
+                    c["object"] = c.get("object") or o
+                    take(c)
     if coverage_first:
         for q in [f"Q{i}" for i in range(1, n_subq + 1)]:  # по утверждению на подвопрос
             c = next((c for c in pool if q in c["subquestions"] and c["id"] not in seen), None)
@@ -1320,17 +1355,25 @@ def prepare_claims(proposals: dict[str, ResearchProposal], critiques: dict[str, 
     return out, deferred
 
 
+UNSEARCHED = {"search_unavailable", "not_checked"}  # поиск по утверждению не состоялся
+
+
 def object_coverage(objects: list[str], ledger: dict[str, Any]) -> dict[str, Any]:
-    """Охват объектов задания проверкой по источникам: о каких объектах есть проверенные утверждения, о каких — нет."""
+    """Охват объектов задания проверкой по источникам (аудит 13.12, R05/R20): sent — о скольких объектах есть
+    утверждения в реестре, checked — по скольким поиск действительно ответил (не «поиск недоступен», не «не
+    проверялось»), confirmed — сколько подтверждены. missing — объекты без проверенных утверждений (о них нет
+    утверждений или поиск не состоялся); unanswered — из них те, по которым поиск не ответил."""
     claims = [c for c in ledger.get("claims", []) if not c.get("duplicate_of")]
-    checked, confirmed, missing = [], [], []
-    for obj in objects:
-        ks = object_keys(obj)
-        mine = [c for c in claims if mentions(ks, f"{c.get('text', '')} {c.get('entity', '')}")] if ks else []
-        (checked if mine else missing).append(obj)
-        if any(c.get("status") == "confirmed" for c in mine):
-            confirmed.append(obj)
-    return {"total": len(objects), "checked": len(checked), "confirmed": len(confirmed), "missing": missing}
+    idx = object_index(objects)
+    mine: dict[str, list[dict[str, Any]]] = {o: [] for o in idx}
+    for c in claims:
+        for o in objects_in(f"{c.get('text', '')} {c.get('entity', '')}", idx, str(c.get("object") or "")):
+            mine[o].append(c)
+    checked = [o for o, cs in mine.items() if any(c.get("status") not in UNSEARCHED for c in cs)]
+    confirmed = [o for o, cs in mine.items() if any(c.get("status") == "confirmed" for c in cs)]
+    missing = [o for o in idx if o not in checked]
+    return {"total": len(idx), "sent": sum(1 for cs in mine.values() if cs), "checked": len(checked),
+            "confirmed": len(confirmed), "missing": missing, "unanswered": [o for o in missing if mine[o]]}
 
 
 _LEAD_URL_RE = re.compile(r"https?://[^\s\]\)>\"'<,;]+")
@@ -1745,8 +1788,107 @@ class Conflicts(BaseModel):
         return v if isinstance(v, list) else []
 
 
-def conflicts_prompt(parts: list[tuple[int, dict[str, Any]]], max_rows: int = 300) -> str:
-    rows = inherited_rows(parts)[:max_rows]
+_CONF_WORD_RE = re.compile(r"[a-zа-яё\u4e00-\u9fff][a-zа-яё0-9\u4e00-\u9fff\-]{3,}", re.I)
+_CONF_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _conf_tokens(c: dict[str, Any]) -> set[str]:
+    """Предмет утверждения для поиска пар: основы слов (первые 5 букв — «рынка» и «рынок» сходятся), годы, объект."""
+    text = f"{c.get('text', '')} {c.get('entity', '')}".lower()
+    toks = {w[:5] for w in _CONF_WORD_RE.findall(text) if not w[:1].isdigit()}
+    toks |= {f"y{y}" for y in _CONF_YEAR_RE.findall(text)}
+    if c.get("object"):
+        toks.add("obj:" + str(c["object"]).lower())
+    return toks
+
+
+def conflict_batches(parts: list[tuple[int, dict[str, Any]]], max_rows: int = 300, max_batches: int = 3
+                     ) -> tuple[list[list[tuple[str, int, dict[str, Any]]]], dict[str, Any]]:
+    """Что сравнивать в поиске противоречий между частями (аудит 13.12, R13): помещается в один запрос — все
+    утверждения всех частей; не помещается — сначала группы по предмету: утверждения РАЗНЫХ частей с общими основами
+    слов (не меньше двух, без слишком частых — «компания», «рынок» у всех) или одним объектом; у кого пары в других
+    частях нет, противоречить некому. Группы целиком упаковываются в запросы по max_rows, не больше max_batches;
+    что не поместилось — в охвате («left»), а не отрезано молча, как раньше пятая часть сводки."""
+    rows = inherited_rows(parts)
+    scope = {"claims": len(rows), "parts": len({n for _, n, _ in rows}), "compared": 0, "no_pair": 0, "left": 0,
+             "batches": 0, "grouped": False}
+    if len(rows) <= max_rows:
+        scope.update(compared=len(rows), batches=1 if rows else 0)
+        return ([rows] if rows else []), scope
+    toks = [_conf_tokens(c) for _, _, c in rows]
+    df: dict[str, int] = {}
+    for t in toks:
+        for w in t:
+            df[w] = df.get(w, 0) + 1
+    common = {w for w, k in df.items() if k > max(3, len(rows) // 5) and not w.startswith(("y", "obj:"))}
+    toks = [t - common for t in toks]
+    parent = list(range(len(rows)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    by_tok: dict[str, list[int]] = {}
+    for i, t in enumerate(toks):
+        for w in t:
+            by_tok.setdefault(w, []).append(i)
+    for i, t in enumerate(toks):  # пара — из другой части, общих основ ≥ 2 (или тот же объект)
+        cand: dict[int, int] = {}
+        for w in t:
+            for j in by_tok[w]:
+                if j > i and rows[j][1] != rows[i][1]:
+                    cand[j] = cand.get(j, 0) + (2 if w.startswith("obj:") else 1)
+        for j, k in cand.items():
+            if k >= 2:
+                parent[find(j)] = find(i)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(rows)):
+        groups.setdefault(find(i), []).append(i)
+    multi = [g for g in groups.values() if len({rows[i][1] for i in g}) > 1]
+    multi.sort(key=lambda g: -len(g))
+    in_groups = {i for g in multi for i in g}
+    scope["no_pair"] = len(rows) - len(in_groups)
+    scope["grouped"] = True
+    batches: list[list[tuple[str, int, dict[str, Any]]]] = []
+    cur: list[tuple[str, int, dict[str, Any]]] = []
+    for g in multi:
+        items = [rows[i] for i in sorted(g)]
+        while items:  # большая группа — кусками по max_rows
+            room = max_rows - len(cur)
+            if room <= 0 or (len(items) <= max_rows and len(items) > room):
+                if cur:
+                    batches.append(cur)
+                cur = []
+                room = max_rows
+            take, items = items[:room], items[room:]
+            cur += take
+    # без явной пары — тоже в сравнение, пока есть место, по очереди из частей: ни одна часть не выпадает целиком
+    by_part: dict[int, list[tuple[str, int, dict[str, Any]]]] = {}
+    for i, r in enumerate(rows):
+        if i not in in_groups:
+            by_part.setdefault(r[1], []).append(r)
+    rest: list[tuple[str, int, dict[str, Any]]] = []
+    while any(by_part.values()):
+        for n in sorted(by_part):
+            if by_part[n]:
+                rest.append(by_part[n].pop(0))
+    for r in rest:
+        if len(cur) >= max_rows:
+            batches.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        batches.append(cur)
+    kept = batches[:max_batches]
+    scope.update(batches=len(kept), compared=sum(len(b) for b in kept),
+                 left=sum(len(b) for b in batches[max_batches:]))
+    return kept, scope
+
+
+def conflicts_prompt(parts: list[tuple[int, dict[str, Any]]], max_rows: int = 300,
+                     rows: list[tuple[str, int, dict[str, Any]]] | None = None) -> str:
+    rows = inherited_rows(parts)[:max_rows] if rows is None else rows
     listed = "\n".join(f"- {cid} [{c.get('status', '')}]: {str(c['text'])[:220]}" for cid, _, c in rows)
     return f"""Below are checked claims from several parts of one research series (each part checked its own
 objects; P1-…, P2-… is the part number). Find claims from DIFFERENT parts that cannot both be true: the same subject
@@ -1761,19 +1903,24 @@ Reply with ONE JSON object, at most 10 conflicts, each with the ids involved and
 Empty list if there are none."""
 
 
-def conflict_claims(conflicts: list[Conflict], parts: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
+def conflict_claims(conflicts: list[Conflict], parts: list[tuple[int, dict[str, Any]]], limit: int = 10
+                    ) -> list[dict[str, Any]]:
     """Противоречие между частями — утверждение для поиска: какое из значений верно."""
     texts = {cid: c["text"] for cid, _, c in inherited_rows(parts)}
     out = []
+    seen: set[frozenset[str]] = set()
     for c in conflicts:
         ids = [i for i in dict.fromkeys(c.ids) if i in texts]
         if len(ids) < 2 or len({i.split("-", 1)[0] for i in ids}) < 2:  # только между разными частями
             continue
+        if frozenset(ids) in seen:  # то же противоречие из двух запросов — один раз
+            continue
+        seen.add(frozenset(ids))
         k = len(out) + 1
         text = (f"{c.question.strip() or 'Какое из значений верно?'} — в частях серии расходится: "
                 + "; ".join(f"«{texts[i][:160]}» ({i})" for i in ids))
         out.append(summary_claim(f"X-C{k}", text, "X", conflict_of=ids, critical=True))  # нужна страница, не фрагмент
-    return out[:10]
+    return out[:limit]
 
 
 def merge_inherited(ledger: dict[str, Any] | None, parts: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:

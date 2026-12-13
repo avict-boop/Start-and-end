@@ -43,7 +43,7 @@ class SplitPlan(BaseModel):
             t = t.strip()
             if t and t not in out:
                 out.append(t[:200])
-        return out[:MAX_OBJECTS]
+        return out[:5000]  # предел объектов — в plan(): лишнее не теряется молча, а называется (аудит 13.12, R13)
 
 
 class Missing(BaseModel):
@@ -136,12 +136,55 @@ _ROW_RE = re.compile(r"^\|\s*(\d{1,3})\s*\|\s*([^|]{3,})\|", re.M)
 _ITEM_RE = re.compile(r"^\s*(?:\d{1,3}[.)]|[-*•])\s+(.{3,160})$", re.M)
 
 
-def heuristic_objects(task: str) -> list[str]:
-    """Без модели (демо, сбой): строки нумерованной таблицы «| 1 | Компания |», иначе пункты списка."""
+def table_rows(task: str) -> list[str]:
+    """Все строки нумерованной таблицы задания «| 1 | Компания |» — эталон для сверки разбиения, без предела."""
     rows = [m.group(2).strip() for m in _ROW_RE.finditer(task)]
-    if len(rows) >= 2:
-        return list(dict.fromkeys(rows))[:200]
-    return []
+    return list(dict.fromkeys(rows)) if len(rows) >= 2 else []
+
+
+def heuristic_objects(task: str) -> list[str]:
+    """Без модели (демо, сбой): строки нумерованной таблицы «| 1 | Компания |», иначе пункты списка. Не больше
+    MAX_OBJECTS (раньше — 200, и строки 201–300 пропадали молча, а проверка разбиения писала «всё распределено»)."""
+    return table_rows(task)[:MAX_OBJECTS]
+
+
+def source_check(task: str, objects: list[str]) -> dict[str, Any]:
+    """Сверка списка объектов с исходными строками таблицы задания (а не с уже сокращённым списком): каких строк
+    в списке нет. Пустая таблица — сверять не с чем."""
+    rows = table_rows(task)
+    have = {_norm(o) for o in objects}
+    lost = [r for r in rows if _norm(r) not in have]
+    return {"source_rows": len(rows), "unlisted": lost}
+
+
+def table_is_list(task: str, objects: list[str]) -> bool:
+    """Таблица задания — именно список объектов: из неё взята хотя бы половина объектов списка (иначе это может быть
+    таблица критериев или цен — её строки не объекты)."""
+    rows = {_norm(r) for r in table_rows(task)}
+    return bool(rows) and (not objects or sum(_norm(o) in rows for o in objects) * 2 >= len(objects))
+
+
+def table_unlisted(task: str, objects: list[str]) -> list[str]:
+    """Строки таблицы задания, которых нет в списке объектов (сверка с исходными строками, R13) — если таблица и есть
+    список объектов."""
+    return source_check(task, objects)["unlisted"] if objects and table_is_list(task, objects) else []
+
+
+def cap_objects(objects: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Предел серии: больше MAX_OBJECTS не держим без потерь — лишние названы и видны до запуска, а не отрезаны
+    молча. → (оставленные, не вошедшие, заметки)."""
+    over = objects[MAX_OBJECTS:]
+    notes = [f"объектов {len(objects)} — больше {MAX_OBJECTS}: {len(over)} в серию не вошли (с «{over[0]}»); "
+             "разбейте задание на две серии"] if over else []
+    return objects[:MAX_OBJECTS], over, notes
+
+
+def lost_rows(task: str, groups: list[list[str]], listed: list[str]) -> dict[str, Any]:
+    """Сверка готового разбиения с исходными строками таблицы: строка не попала ни в одну часть (или осталась за
+    пределом серии) — разбиение не «в порядке». listed — объекты, перечисленные моделью (пусто — взяты из таблицы)."""
+    placed = {_norm(o) for g in groups for o in g}
+    lost = [r for r in table_rows(task) if _norm(r) not in placed] if table_is_list(task, listed) else []
+    return {"lost_rows": len(lost), "lost_examples": lost[:20]}
 
 
 def _norm(s: str) -> str:
@@ -285,9 +328,14 @@ async def plan(task: str, client: Any, model: str | None, *, per_part: int = 8, 
             p = SplitPlan.model_validate(parse_json(comp.text))
         except Exception as e:  # noqa: BLE001 — модель не ответила: разбиваем по правилам
             notes.append(f"модель не ответила ({type(e).__name__}) — объекты найдены по таблице задания")
-    objects = p.objects or heuristic_objects(task)
+    objects = p.objects or table_rows(task)
     if not p.objects and objects and not notes:
         notes.append("объекты найдены по нумерованной таблице задания")
+    # строки таблицы задания, которых модель не перечислила, — в список (сверка с исходными строками, R13)
+    unlisted = table_unlisted(task, p.objects)
+    if unlisted:
+        objects = objects + unlisted
+        notes.append(f"модель не перечислила {len(unlisted)} строк таблицы задания — добавлены по таблице")
     added: list[str] = []
     if objects and model and client is not None:  # вторая модель: каких объектов задания нет в списке
         try:
@@ -299,12 +347,16 @@ async def plan(task: str, client: Any, model: str | None, *, per_part: int = 8, 
         except Exception:  # noqa: BLE001
             notes.append("проверка второй моделью не удалась")
     facts = max(1, min(int(p.facts_per_object or facts), 5))
+    objects, over, capped = cap_objects(objects)
+    notes += capped
     # то же правило, что у председателя: иначе советник сказал бы «делить не нужно», а председатель разбил бы
     need = need_split(len(objects), per_part)
+    source = {"source_rows": len(table_rows(task)), "table_added": unlisted, "over_limit": len(over),
+              "over_examples": over[:20]}
     if not objects:
         return {"objects": [], "need_split": False, "facts_per_object": facts, "parts": [], "notes": notes,
                 "reason": p.reason or "в задании нет списка объектов — делить нечего: совет ищет объекты сам",
-                "checks": {"ok": True, "missing": [], "twice": [], "extra": [], "audit_added": []}}
+                "checks": {"ok": True, "missing": [], "twice": [], "extra": [], "audit_added": [], **source}}
     if need:
         raw = [[o for o in g.objects] for g in p.groups] or SR.chunk(objects, per_part)
         groups, fixes = fix_groups(objects, raw, per_part)
@@ -314,7 +366,9 @@ async def plan(task: str, client: Any, model: str | None, *, per_part: int = 8, 
         notes += big
     else:
         groups, titles = [objects], ["Всё задание"]
+    lost = lost_rows(task, groups, p.objects)
     check = SR.check_split(objects, groups)
+    check = {**check, "ok": check["ok"] and not lost["lost_rows"], **lost}
     parts = build_parts(task, groups, titles, facts, base_checks, base_claims)
     auto = (f"{len(objects)} объектов — больше, чем «объектов в части» ({per_part}): так каждая часть проверяется глубже"
             if need else f"{len(objects)} объектов — не больше {per_part}: задание помещается в одно заседание")
@@ -323,7 +377,7 @@ async def plan(task: str, client: Any, model: str | None, *, per_part: int = 8, 
         notes = [n for n in notes if "не распределила" not in n] + [
             "объекты, найденные второй проверкой, — отдельной частью (их можно перенести в другие части)"]
     return {"objects": objects, "facts_per_object": facts, "need_split": need, "reason": reason, "parts": parts,
-            "notes": notes, "checks": {**check, "audit_added": added}}
+            "notes": notes, "checks": {**check, "audit_added": added, **source}}
 
 
 def plan_json(d: dict[str, Any]) -> str:

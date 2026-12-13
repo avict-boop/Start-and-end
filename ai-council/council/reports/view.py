@@ -593,10 +593,14 @@ class View:
                      + (f" (засчитано по цитате {lk['rescued']})" if lk.get("rescued") else "")
                      + (f" (снято — цитаты на странице нет: {lk['dropped']})" if lk.get("dropped") else ""))
         oc = self.ledger.get("objects") or {}
-        if oc.get("total"):  # охват объектов задания
-            line += (f"; объектов задания {oc['total']}: проверены {oc['checked']}, подтверждены {oc.get('confirmed', 0)}"
-                     + (f"; не проверены: {', '.join(oc['missing'][:15])}{' …' if len(oc['missing']) > 15 else ''}"
-                        if oc.get("missing") else " — все"))
+        if oc.get("total"):  # охват объектов задания: «из N» у каждого числа — без двусмысленного «все» (R20)
+            n, miss, una = oc["total"], oc.get("missing") or [], oc.get("unanswered") or []
+            line += (f"; объектов задания {n}: проверены {oc['checked']} из {n}, подтверждены {oc.get('confirmed', 0)} из {n}"
+                     + (f"; не проверены: {', '.join(miss[:15])}{' …' if len(miss) > 15 else ''}" if miss else "")
+                     + (f" (по {len(una)} поиск не ответил)" if una else ""))
+        sc = self.ledger.get("conflict_scope") or {}
+        if sc.get("claims") and (sc.get("left") or sc.get("failed")):  # сводка серии сравнила на противоречия не всё
+            line += f"; на противоречия между частями сравнено {sc.get('compared', 0)} из {sc['claims']} утверждений"
         return line
 
     def research_list(self, key: str) -> list[dict[str, Any]]:

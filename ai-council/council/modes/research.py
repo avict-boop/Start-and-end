@@ -200,8 +200,10 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     deferred: list[dict[str, Any]] = []
     results: list[Any] = []
     if rc.arbitration:
+        # сводка серии: отбор без предела — сначала отбрасывается проверенное в частях, предел — к оставшемуся (R18)
         selected, deferred = R.prepare_claims(  # type: ignore[arg-type]
-            proposals, critiques, rc.arbitration_claims, n_subq=len(subq), dedupe=rc.dedupe_claims,
+            proposals, critiques, 10 ** 6 if sess.inherited else rc.arbitration_claims, n_subq=len(subq),
+            dedupe=rc.dedupe_claims,
             defer_private=rc.defer_private, coverage_first=rc.coverage_first,
             check_decisive_private=rc.check_decisive_private, objects=objects, facts_per_object=rc.facts_per_object)
         if sess.inherited:  # сводка серии: проверенное в частях не перепроверяем; противоречия и пробелы — поиском
@@ -343,11 +345,15 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
             f"{n} ({'; '.join(FLAG_NAME[f] for f in fl['flags'])})" for n, fl in flags.items())
 
     # охват объектов задания проверкой по источникам — в реестр (отчёт и сайт покажут, кого не проверили)
+    if ledger is not None and getattr(sess, "conflict_scope", None):  # охват поиска противоречий сводки (R13)
+        ledger["conflict_scope"] = sess.conflict_scope
     if objects and ledger is not None:
         ledger["objects"] = R.object_coverage(objects, ledger)
         oc = ledger["objects"]
         log.info("%sохват объектов: %d из %d проверены, подтверждены %d; не проверены: %s", sess._tag, oc["checked"],
                  oc["total"], oc["confirmed"], "; ".join(oc["missing"][:20]) or "—")
+    if ledger is not None and (ledger.get("objects") or ledger.get("conflict_scope")):
+        sess._emit("ledger", ledger=ledger)  # сайт: охват — сразу, а не только после повторного открытия заседания
 
     # 6. Синтез: «известно / спорно / неизвестно»
     sess._emit("stage", stage="verdict", title="Синтез исследования")
@@ -524,24 +530,49 @@ async def summary_checks(sess: Council, R: Any, chair: Any, selected: list[dict[
                          rmeta: dict[str, Any]) -> list[dict[str, Any]]:
     """Что проверяет поиском сводка серии: новые утверждения авторов (не проверенные в частях), противоречия между
     частями и — по галочке — не выясненное в частях."""
+    # проверенное в частях отбрасывается до предела: иначе предел тратился на уже известное, и новые утверждения
+    # сверх него не проверялись вовсе (аудит 13.12, R18); порядок важности — тот же, что у prepare_claims
     selected, skipped = R.drop_known(selected, sess.inherited)
+    selected = selected[:rc.arbitration_claims]
     extra: list[dict[str, Any]] = []
     n_conf = 0
+    scope: dict[str, Any] = {}
     if rc.summary_conflicts and len(sess.inherited) > 1:
-        try:
-            got = await sess._ask(chair, "conflicts", R.conflicts_prompt(sess.inherited), R.Conflicts, meta=rmeta)
-            conf = R.conflict_claims(got.conflicts, sess.inherited)
-            n_conf = len(conf)
-            extra += conf
-        except (ProviderError, InvalidResponse) as e:
-            if isinstance(e, OutOfCredits):
-                raise
-            log.warning("%sпоиск противоречий между частями не удался: %s", sess._tag, e)
+        # все части: что не помещается в один запрос — группами по предмету, несколькими запросами (аудит 13.12, R13)
+        batches, scope = R.conflict_batches(sess.inherited)
+        found: list[Any] = []
+        failed = 0
+        for k, rows in enumerate(batches):
+            try:
+                got = await sess._ask(chair, "conflicts", R.conflicts_prompt(sess.inherited, rows=rows), R.Conflicts,
+                                      meta={**rmeta, "batch": k + 1})
+                found += got.conflicts
+            except (ProviderError, InvalidResponse) as e:
+                if isinstance(e, OutOfCredits):
+                    raise
+                failed += len(rows)
+                log.warning("%sпоиск противоречий между частями (%d/%d) не удался: %s", sess._tag, k + 1,
+                            len(batches), e)
+        all_conf = R.conflict_claims(found, sess.inherited, limit=10 ** 6)
+        conf = all_conf[:10]
+        n_conf = len(conf)
+        extra += conf
+        scope.update(failed=failed, compared=scope.get("compared", 0) - failed, found=len(all_conf), checked=n_conf)
+        sess.conflict_scope = scope
+        if scope.get("left") or failed or len(all_conf) > n_conf:
+            sess._emit("warning", stage="arbitration", member="",
+                       text="противоречия между частями: сравнено "
+                            f"{scope['compared']} из {scope['claims']} утверждений"
+                            + (f"; не поместились в запросы: {scope['left']}" if scope.get("left") else "")
+                            + (f"; запрос не ответил: {failed}" if failed else "")
+                            + (f"; найдено {len(all_conf)}, поиском проверяются первые {n_conf}"
+                               if len(all_conf) > n_conf else ""))
     rech = R.recheck_claims(sess.inherited, rc.summary_recheck_max) if rc.summary_recheck else []
     extra += rech
     log.info("%sсводка: не перепроверяем %d проверенных в частях; противоречий %d, доуточнить %d, новых %d",
              sess._tag, skipped, n_conf, len(rech), len(selected))
-    sess._emit("summary_checks", skipped=skipped, conflicts=n_conf, recheck=len(rech), new=len(selected))
+    sess._emit("summary_checks", skipped=skipped, conflicts=n_conf, recheck=len(rech), new=len(selected),
+               conflict_scope=scope or None)
     return extra + selected
 
 
@@ -571,6 +602,14 @@ async def split_into_series(sess: Council, chair: Any, question: str, refined: s
         if isinstance(e, OutOfCredits):
             raise
         log.warning("%sпроверка полноты списка не удалась (%s)", sess._tag, e)
+    # сверка с исходными строками таблицы задания (аудит 13.12, R13): постановка задачи могла потерять строки
+    listed = list(objects)
+    unlisted = SP.table_unlisted(question, objects)
+    if unlisted:
+        objects += unlisted
+        notes.append(f"в списке объектов не было {len(unlisted)} строк таблицы задания — добавлены по таблице")
+    objects, over, capped = SP.cap_objects(objects)
+    notes += capped
     try:
         p = await sess._ask(chair, "split", SP.split_prompt(question, per, facts) +
                             "\n\nUse exactly these objects (same spelling):\n" + "\n".join(f"- {o}" for o in objects),
@@ -590,8 +629,12 @@ async def split_into_series(sess: Council, chair: Any, question: str, refined: s
     groups, titles, big = SP.cap_groups(groups, titles, per)  # части не крупнее «объектов в части»
     notes += big
     parts = SP.build_parts(question, groups, titles, facts, rc.arbitration_claims, rc.max_claims)
+    lost = SP.lost_rows(question, groups, listed)
+    check = SR.check_split(objects, groups)
     plan = {"objects": objects, "facts_per_object": facts, "parts": parts, "notes": notes,
-            "checks": SR.check_split(objects, groups), "title": refined[:120]}
+            "checks": {**check, "ok": check["ok"] and not lost["lost_rows"], **lost, "table_added": unlisted,
+                       "over_limit": len(over), "over_examples": over[:20]},
+            "title": refined[:120]}
     log.info("%sзадание разбито председателем: %d объектов → %d частей (%s)", sess._tag, len(objects), len(parts),
              ", ".join(str(len(g)) for g in groups))
     sess._emit("split", parts=[{"title": x["title"], "objects": len(x["objects"])} for x in parts], objects=len(objects))

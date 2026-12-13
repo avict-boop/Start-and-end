@@ -1314,7 +1314,12 @@ async function splitTask() {
   const headHtml = (x) => `<p>${esc(x.reason)}</p>
     <p class="muted small">Объектов в задании: <b>${all.length}</b> · фактов на объект: ${x.facts_per_object} · разбирал: ${esc(x.model)}</p>
     ${added.length ? `<p class="warnbox">Вторая проверка нашла пропущенные объекты и добавила их: ${added.map(esc).join(", ")}</p>` : ""}
-    ${(x.notes || []).length ? `<ul class="muted small">${x.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}`;
+    ${((x.checks || {}).table_added || []).length ? `<p class="warnbox">Модель перечислила не все строки таблицы задания — программа сверила с таблицей и добавила ${x.checks.table_added.length}: ${x.checks.table_added.slice(0, 10).map(esc).join(", ")}${x.checks.table_added.length > 10 ? " …" : ""}</p>` : ""}
+    ${(x.checks || {}).over_limit ? `<p class="warnbox">Объектов больше, чем серия держит без потерь: <b>${x.checks.over_limit}</b> не вошли (начиная с «${esc((x.checks.over_examples || [""])[0])}»). Разбейте задание на две серии — иначе они не будут проверены.</p>` : ""}
+    ${notesOf(x).length ? `<ul class="muted small">${notesOf(x).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}`;
+  // заметки, которые уже сказаны предупреждениями выше, не повторяются
+  function notesOf(x) { return (x.notes || []).filter((n) => !/в серию не вошли|добавлены по таблице/.test(n)); }
+  const overLimit = (d.checks || {}).over_limit || 0;
   const partsHtml = (x) => x.parts.map((pt, i) => `<fieldset class="split-part"><legend>Часть ${i + 1}</legend>
       <label class="field"><span class="label">Название</span><input type="text" data-sp-title value="${esc(pt.title)}"></label>
       <label class="field"><span class="label">Объекты — по одному в строке (${pt.objects.length})</span><textarea data-sp-objs rows="${Math.min(10, pt.objects.length + 1)}">${esc(pt.objects.join("\n"))}</textarea></label>
@@ -1349,7 +1354,8 @@ async function splitTask() {
     const c = _objCheck(all, groups);
     const bad = c.missing.length || c.twice.length;
     $("spCheck").innerHTML = bad ? `<span class="warn-text">${c.missing.length ? `Не распределены: ${c.missing.map(esc).join(", ")}. ` : ""}${c.twice.length ? `В двух частях: ${c.twice.map(esc).join(", ")}.` : ""}</span>`
-      : `<span class="ok-text">✓ Каждый из ${all.length} объектов — ровно в одной части${c.extra.length ? ` (добавлено вручную: ${c.extra.length})` : ""}</span>`;
+      : `<span class="ok-text">✓ Каждый из ${all.length} объектов — ровно в одной части${c.extra.length ? ` (добавлено вручную: ${c.extra.length})` : ""}</span>`
+        + (overLimit ? ` <span class="warn-text">· ещё ${overLimit} ${plural(overLimit, "строка", "строки", "строк")} задания — вне серии</span>` : "");
     $("dOk").disabled = !!bad || $("spRedo").disabled;
     const nOk = groups.filter((g) => g.length).length;
     $("dTitle").textContent = `Разбить на ${nOk} ${plural(nOk, "часть", "части", "частей")}`;
@@ -1510,7 +1516,9 @@ function apply(s, ev) {
       logAdd(s, `Проверка по источникам началась сразу: ${ev.count} ${plural(ev.count, "утверждение", "утверждения", "утверждений")} ищутся параллельно с критикой`, "k-ok");
       break;
     case "summary_checks":
-      logAdd(s, `Сводка: проверенное в частях не перепроверяется (${ev.skipped}); противоречий между частями — ${ev.conflicts}${ev.recheck ? `, доуточнить — ${ev.recheck}` : ""}; новых утверждений — ${ev.new}`, "k-ok");
+      logAdd(s, `Сводка: проверенное в частях не перепроверяется (${ev.skipped}); противоречий между частями — ${ev.conflicts}${ev.recheck ? `, доуточнить — ${ev.recheck}` : ""}; новых утверждений — ${ev.new}`
+        + (ev.conflict_scope && ev.conflict_scope.claims ? ` · на противоречия сравнено ${ev.conflict_scope.compared} из ${ev.conflict_scope.claims} утверждений всех частей${ev.conflict_scope.batches > 1 ? ` (${ev.conflict_scope.batches} запроса, группами по предмету)` : ""}` : ""),
+        ev.conflict_scope && (ev.conflict_scope.left || ev.conflict_scope.failed) ? "k-warn" : "k-ok");
       break;
     case "objects":
       logAdd(s, `В задании ${ev.count} ${plural(ev.count, "объект", "объекта", "объектов")}: ${ev.coverage ? `у каждого автора должны быть факты о каждом (по ${ev.facts}), ` : ""}на проверку — ${ev.checks} утв., у автора до ${ev.max_claims}`);
@@ -1957,9 +1965,12 @@ function renderResearch(s) {
     h += `<details class="sources"><summary>Проверка утверждений и источники (${claims.length} утв., ${Object.keys(ev).length} источн.)</summary>`
       + (s.ledger && s.ledger.objects && s.ledger.objects.total ? (() => {
         const oc = s.ledger.objects;
-        return `<p class="small check-sum ${oc.missing && oc.missing.length ? "warn-text" : ""}">Объектов задания <b>${oc.total}</b>: проверены по источникам <b>${oc.checked}</b>, подтверждены <b>${oc.confirmed || 0}</b>`
-          + (oc.missing && oc.missing.length ? ` · не проверены: ${esc(oc.missing.slice(0, 15).join(", "))}${oc.missing.length > 15 ? " …" : ""}` : " · проверены все") + `</p>`;
+        const una = (oc.unanswered || []).length;
+        return `<p class="small check-sum ${oc.missing && oc.missing.length ? "warn-text" : ""}">Объектов задания <b>${oc.total}</b>: проверены по источникам <b>${oc.checked}</b> из ${oc.total}, подтверждены <b>${oc.confirmed || 0}</b> из ${oc.total}`
+          + (oc.missing && oc.missing.length ? ` · не проверены: ${esc(oc.missing.slice(0, 15).join(", "))}${oc.missing.length > 15 ? " …" : ""}${una ? ` (по ${una} поиск не ответил)` : ""}` : "") + `</p>`;
       })() : "")
+      + (s.ledger && s.ledger.conflict_scope && s.ledger.conflict_scope.claims && (s.ledger.conflict_scope.left || s.ledger.conflict_scope.failed)
+        ? `<p class="small check-sum warn-text">На противоречия между частями сравнено <b>${s.ledger.conflict_scope.compared || 0}</b> из ${s.ledger.conflict_scope.claims} утверждений</p>` : "")
       + (lk ? `<p class="small muted check-sum">Ссылок открылось <b>${lk.ok || 0}</b> из ${all} · цитат найдено на самих страницах <b>${lk.quotes_found || 0}</b> из ${lk.quotes_checked || 0}`
         + `${lk.rescued ? ` · засчитано по найденной цитате: ${lk.rescued}` : ""}${lk.dropped ? ` · снято — цитаты на странице нет: ${lk.dropped}` : ""}${lk.pdf ? ` · PDF прочитано: ${lk.pdf}` : ""}</p>` : "")
       + `<ul class="claims">${claims.map((c) => {
