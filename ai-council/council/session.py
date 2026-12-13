@@ -110,6 +110,7 @@ class SessionResult:
     research: dict[str, Any] = field(default_factory=dict)           # режим «Исследование»: рамки, реестр, подвопросы
     selection: dict[str, Any] = field(default_factory=dict)          # режим «Отбор»: признаки, таблица, ранг
     creative: dict[str, Any] = field(default_factory=dict)           # режим «Креатив»: пул идей и охват
+    user_conditions: list[str] = field(default_factory=list)        # обязательные условия из поля формы (этап Е)
 
     @property
     def total_cost(self) -> float:
@@ -156,6 +157,7 @@ class SessionResult:
             "research": self.research,
             "selection": self.selection,
             "creative": self.creative,
+            "user_conditions": self.user_conditions,
             "transcript": self.transcript,
         }
 
@@ -228,6 +230,8 @@ class Council:
         # сводное заседание серии: реестры частей [(номер части, реестр)] — входят в общий реестр как проверенные
         self.inherited: list[tuple[int, dict[str, Any]]] = []
         self.conflict_scope: dict[str, Any] = {}  # охват поиска противоречий сводки серии (этап Д2)
+        self.user_conditions: list[str] = []  # обязательные условия из поля формы (этап Е)
+        self.search_area = ""  # «Где искать» с формы
         # можно ли председателю разбить большое задание на серию (не у частей серии и не у сводного отчёта)
         self.allow_split = False
         # куда отдавать текст рассуждений, пока модель думает (сайт показывает его вживую; не сохраняется)
@@ -1074,8 +1078,16 @@ class Council:
         attachments: list[Attachment] | None = None,
         history: list[dict[str, Any]] | None = None,
         followup_of: str = "",
+        conditions: list[str] | None = None,
+        search_area: str = "",
     ) -> SessionResult:
-        """history — предыдущие вопросы и решения (для уточняющего вопроса), от старых к новым."""
+        """history — предыдущие вопросы и решения (для уточняющего вопроса), от старых к новым; conditions —
+        обязательные условия из отдельного поля формы (этап Е): входят в требования первыми и дословно;
+        search_area — где искать (страны, источники, площадки): идёт в контекст задания, «Отбору» — в каждый поиск."""
+        self.user_conditions = clean_conditions(conditions)
+        self.search_area = " ".join((search_area or "").split())[:MAX_AREA]
+        if self.search_area:
+            context = "\n\n".join(x for x in [(context or "").strip(), f"{AREA_LINE}: {self.search_area}"] if x)
         mode = "evaluate" if options else (mode or self.cfg.mode)
         if mode == "evaluate" and not options:
             raise CouncilError("для режима evaluate нужны варианты (--option или --options-file)")
@@ -1222,6 +1234,35 @@ def _unclosed(text: str) -> bool:
         elif ch == "}":
             depth = max(0, depth - 1)
     return depth > 0 or in_str
+
+
+MAX_USER_CONDITIONS = 30
+MAX_AREA = 300
+AREA_LINE = "Где искать (задано пользователем; искать в первую очередь здесь)"
+
+
+def clean_conditions(items: list[str] | None) -> list[str]:
+    """Условия из поля формы: по одному в строке, без пустых, повторов и маркеров списка; до 30."""
+    out: list[str] = []
+    for raw in items or []:
+        for line in str(raw or "").splitlines():
+            t = re.sub(r"^\s*(?:[-*•–]|\d{1,2}[.)])\s*", "", line).strip()
+            if t and t.casefold() not in {x.casefold() for x in out}:
+                out.append(t[:500])
+    return out[:MAX_USER_CONDITIONS]
+
+
+def merge_user_conditions(reqs: list[str], kinds: list[str], user: list[str]) -> tuple[list[str], list[str]]:
+    """Условия пользователя — первыми и дословно, вид «условие»; требования из постановки модели — за ними, без
+    точных повторов. Постановка не может убрать, смягчить или переформулировать условие пользователя: даже если
+    председатель не ответил или выделил другое, условие из поля формы проверяется (приёмка аудита 13.12, п. 1)."""
+    if not user:
+        return list(reqs), list(kinds)
+    key = lambda s: " ".join(re.sub(r"[^\w]+", " ", str(s).casefold().replace("ё", "е")).split())  # noqa: E731
+    have = {key(u) for u in user}
+    kinds = list(kinds) + ["condition"] * (len(reqs) - len(kinds))
+    rest = [(r, k) for r, k in zip(reqs, kinds) if key(r) not in have]
+    return list(user) + [r for r, _ in rest], ["condition"] * len(user) + [k for _, k in rest]
 
 
 def check_substance(p: Proposal, *, previous: Proposal | None = None, compact: bool = False,

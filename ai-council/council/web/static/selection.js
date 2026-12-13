@@ -658,11 +658,31 @@ document.addEventListener("DOMContentLoaded", () => {
   selExpertsDraw();
 });
 
+// метод «Отбора» из настроек: «досье» (по умолчанию) — досье на каждую компанию, лучших выбирают «Дебаты»;
+// отсева экспертами, подробной таблицы, первой группы и остановки на коротком списке в нём нет (аудит, T2)
+function selDossier() {
+  return ((typeof config !== "undefined" && config && config.selection) || {}).method !== "table";
+}
+
+function selMethodSync() {
+  const dossier = selDossier();
+  for (const id of ["selTableRow", "selExpertsField", "selRevShortRow"]) if ($(id)) $(id).hidden = dossier;
+  const note = $("selDossierNote");
+  if (note) {
+    note.hidden = !dossier;
+    note.textContent = "Метод «досье»: каждая найденная компания получает короткое досье из поиска, лучших потом выбирает совет "
+      + "(«Обсудить финалистов»). Отсева экспертами, подробной таблицы и первой группы в нём нет — эти поля появятся "
+      + "при методе «таблица» (Настройки → Отбор).";
+  }
+}
+
 function selectionRequest() {
   const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.max(0, Number(v) || 0); };
+  const dossier = selDossier();
   const review = [["selRevFrame", "frame"], ["selRevCand", "candidates"], ["selRevShort", "shortlist"]]
-    .filter(([id]) => $(id).checked).map(([, g]) => g);
+    .filter(([id, g]) => $(id).checked && !(dossier && g === "shortlist")).map(([, g]) => g);
   const out = { start: $("selStart").value, review };
+  if (dossier) return out;  // скрытые поля табличного метода не уходят в запрос
   const sl = num("selShortlist"), top = num("selTop");
   if (sl !== null) out.shortlist = sl;
   if (top !== null) out.top_n = top;

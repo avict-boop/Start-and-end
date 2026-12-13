@@ -8,6 +8,7 @@ const MODES = [["debate", "Подробное обсуждение"], ["research
 
 function setDirty() {
   const dirty = JSON.stringify(SET.data) !== SET.orig;
+  if ($("setBody").querySelector(".set-src")) setMarks();
   $("setSave").disabled = !dirty || !SET.writable;
   $("setState").textContent = dirty ? "Есть несохранённые изменения" : "";
   $("saveBar").classList.toggle("clean", !dirty);
@@ -28,6 +29,7 @@ async function openSettings() {
   try {
     const r = await api("/api/settings");
     SET.data = r.settings; SET.orig = JSON.stringify(r.settings); SET.writable = r.writable; SET.logo = r.logo;
+    SET.defaults = r.defaults || null;
     SET.logoWritable = r.logo_writable;
   } catch (e) {
     $("setBody").innerHTML = `<div class="error">${esc(e.message)}</div>`;
@@ -115,15 +117,18 @@ function sel(id, options, value, attrs = "") {
 }
 
 function renderSettings() {
+  if (!SET_TABS[SET.tab]) SET.tab = "members";
   for (const b of $("setTabs").querySelectorAll("button")) {
-    b.classList.toggle("active", b.dataset.tab === SET.tab);
-    b.setAttribute("aria-selected", String(b.dataset.tab === SET.tab));
+    b.classList.toggle("active", !SET.query && b.dataset.tab === SET.tab);
+    b.setAttribute("aria-selected", String(!SET.query && b.dataset.tab === SET.tab));
   }
   const d = SET.data;
   if (!d) return;
   const ro = SET.writable ? "" : "disabled";
+  const parts = [];
+  for (const src of settingsSources()) {
   let html = "";
-  if (SET.tab === "members") {
+  if (src === "members") {
     const enabled = d.members.filter((m) => m.enabled).map((m) => [m.name, m.name]);
     html = `
       <p class="muted small">Модель — id на OpenRouter (начните вводить, появятся подсказки: дата выхода и цена за 1M токенов вход/выход).
@@ -155,7 +160,7 @@ function renderSettings() {
       <p class="muted small">Сравнение моделей совета с каталогом OpenRouter: что вышло новее того же семейства и у того же разработчика.</p>
       <button type="button" class="secondary" id="checkUpgrades">Проверить, есть ли модели новее</button>
       <div id="upgrades"></div>`;
-  } else if (SET.tab === "session") {
+  } else if (src === "session") {
     html = `
       <p class="muted small">Значения по умолчанию для новых заседаний (в форме вопроса их можно поменять для отдельного заседания).</p>
       <div class="row2">
@@ -235,7 +240,7 @@ function renderSettings() {
       </div>
       <p class="muted small" id="reportPeaks"></p>`;
     loadReportPeaks();
-  } else if (SET.tab === "facts") {
+  } else if (src === "facts") {
     const fc = d.fact_check;
     html = `
       <h2>Проверка фактов</h2>
@@ -394,7 +399,7 @@ function renderSettings() {
       <label class="field"><span>Модель для расшифровки речи <em>(должна понимать звук — 🎤 в подсказке)</em></span>
         <input type="text" id="tModel" list="modelList" value="${esc(d.transcribe_model)}" ${ro}>
         <div class="muted small">${modelInfo(d.transcribe_model)}</div></label>`;
-  } else if (SET.tab === "brand") {
+  } else if (src === "brand") {
     const b = d.branding;
     html = `
       <p class="muted small">Оформление отчётов PDF, Word и Markdown. Новые отчёты получат его сразу; чтобы обновить старые — «Пересобрать отчёты архива» ниже.</p>
@@ -411,14 +416,238 @@ function renderSettings() {
       </div>
       <button type="button" class="secondary" id="bRebuild">Пересобрать отчёты архива</button>
       <span class="muted small" id="bRebuildState"></span>`;
-  } else if (SET.tab === "system") {
+  } else if (src === "system") {
     html = `<div id="pwaBox" class="pwa-box"></div><div id="sysBox"><div class="muted">Загрузка…</div></div>`;
   }
-  $("setBody").innerHTML = html;
+  parts.push([src, html]);
+  }
+  $("setBody").innerHTML = parts.map(([src, h]) => `<div class="set-src" data-src="${src}">${h}</div>`).join("");
+  arrangeSettings();
   bindSettings();
+  setMarks();
   requestAnimationFrame(() => markAllScroll($("setBody")));
-  if (SET.tab === "system") { renderSystem(true); if (typeof pwaRender === "function") pwaRender(); }
-  if (SET.tab === "members" && SET.upgrades) renderUpgrades();
+  if (SET.tab === "system" && !SET.query) { renderSystem(true); if (typeof pwaRender === "function") pwaRender(); }
+  if (SET.tab === "members" && !SET.query && SET.upgrades) renderUpgrades();
+}
+
+/* ------------------------------------------------------------ этап Е: разделы, «Основное» и «Тонкая настройка»,
+   зависимые поля, отличия от рекомендуемого, поиск. Ни одна настройка не убрана — только разложены по смыслу. */
+
+// вкладка: из каких шаблонов собирается и какие разделы общего шаблона «facts» (по заголовку) в неё входят
+const SET_TABS = {
+  members: { src: ["members", "facts"], secs: ["Подбор состава"] },
+  session: { src: ["session", "facts"], secs: ["Пилот", "Голосовые сообщения"] },
+  research: { src: ["facts"], secs: ["Режим «Исследование»"] },
+  selection: { src: ["facts"], secs: ["Отбор"] },
+  checks: { src: ["facts"], secs: ["Проверка фактов", "Страницы, PDF и сканы"] },
+  brand: { src: ["brand"] },
+  system: { src: ["system"] },
+};
+const SET_TAB_NAME = { members: "Модели", session: "Заседание", research: "Исследование", selection: "Отбор",
+  checks: "Проверка и страницы", brand: "Отчёты", system: "Программа" };
+// раздел общего шаблона → вкладка (для поиска: где лежит найденное)
+const SET_SEC_TAB = Object.fromEntries(Object.entries(SET_TABS).flatMap(([t, c]) => (c.secs || []).map((s) => [s, t])));
+
+// «Основное» — то, что меняют чаще всего; остальное — в свёрнутой «Тонкой настройке» своего раздела
+const SET_BASIC = [
+  "#sMode", "#sRounds", "#sBudget", "#sLang", "#sEffort", "#sCompact", "#sCompactWords", "#sEngine", '[data-k="search_uses"]',
+  "#tModel", '[data-as="model"]', '[data-ab="dossier"]',
+  '[data-r="lenses"]', '[data-r="arbitration"]', '[data-r="shorten_long"]', '[data-r="auto_split"]', '[data-r="object_coverage"]',
+  "#rWords", "#rClaims", "#rScouts", '[data-rn="objects_per_part"]', '[data-rs="chair_search"]',
+  '[data-ss="method"]', '[data-ss="start"]', '[data-ss="discover_by"]', '[data-sn="max_candidates"]', '[data-sb="no_cand_limit"]',
+  '[data-st="search_model"]', '[data-sn="top_n"]', '[data-sb="screen"]', '[data-sn="max_deep"]',
+  "#fEnabled", "#fModel", "#fTop", '[data-fb="ocr"]', '[data-fb="browser"]', '[data-fn="pdf_pages"]',
+];
+
+function settingsSources() {
+  if (SET.query) return ["members", "session", "facts", "brand"];  // поиск — по всем вкладкам, кроме «Программы»
+  return SET_TABS[SET.tab].src;
+}
+
+function sectionize(root) {
+  let cur = document.createElement("section");
+  cur.className = "set-sec"; cur.dataset.title = "";
+  root.prepend(cur);
+  for (const n of [...root.childNodes].slice(1)) {
+    if (n.nodeType === 1 && n.tagName === "H2") {
+      cur = document.createElement("section");
+      cur.className = "set-sec"; cur.dataset.title = n.textContent.trim();
+      root.insertBefore(cur, n);
+    }
+    cur.appendChild(n);
+  }
+  for (const s of root.querySelectorAll(":scope > section.set-sec")) if (!s.childNodes.length) s.remove();
+}
+
+// поле-«единица»: подпись с полем ввода; .row2 — сетка из нескольких таких
+function settingUnits(sec) {
+  const out = [];
+  for (const n of [...sec.children]) {
+    if (n.matches(".row2")) { for (const c of [...n.children]) if (c.querySelector("input,select,textarea")) out.push([c, n]); }
+    else if (n.matches(".field, label.switch, .switch-row") && n.querySelector("input,select,textarea")) out.push([n, null]);
+  }
+  return out;
+}
+
+function arrangeSettings() {
+  SET.fineOpen = SET.fineOpen || new Set();
+  for (const root of $("setBody").querySelectorAll(":scope > .set-src")) {
+    const src = root.dataset.src;
+    if (src === "system") continue;
+    sectionize(root);
+    const tab = SET_TABS[SET.tab] || {};
+    if (src === "facts" && !SET.query) {  // общий шаблон: на вкладке — только её разделы
+      for (const s of root.querySelectorAll(":scope > section.set-sec")) if (!(tab.secs || []).includes(s.dataset.title)) s.remove();
+    }
+    if (SET.query) continue;
+    if (src === "members" || src === "brand") continue;  // участники и оформление — всё основное
+    for (const sec of root.querySelectorAll(":scope > section.set-sec")) {
+      const fine = settingUnits(sec).filter(([u]) => !SET_BASIC.some((q) => u.matches(q) || u.querySelector(q)));
+      if (!fine.length) continue;
+      const det = document.createElement("details");
+      det.className = "set-fine";
+      const key = `${src}:${sec.dataset.title}`;
+      det.open = SET.fineOpen.has(key);
+      det.addEventListener("toggle", () => { if (det.open) SET.fineOpen.add(key); else SET.fineOpen.delete(key); });
+      det.innerHTML = `<summary>Тонкая настройка <span class="muted small" data-fine-n>· ${fine.length}</span></summary><div class="set-fine-body"></div>`;
+      const body = det.querySelector(".set-fine-body");
+      const grids = new Map();
+      for (const [u, grid] of fine) {
+        if (!grid) { body.appendChild(u); continue; }
+        if (!grids.has(grid)) { const g = document.createElement("div"); g.className = "row2"; body.appendChild(g); grids.set(grid, g); }
+        grids.get(grid).appendChild(u);
+      }
+      for (const g of sec.querySelectorAll(":scope > .row2")) if (!g.children.length) g.remove();
+      sec.appendChild(det);
+    }
+  }
+  if (SET.query) filterSettings(SET.query);
+}
+
+// поиск по настройкам: подходящие поля — с заголовком раздела и названием вкладки, остальное скрыто
+function filterSettings(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  let found = 0;
+  for (const root of $("setBody").querySelectorAll(":scope > .set-src")) {
+    for (const sec of root.querySelectorAll(":scope > section.set-sec")) {
+      let hit = 0;
+      const units = new Set();
+      for (const [u] of settingUnits(sec)) {
+        const keys = [...u.querySelectorAll("input,select,textarea")].map((el) => (settingPath(el) || []).join(".")).join(" ");
+        const text = `${u.textContent} ${keys}`.toLowerCase();
+        const ok = words.every((w) => text.includes(w));
+        u.hidden = !ok; hit += ok; units.add(u);
+      }
+      for (const n of [...sec.children]) {  // пояснения, таблица участников, кнопки — в поиске не показываем
+        if (n.tagName === "H2" || units.has(n)) continue;
+        if (n.matches(".row2")) {
+          for (const c of [...n.children]) if (!units.has(c)) c.hidden = true;
+          n.hidden = ![...n.children].some((c) => units.has(c) && !c.hidden);
+        } else n.hidden = true;
+      }
+      sec.hidden = !hit;
+      found += hit;
+      const h = sec.querySelector(":scope > h2");
+      const tab = root.dataset.src === "facts" ? SET_SEC_TAB[sec.dataset.title] : root.dataset.src;
+      if (h && !h.querySelector(".set-where")) h.insertAdjacentHTML("beforeend", ` <span class="set-where muted small">· ${esc(SET_TAB_NAME[tab] || "")}</span>`);
+      if (!h && hit) sec.insertAdjacentHTML("afterbegin", `<h2 class="set-where-h">${esc(SET_TAB_NAME[tab] || "")}</h2>`);
+    }
+  }
+  $("setBody").insertAdjacentHTML("afterbegin", found ? `<p class="muted small set-found">Найдено настроек: ${found}. Очистите поиск, чтобы вернуться к разделам.</p>`
+    : `<p class="muted set-found">Ничего не нашлось по «${esc(q)}».</p>`);
+}
+
+// зависимые поля: [переключатель, действует при включённом?, зависимые, почему не действует, гасить только поле ввода]
+const SET_DEPS = [
+  ['[data-r="arbitration"]', true, ['[data-rn="missions"]', '[data-rn="recheck_unclear"]', '[data-rn="post_revision_claims"]',
+    '[data-rs="snippet_rule"]', '[data-r="quote_check"]', '[data-r="link_check"]', '[data-rn="early_search_share"]'],
+    "не действует: выключен «Арбитраж доказательств»"],
+  ['[data-kb="search_unlimited"]', false, ['[data-k="search_uses"]'], "не действует: включено «без ограничения»", true],
+  ['[data-kb="cheap_open_models"]', true, ['[data-k="cheap_wait_s"]'], "не действует: выключено «сначала самый дешёвый поставщик»"],
+  ['[data-fb="ocr"]', true, ['[data-fn="ocr_pages"]', '[data-fn="ocr_parallel"]', '[data-ft="ocr_langs"]'], "не действует: распознавание сканов выключено"],
+  ['[data-fb="browser"]', true, ['[data-fn="browser_pages"]', '[data-fn="browser_timeout"]'], "не действует: браузер для «трудных» страниц выключен"],
+  ['[data-ab="dossier"]', true, ['[data-an="dossier_days"]'], "не действует: обзоры моделей из интернета выключены"],
+];
+
+function setOff(el, yes, why, inputOnly = false) {
+  if (!el) return;
+  if (SET.writable) el.disabled = yes;
+  if (inputOnly) { el.title = yes ? why : ""; el.classList.toggle("is-off-input", yes); return; }
+  const f = el.closest(".field, .switch, .switch-row");
+  if (f) { f.classList.toggle("is-off", yes); f.dataset.off = why; const sm = f.querySelector("small"); if (sm) sm.dataset.off = why; }
+}
+
+function setDepends() {
+  for (const [ctl, when, deps, why, inputOnly] of SET_DEPS) {
+    const c = $("setBody").querySelector(ctl);
+    if (!c) continue;
+    for (const q of deps) setOff($("setBody").querySelector(q), c.checked !== when, why, !!inputOnly);
+  }
+}
+
+// поле → путь в настройках (для отметки «отличается от рекомендуемого» и возврата)
+const SET_ID_PATH = {
+  sMode: ["mode"], sRounds: ["debate_rounds"], sBudget: ["max_cost_usd"], sQuorum: ["min_quorum"], sEffort: ["reasoning_effort"],
+  sMaxTokens: ["max_tokens"], sTemp: ["temperature"], sLang: ["language"], sCompact: ["compact_proposals"], sCompactWords: ["compact_words"],
+  fEnabled: ["fact_check", "enabled"], fModel: ["fact_check", "model"], fTop: ["fact_check", "top"], fClaims: ["fact_check", "max_claims"],
+  fFetch: ["fact_check", "fetch_pages"], fLeads: ["fact_check", "lead_pages"], sVoteReason: ["vote_reasoning"], sCritReason: ["critique_reasoning"],
+  sProvSort: ["provider_sort"], sRevReason: ["revision_reasoning"], sEngine: ["search_engine"], sLogLevel: ["log_level"],
+  tModel: ["transcribe_model"], pSolo: ["pilot_solo_model"], sChairProposes: ["chair_proposes"], sChairFollows: ["chair_follows_vote"],
+};
+const SET_ATTR_PATH = [["k", null], ["kb", null], ["r", "research"], ["rn", "research"], ["rs", "research"], ["fn", "fetch"], ["ft", "fetch"],
+  ["fb", "fetch"], ["sn", "selection"], ["ss", "selection"], ["st", "selection"], ["sl", "selection"], ["sx", "selection"], ["sb", "selection"],
+  ["ab", "advisor"], ["an", "advisor"], ["as", "advisor"]];
+const SET_UI_ONLY = new Set(["no_deep_limit", "no_cand_limit", "second_read_need"]);  // переводят другое поле
+
+function settingPath(el) {
+  if (el.id && SET_ID_PATH[el.id]) return SET_ID_PATH[el.id];
+  for (const [a, grp] of SET_ATTR_PATH) {
+    const k = el.dataset[a];
+    if (k === undefined) continue;
+    if (SET_UI_ONLY.has(k)) return null;
+    return grp ? [grp, k] : [k];
+  }
+  return null;
+}
+const pathGet = (o, p) => p.reduce((x, k) => (x == null ? undefined : x[k]), o);
+function pathSet(o, p, v) { let x = o; for (const k of p.slice(0, -1)) x = x[k] = x[k] || {}; x[p[p.length - 1]] = v; }
+const sameVal = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || (a ?? "") === (b ?? "");
+const showVal = (v) => (v === true ? "вкл" : v === false ? "выкл" : v == null || v === "" ? "пусто" : Array.isArray(v) ? (v.join(", ") || "пусто") : String(v));
+
+// отметка «изменено»: значение отличается от рекомендуемого (по умолчанию программы) — с кнопкой вернуть
+function setMarks() {
+  setDepends();
+  const def = SET.defaults;
+  if (!def || !SET.data) return;
+  for (const el of $("setBody").querySelectorAll("input,select,textarea")) {
+    const p = settingPath(el);
+    const f = el.closest(".field, .switch, .switch-row");
+    if (!p || !f) continue;
+    const dv = pathGet(def, p);
+    if (dv === undefined) continue;
+    const changed = !sameVal(pathGet(SET.data, p), dv);
+    f.classList.toggle("is-changed", changed);
+    let b = f.querySelector(".set-reset");
+    if (changed && !b && SET.writable) {
+      b = document.createElement("button");
+      b.type = "button"; b.className = "link small set-reset";
+      b.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        pathSet(SET.data, p, JSON.parse(JSON.stringify(dv)));
+        if (p[0] === "fact_check" && p[1] === "lead_pages") SET.data.fact_check.read_leads = Number(dv) > 0;
+        renderSettings(); setDirty();
+      });
+      // в конец подписи: у переключателя — в его текст (после пояснения), у поля — после поля ввода
+      (f.matches(".switch") ? f.querySelector(":scope > span:last-child") || f : f).appendChild(b);
+    }
+    if (b) { b.hidden = !changed; b.textContent = `↺ рекомендуемое: ${showVal(dv)}`; }
+  }
+  for (const det of $("setBody").querySelectorAll("details.set-fine")) {
+    const n = det.querySelectorAll(".is-changed").length;
+    const s = det.querySelector("[data-fine-n]");
+    const total = settingUnits(det.querySelector(".set-fine-body")).length;
+    if (s) s.textContent = `· ${total}${n ? ` · изменено ${n}` : ""}`;
+  }
 }
 
 // «Отбор»: что действует при выбранном «Кто ищет кандидатов» — остальное неактивно (не спорит с выбором)
@@ -910,7 +1139,17 @@ $("setTabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]");
   if (!b) return;
   SET.tab = b.dataset.tab;
+  SET.query = ""; if ($("setSearch")) $("setSearch").value = "";
   renderSettings();
+});
+let setSearchTimer = null;
+if ($("setSearch")) $("setSearch").addEventListener("input", () => {
+  clearTimeout(setSearchTimer);
+  setSearchTimer = setTimeout(() => {
+    const q = $("setSearch").value.trim();
+    SET.query = q.length >= 2 ? q : "";
+    renderSettings();
+  }, 250);
 });
 $("settingsBtn").addEventListener("click", () => {
   if (view === "settings") return;

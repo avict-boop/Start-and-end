@@ -1928,13 +1928,16 @@ def _attrs_block(attrs: list[Attribute]) -> str:
 
 
 def frame_prompt(question: str, context: str | None, criteria: list[str] | None, objects_hint: list[str],
-                 start: str, max_attrs: int, n_angles: int = 8) -> str:
+                 start: str, max_attrs: int, n_angles: int = 8, conditions: list[str] | None = None) -> str:
+    must = ("\n\nMandatory conditions set by the user (keep each one VERBATIM: put it into \"inclusion\" as a rule, and if it "
+            "can be checked on a company page also as a knock-out attribute; never soften, merge or drop them):\n"
+            + "\n".join(f"- {x}" for x in conditions)) if conditions else ""
     hint = ("\n\nObjects named in the task — the program found these names in the text; they may be candidates to evaluate, "
             "competitors or benchmarks to compare with, examples, or explicitly excluded companies (decide from the task):\n"
             + "\n".join(f"- {o}" for o in objects_hint[:300])) if objects_hint else ""
     return f"""Task for a SELECTION study (compare many objects attribute by attribute, every cell backed by a source):
 
-{question}{f"{chr(10)}{chr(10)}Context: {context}" if context else ""}{f"{chr(10)}{chr(10)}User criteria: {'; '.join(criteria)}" if criteria else ""}{hint}
+{question}{f"{chr(10)}{chr(10)}Context: {context}" if context else ""}{f"{chr(10)}{chr(10)}User criteria: {'; '.join(criteria)}" if criteria else ""}{must}{hint}
 
 {"Start: decide from the task and put it in \"start\": \"find\" — the task asks to FIND candidates (the usual case even if it names some companies as competitors, examples or exclusions); \"check\" — the task gives a list of candidates and asks only to evaluate them; \"extend\" — evaluate the given candidates AND find more." if start == "auto" else "Start: " + ("find candidates from scratch" if start == "find" else "check the user's list only" if start == "check" else "check the user's list and find missing candidates") + "."}
 
@@ -1975,14 +1978,16 @@ Return JSON: {{"refined_question": "...", "object_kind": "...", "inclusion": [],
 "shortlist": 0, "top_n": 0}}"""
 
 
-def discover_prompt(frame: SelectionFrame, angle: str, per_angle: int, exclude: list[str] | None = None) -> str:
+def discover_prompt(frame: SelectionFrame, angle: str, per_angle: int, exclude: list[str] | None = None,
+                    area: str = "") -> str:
+    where = f"\nSearch area set by the user (search within it first): {area}" if area else ""
     ex = ("\n\nAlready known — do NOT list these, find others:\n" + "\n".join(f"- {x}" for x in exclude[:200])) if exclude else ""
     return f"""Find candidates for this selection study by searching the web.
 
 Study: {frame.refined_question}
 A candidate is: {frame.object_kind}. Inclusion rules: {'; '.join(frame.inclusion) or '—'}. Exclude: {'; '.join(frame.exclusion) or '—'}.{f"{chr(10)}Not candidates (competitors, benchmarks or excluded companies named in the task — do not list them): {', '.join(frame.benchmarks)}." if frame.benchmarks else ""}
 
-Search direction (use ONLY this direction): {angle}
+Search direction (use ONLY this direction): {angle}{where}
 
 Do not drop a company because it is ALSO something else (e.g. it also makes raw materials or ingredients, also
 sells, is part of a group): if it may fit the inclusion rules, list it — the screening step checks it. Exclude only
@@ -2061,6 +2066,18 @@ Objects:
 For each object and attribute: "verdict" pass | fail | unclear (fail ONLY with a source saying so), "value" (short),
 "url" and a short VERBATIM "quote" from that page. Unknown → unclear. Return JSON: {{"rows": [{{"object": "<name as
 given>", "website": "", "checks": [{{"attr": "A1", "verdict": "pass", "value": "", "url": "", "quote": ""}}]}}]}}"""
+
+
+def keep_user_conditions(frame: "SelectionFrame", conditions: list[str] | None) -> "SelectionFrame":
+    """Условия, заданные вами на форме, — в правилах включения дословно и первыми: председатель мог их
+    переформулировать, смягчить или потерять (правила включения идут в поиск, отсев и досье)."""
+    if not conditions:
+        return frame
+    def key(x: str) -> str:
+        return " ".join(x.casefold().split())
+    mine = {key(x) for x in conditions}
+    rest = [x for x in frame.inclusion if key(x) not in mine]
+    return frame.model_copy(update={"inclusion": [*conditions, *rest]})
 
 
 def chair_screen_rules(frame: "SelectionFrame") -> "SelectionFrame":

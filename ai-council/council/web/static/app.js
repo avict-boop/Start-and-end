@@ -290,33 +290,39 @@ async function api(path, opts = {}) {
 let config = null;
 let mode = "debate";
 
+// Е2: где поле формы действует — одна карта и для показа, и для запроса. Поле, которое в режиме ничего не
+// меняет, не показывается и не уходит в запрос (тест test_stage_e сверяет карту с веткой, которая выполняется)
+const FIELD_MODES = {
+  depthField: ["research"],                                 // профиль глубины исследования
+  selectionField: ["selection"],
+  freshField: ["debate", "quick", "research", "creative"],  // поиск у авторов (в «Отборе» ищет модель поиска)
+  roundsField: ["debate"],
+  optionsField: ["evaluate"],
+  researchLen: ["research"],
+  splitBtn: ["research"],
+  compactRow: ["debate", "quick"],                          // «12–20 идей» и длина варианта исследования — свои
+  chairProposesRow: ["debate", "quick", "research", "creative"],
+  factCheckRow: ["debate", "quick", "evaluate"],            // в исследовании — арбитраж доказательств
+  webField: ["debate", "quick", "research", "creative"],    // поиск у участников; в «Отборе» — своя модель поиска
+  devilField: ["debate", "quick", "research", "creative", "evaluate"],  // в «Отборе» вариантов и критики нет
+};
+const fieldOn = (id, m = mode) => (FIELD_MODES[id] || []).includes(m);
+
 function setMode(m) {
   const was = mode;
   mode = m;
   if (config && !webTouched && was !== m && $("members").children.length) { lineup.web = defaultWeb(); renderWebMembers(); }
-  if ($("depthField")) $("depthField").hidden = m !== "research";
+  for (const [id, modes] of Object.entries(FIELD_MODES)) if ($(id)) $(id).hidden = !modes.includes(m);
   // профиль глубины — только для «Исследования»: в другом режиме его лимит не действует (аудит 13.12: $12 от
   // «Тщательно» оставался у «Быстрого ответа»), при возврате — снова профиль; ваш ручной лимит не трогается
   if (was !== m && $("depth") && $("depth").value && depthBase && !budgetManual) {
     if (m === "research") $("depth").dispatchEvent(new Event("change"));
     else if (was === "research") $("budget").value = depthBase.budget;
   }
-  if ($("freshField")) $("freshField").hidden = m === "evaluate" || m === "selection";
-  if ($("selectionField")) $("selectionField").hidden = m !== "selection";
   for (const r of $("modeSeg").querySelectorAll("input[name=mode]")) r.checked = r.value === m;
-  $("roundsField").hidden = m !== "debate";
-  // «Отбор»: ищет модель поиска, заполняют две модели, спорное решает совет — длины вариантов и проверки фактов нет
-  $("optionsField").hidden = m !== "evaluate";
-  // у исследования своя длина варианта (Настройки → Исследование) — «компактные варианты» к нему не относятся
-  // «Компактные варианты» (до N слов) противоречат «12–20 идей» «Креатива» и длине варианта исследования
-  $("compact").closest("label").hidden = ["research", "creative", "evaluate", "selection"].includes(m);
-  // в «Выборе из вариантов» вариантов авторов нет — сжимать и предлагать председателю нечего
-  $("chairProposes").closest("label").hidden = m === "evaluate" || m === "selection";
-  $("researchLen").hidden = m !== "research";
-  // в исследовании вместо неё — арбитраж доказательств; в «Креативе» проверять нечего
-  $("factCheckRow").hidden = ["research", "creative", "selection"].includes(m);
-  if ($("splitBtn")) $("splitBtn").hidden = m !== "research";
+  if (m === "selection" && typeof selMethodSync === "function") selMethodSync();
   if ($("webField") && config) renderWebMembers();
+  syncArea();
   $("modeHint").textContent = MODE_HINT[m];
   if ($("chairHint")) updateChairHint();
   formChanged();
@@ -422,7 +428,7 @@ function resetModels() {
 function renderWebMembers() {
   const names = selectedMembers();
   for (const n of [...lineup.web]) if (!names.includes(n)) lineup.web.delete(n);
-  $("webField").hidden = mode === "evaluate" || !names.length;
+  $("webField").hidden = !fieldOn("webField") || !names.length;
   // председатель ищет при итоге — чтобы проверить спорное (если пишет и свой вариант — ещё и в нём)
   const chair = $("chair") ? $("chair").value : "";
   const chips = names.map((n) => `<button type="button" class="chip-tg${lineup.web.has(n) ? " on" : ""}" data-web="${esc(n)}" aria-pressed="${lineup.web.has(n)}"`
@@ -430,6 +436,7 @@ function renderWebMembers() {
   $("webMembers").innerHTML = chips;
   if ($("freshPick")) $("freshPick").innerHTML = chips;
   syncFresh();
+  syncArea();
   updateResetBtn();
 }
 
@@ -441,9 +448,7 @@ function selectedMembers() {
 function updateParamsSummary() {
   if (!config) return;
   const n = selectedMembers().length;
-  const custom = Object.keys(lineup.models).length || lineup.extra.length
-    || config.members.some((m) => m.enabled !== selectedMembers().includes(m.name));
-  const bits = [`${custom ? "Ваш состав" : "Готовый состав"} · ${n} ${plural(n, "модель", "модели", "моделей")}`];
+  const bits = [`${n} ${plural(n, "модель", "модели", "моделей")}`];  // свой ли состав — в «Изменено вручную»
   if ($("chair").value) bits.push(`председатель ${$("chair").value}`);
   if (mode === "debate") { const r = Number($("rounds").value) || 1; bits.push(`${r} ${plural(r, "раунд", "раунда", "раундов")}`); }
   bits.push(`бюджет $${Number($("budget").value) || config.budget}`);
@@ -457,7 +462,47 @@ function updateParamsSummary() {
   if (web.length && mode !== "evaluate") bits.push(`поиск: ${web.join(", ")}`);
   if ($("mock").checked) bits.push("демо");
   if ($("answerSize").value === "brief") bits.push("краткий итог");
-  $("paramsSummary").textContent = bits.join(" · ");
+  const changed = manualChanges();
+  $("paramsSummary").textContent = (changed.length ? `Изменено вручную: ${changed.join(", ")} · ` : "Как в настройках · ") + bits.join(" · ");
+  $("paramsManual").hidden = !changed.length;
+  $("paramsManualText").textContent = changed.length ? `Для этого вопроса изменено: ${changed.join(", ")}.` : "";
+}
+
+// Е2: ручная настройка — явно: что на этот вопрос отличается от «Настроек» (только поля, которые в режиме действуют)
+function manualChanges() {
+  if (!config) return [];
+  const out = [];
+  const def = config.members.filter((m) => m.enabled).map((m) => m.name).sort().join();
+  if (Object.keys(lineup.models).length || lineup.extra.length || selectedMembers().sort().join() !== def) out.push("участники");
+  if ($("chair").value && $("chair").value !== config.chair) out.push("председатель");
+  if (fieldOn("devilField") && ($("devil").value || "") !== (config.devil_advocate || "")) out.push("адвокат дьявола");
+  const defWeb = config.members.filter((m) => m.enabled && m.web_search).map((m) => m.name).sort().join();
+  if (fieldOn("webField") && [...lineup.web].filter((n) => selectedMembers().includes(n)).sort().join() !== defWeb) out.push("поиск у участников");
+  if (fieldOn("roundsField") && (Number($("rounds").value) || 1) !== Math.max(1, config.rounds || 1)) out.push("раунды");
+  if ($("criteria").value.trim()) out.push("критерии");
+  if (fieldOn("compactRow") && $("compact").checked !== !!(config.compact && config.compact.enabled)) out.push("компактные варианты");
+  if (fieldOn("factCheckRow") && $("factCheck").checked !== !!(config.fact_check && config.fact_check.enabled)) out.push("проверка фактов");
+  if (fieldOn("chairProposesRow") && $("chairProposes").checked !== !!config.chair_proposes) out.push("председатель предлагает");
+  if (mode === "research" && config.research) {
+    // длину и настройки исследования могла поставить «Глубина» на главной форме — это не ручная правка параметров
+    const depth = $("depth") && $("depth").value;
+    if (!depth && (noLimit() !== !config.research.words || (!noLimit() && Number($("researchWords").value) !== config.research.words))) out.push("длина варианта");
+    if ($("researchShorten").checked !== !!config.research.shorten) out.push("сокращение длинных");
+    if ($("researchSplit").checked !== (((config.research_all || {}).auto_split) !== false)) out.push("разбиение на части");
+    if (!depth && Object.keys(researchTuned).length) out.push("настройки исследования");
+  }
+  return out;
+}
+
+function resetManual() {
+  resetModels();
+  resetToggles();
+  $("rounds").value = Math.max(1, config.rounds || 1);
+  $("criteria").value = "";
+  researchTuned = {};
+  renderResearchTuned();
+  formChanged();
+  toast("Состав и параметры — как в настройках");
 }
 
 /* ------------------------------------------------------------ оценка стоимости — сама, по мере ввода */
@@ -476,7 +521,7 @@ async function autoEstimate() {
   const p = payload();
   const line = $("estLine");
   $("estimateBtn").className = "est-line";
-  if (p.question.length < 3) { line.textContent = "Напишите вопрос — оценим стоимость"; $("estimate").hidden = true; return; }
+  if (p.question.length < 3) { line.textContent = "Напишите вопрос — оценим стоимость"; $("estimate").hidden = true; renderUnderstood(null); return; }
   if (p.members.length < 2) { line.textContent = "Выберите хотя бы двух участников"; $("estimateBtn").classList.add("warn"); return; }
   const seq = ++estSeq;
   line.textContent = "Считаю стоимость…";
@@ -556,23 +601,75 @@ function parseOptions(text) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
+// «Обязательные условия» — по одному в строке (маркеры списка убирает сервер)
+function conditionLines() {
+  return $("conditions").value.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+// «Где искать» действует, только когда кто-то ищет: «Исследование» и «Отбор» ищут всегда, другие режимы —
+// если выбран поиск в интернете у участников
+function areaOn() {
+  if (mode === "research" || mode === "selection") return true;
+  if (mode === "evaluate" || !config) return false;
+  return [...lineup.web].some((n) => selectedMembers().includes(n));
+}
+
+function syncArea() {
+  if (!$("areaField")) return;
+  $("areaField").hidden = !areaOn();
+  $("areaHint").textContent = mode === "selection" ? "Страны, источники, площадки — идёт в задание и в каждый поиск кандидатов."
+    : "Страны, источники, площадки — идёт в задание; по нему ищут участники с поиском.";
+}
+
+function addCondition(text) {
+  const have = conditionLines();
+  if (!have.some((x) => x.toLowerCase() === text.toLowerCase())) $("conditions").value = [...have, text].join("\n");
+  growArea($("conditions"));
+  formChanged();
+}
+
+// «Что поняла программа» — до запуска, без моделей: ваши условия, фразы задания, похожие на условия, объекты таблицы
+function renderUnderstood(u) {
+  const box = $("understood");
+  if (!box) return;
+  if (!u) { box.hidden = true; box.innerHTML = ""; return; }
+  const parts = [];
+  if (u.conditions.length) parts.push(`<div class="u-row"><b>Ваши условия · ${u.conditions.length}</b> <span class="muted small">— в задание дословно, первыми</span>`
+    + `<ol class="u-list">${u.conditions.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></div>`);
+  if (u.hints.length) parts.push(`<div class="u-row"><b>Похоже на условия</b> <span class="muted small">— председатель извлечёт их и сам, но может переформулировать; чтобы не потерялись, добавьте</span>`
+    + `<ul class="u-list u-hints">${u.hints.map((h, i) => `<li><span>${esc(h)}</span> <button type="button" class="link small" data-cond="${i}">+ в условия</button></li>`).join("")}</ul></div>`);
+  if (u.objects_total) {
+    const more = u.objects_total - u.objects.length;
+    parts.push(`<div class="u-row"><b>Объекты из таблицы задания · ${u.objects_total}</b><div class="small">${u.objects.map(esc).join(", ")}${more > 0 ? ` и ещё ${more}` : ""}</div></div>`);
+  }
+  const files = [u.documents ? `${u.documents} ${plural(u.documents, "документ", "документа", "документов")}${u.doc_tokens ? ` (≈ ${Math.round(u.doc_tokens / 1000) || "<1"} тыс. токенов)` : ""}` : "",
+    u.images ? `${u.images} ${plural(u.images, "картинка", "картинки", "картинок")}` : ""].filter(Boolean);
+  if (files.length) parts.push(`<div class="u-row"><b>Файлы:</b> ${files.join(", ")}</div>`);
+  if (u.search_area) parts.push(`<div class="u-row"><b>Где искать:</b> ${esc(u.search_area)}</div>`);
+  box.hidden = !parts.length;
+  box.innerHTML = parts.length ? `<div class="u-title">Что поняла программа</div>${parts.join("")}` : "";
+  for (const b of box.querySelectorAll("[data-cond]")) b.addEventListener("click", () => addCondition(u.hints[Number(b.dataset.cond)]));
+}
+
 function payload() {
   return {
     question: $("question").value.trim(),
     mode,
-    rounds: mode === "debate" ? Number($("rounds").value) || 1 : null,
+    rounds: fieldOn("roundsField") ? Number($("rounds").value) || 1 : null,
     criteria: $("criteria").value.split(",").map((s) => s.trim()).filter(Boolean),
     options: mode === "evaluate" ? parseOptions($("options").value) : null,
     context: $("context").value.trim() || null,
+    conditions: conditionLines(),
+    search_area: areaOn() ? $("searchArea").value.trim() || null : null,
     members: selectedMembers(),
     models: Object.keys(lineup.models).length ? lineup.models : null,
     extra_members: lineup.extra.length ? lineup.extra : null,
     web_search: mode === "evaluate" || mode === "selection" ? [] : [...lineup.web].filter((n) => selectedMembers().includes(n)),
     chair: $("chair").value || null,
-    devil_advocate: $("devil").value,
-    chair_proposes: $("chairProposes").checked,
-    fact_check: mode === "creative" ? false : $("factCheck").checked,
-    compact: ["research", "creative", "evaluate", "selection"].includes(mode) ? false : $("compact").checked,
+    devil_advocate: fieldOn("devilField") ? $("devil").value : null,
+    chair_proposes: fieldOn("chairProposesRow") ? $("chairProposes").checked : null,
+    fact_check: fieldOn("factCheckRow") ? $("factCheck").checked : mode === "creative" ? false : null,
+    compact: fieldOn("compactRow") ? $("compact").checked : false,
     selection: mode === "selection" ? selectionRequest() : null,
     research_words: mode === "research" ? (noLimit() ? 0 : Number($("researchWords").value) || null) : null,
     research_shorten: mode === "research" ? $("researchShorten").checked : null,
@@ -674,6 +771,10 @@ $("followBtn").addEventListener("click", async () => {
     const r = await api(`/api/sessions/${encodeURIComponent(sid)}/request`);
     if (r.mode && r.mode !== "evaluate") setMode(r.mode);
     applyLineup(r);
+    // условия исходного заседания остаются в силе и в уточнении — пока вы их не уберёте
+    $("conditions").value = (r.conditions || []).join("\n");
+    $("searchArea").value = r.search_area || "";
+    growArea($("conditions"));
   } catch (e) { toast(`Состав исходного заседания не загружен: ${e.message}`); }
   setFormMode({ kind: "followup", id: sid, title: shortTitle(current ? current.question : "") });
   $("question").value = "";
@@ -693,6 +794,9 @@ $("repeatBtn").addEventListener("click", async () => {
   $("criteria").value = (r.criteria || []).join(", ");
   $("options").value = (r.options || []).join("\n---\n");
   $("context").value = r.context || "";
+  $("conditions").value = (r.conditions || []).join("\n");
+  $("searchArea").value = r.search_area || "";
+  growArea($("conditions")); growArea($("context"));
   applyLineup(r);
   if (r.budget) { $("budget").value = r.budget; budgetManual = true; }  // лимит исходного заседания — ваш
   uploads = (data.uploads || []).map((m) => ({ key: ++uploadSeq, name: m.name, status: "ready", meta: m }));
@@ -809,6 +913,7 @@ function renderEstimate(e) {
   }
   html += `<table>${rows}</table>`;
   $("estimate").innerHTML = html;
+  renderUnderstood(e.understood);
   const [txt, kind] = estimateSummary(e);
   $("estLine").textContent = txt;
   $("estimateBtn").className = `est-line ${kind}`;
@@ -871,6 +976,7 @@ async function initForm() {
     $("webMembers").addEventListener("click", toggleWeb);
     $("freshPick").addEventListener("click", toggleWeb);
     $("lineupReset").addEventListener("click", () => { resetModels(); toast("Модели и роли — как в настройках"); });
+    $("paramsReset").addEventListener("click", resetManual);
     $("members").addEventListener("click", (e) => {
       const b = e.target.closest("[data-pick-model]");
       if (b) pickMemberModel(b.dataset.pickModel);
@@ -924,7 +1030,7 @@ $("keyStatus").addEventListener("click", () => {
 });
 
 $("modeSeg").addEventListener("change", (e) => { if (e.target.name === "mode") setMode(e.target.value); });
-for (const id of ["question", "options", "criteria", "rounds", "budget", "context"]) $(id).addEventListener("input", formChanged);
+for (const id of ["question", "options", "criteria", "rounds", "budget", "context", "conditions", "searchArea"]) $(id).addEventListener("input", formChanged);
 for (const id of ["mock", "compact", "factCheck", "chairProposes", "chair", "devil", "researchShorten", "researchWords", "researchSplit", "selStart", "selShortlist", "selTop"]) $(id).addEventListener("change", formChanged);
 $("researchNoLimit").addEventListener("change", () => { updateShortenHint(); formChanged(); });
 $("researchWords").addEventListener("input", () => { updateShortenHint(); updateParamsSummary(); });
@@ -944,6 +1050,15 @@ $("question").addEventListener("input", () => {
   const max = window.innerHeight * 0.55;
   if (q.scrollHeight > q.clientHeight && q.clientHeight < max) { q.style.height = "auto"; q.style.height = `${Math.min(q.scrollHeight + 4, max)}px`; }
 });
+
+// условия и исходные данные — тоже растут (до трети экрана); после подстановки значения — growArea()
+function growArea(el) {
+  if (!el) return;
+  el.style.height = "";
+  const max = window.innerHeight * 0.35;
+  if (el.scrollHeight > el.clientHeight) el.style.height = `${Math.min(el.scrollHeight + 4, max)}px`;
+}
+for (const id of ["conditions", "context"]) $(id).addEventListener("input", () => growArea($(id)));
 
 $("estimateBtn").addEventListener("click", async () => {
   const box = $("estimate");
@@ -998,6 +1113,7 @@ $("form").addEventListener("submit", async (ev) => {
     setFormMode(null);
     resetLineup();
     $("question").value = ""; $("question").style.height = ""; $("context").value = ""; $("options").value = "";
+    $("conditions").value = ""; $("searchArea").value = ""; renderUnderstood(null);
     lastEstimate = null; $("estimate").hidden = true; $("estLine").textContent = "Напишите вопрос — оценим стоимость";
     openSession(id);
     loadHistory();
@@ -1642,6 +1758,7 @@ function apply(s, ev) {
     case "framing":
       s.refined = ev.refined_question; s.criteria = ev.criteria; s.requirements = ev.requirements || [];
       s.requirementKinds = ev.requirement_kinds || [];
+      s.userConditions = ev.user_conditions || [];
       s.scope =[ev.scope, ev.as_of ? `актуально на ${ev.as_of}` : ""].filter(Boolean).join(" · ");
       s.subq = ev.subquestions || []; s.lenses = ev.lenses || [];
       if (ev.lenses) s.lensOf = {};
@@ -2017,7 +2134,8 @@ function renderFraming(s) {
   const opts = (s.conditions || {}).options || {};
   $("fReqs").innerHTML = reqs.map((r, i) => {
     const id = `R${i + 1}`;
-    const tag = kinds[i] === "format" ? "оформление ответа" : kinds[i] === "condition" ? "условие к варианту" : "";
+    const mine = (s.userConditions || []).includes(r);  // с формы, дословно
+    const tag = mine ? "ваше условие" : kinds[i] === "format" ? "оформление ответа" : kinds[i] === "condition" ? "условие к варианту" : "";
     const marks = Object.keys(opts).sort().filter((l) => (opts[l].items || {})[id]).map((l) => {
       const x = opts[l].items[id];
       const [k, t] = COND_BADGE[x.status] || COND_BADGE.unknown;

@@ -290,6 +290,34 @@ main { min-width: 0; padding: 2rem clamp(1rem, 3vw, 2.5rem) 3rem; max-width: 118
 /* режимы — список строк в одной рамке: название, одна строка пояснения, примерная цена справа */
 .modes { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0; margin: 1.3rem 0 0; display: grid; gap: 0;
   min-width: 0; background: var(--surface); overflow: hidden; }
+/* этап Е: условия, исходные данные и «где искать» — на главной форме; «что поняла программа» — над запуском */
+/* настройки (этап Е): тонкая настройка, отличия от рекомендуемого, неактивные зависимые, поиск */
+.set-search { margin: .6rem 0 .8rem; }
+.set-search input { width: 100%; max-width: 32rem; }
+.set-search .hint { display: block; margin-top: .25rem; }
+.set-sec { margin-bottom: .4rem; }
+.set-fine { margin: .6rem 0 1rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); padding: .1rem .8rem; }
+.set-fine > summary { cursor: pointer; padding: .55rem 0; font-weight: 600; font-size: .92rem; }
+.set-fine[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: .5rem; }
+.set-fine-body { padding-bottom: .5rem; }
+.is-changed { position: relative; }
+.is-changed > span:first-child::before, .is-changed > b:first-child::before, .switch.is-changed b::before, .chg-dot {
+  content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; background: var(--accent); margin-right: .35rem; vertical-align: .08rem; }
+.set-reset { display: block; margin: .1rem 0 .2rem; text-align: left; }
+.is-off-input { opacity: .5; }
+.set-where { font-weight: 400; }
+.set-found { margin: .2rem 0 .8rem; }
+.params-manual { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; padding: .55rem .7rem; margin-bottom: .8rem;
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.task-extra { display: grid; gap: .2rem; margin-top: .9rem; }
+.task-extra .field { margin: 0 0 .5rem; }
+.task-extra textarea { min-height: 3.2rem; }
+.understood { padding: .75rem .9rem; margin: .9rem 0 .2rem; font-size: .9rem; border-left: 3px solid var(--accent); }
+.understood .u-title { font-weight: 600; margin-bottom: .35rem; }
+.understood .u-row { margin: .35rem 0; overflow-wrap: anywhere; }
+.understood .u-list { margin: .2rem 0 0; padding-left: 1.3rem; }
+.understood .u-list li { margin: .12rem 0; }
+.understood .u-hints li span { margin-right: .3rem; }
 .section-label { margin: 1.4rem 0 .45rem; font-size: .75rem; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .section-label + .modes { margin-top: 0; }
 .mode-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .75rem; align-items: center; padding: .6rem .9rem;

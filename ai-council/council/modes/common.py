@@ -40,6 +40,7 @@ from ..session import (
     _normalize_revision,
     check_substance,
     listed_ideas,
+    merge_user_conditions,
     normalize_ideas,
     normalize_status,
 )
@@ -144,8 +145,11 @@ async def frame(c: Council, question: str, criteria: list[str] | None, context: 
             c._emit("member_failed", stage="framing", member=chair.name, error=str(e))
             criteria = []
         criteria = criteria or default_criteria or ["Эффективность", "Реалистичность", "Риски"]
+    if c.user_conditions:  # условия из поля формы — первыми и дословно, что бы ни выделила постановка
+        c.requirements, c.requirement_kinds = merge_user_conditions(c.requirements, c.requirement_kinds,
+                                                                    c.user_conditions)
     c._emit("framing", refined_question=refined, criteria=criteria, requirements=c.requirements,
-            requirement_kinds=c.requirement_kinds)
+            requirement_kinds=c.requirement_kinds, user_conditions=c.user_conditions)
     c.head = prompts.head(refined, question, c.requirements)
     return Board(question=question, refined=refined, criteria=criteria, req=c.requirements or None,
                  context=context, mode=mode, conds=C.conditions_of(c.requirements, c.requirement_kinds))
@@ -615,5 +619,6 @@ def result(c: Council, b: Board, k: Count, v: Any, ideas: list[dict[str, Any]], 
         requirement_kinds=c.requirement_kinds, kept_originals=dict(b.kept),
         conditions={"items": b.conds, "options": k.elig} if b.conds else {},
         co_leaders=k.tied if len(k.tied) > 1 else [], decisive=k.decisive, coverage=k.cover,
-        fact_check=facts, fact_checker=c.cfg.fact_check.model if facts else "", ideas=ideas, **extra,
+        fact_check=facts, fact_checker=c.cfg.fact_check.model if facts else "", ideas=ideas,
+        user_conditions=list(c.user_conditions), **extra,
     )

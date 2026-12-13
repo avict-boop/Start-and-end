@@ -339,6 +339,8 @@ async def _ask(args) -> int:
                     criteria=criteria,
                     options=options,
                     context=context,
+                    conditions=getattr(args, "condition", None),
+                    search_area=getattr(args, "search_area", "") or "",
                     mode=mode,
                     rounds=rounds,
                     attachments=atts,
@@ -347,6 +349,7 @@ async def _ask(args) -> int:
                 )
                 res.request = {"question": question, "mode": mode, "rounds": rounds, "criteria": criteria or [],
                                "options": options or [], "context": context or "",
+                               "conditions": list(council.user_conditions), "search_area": council.search_area,
                                "members": [m.name for m in cfg.active_members], "chair": cfg.chair,
                                "devil_advocate": cfg.devil_advocate or "", "budget": cfg.max_cost_usd,
                                "chair_proposes": cfg.chair_proposes, "fact_check": cfg.fact_check.enabled,
@@ -581,6 +584,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--mode", choices=["quick", "debate", "evaluate", "research", "creative", "selection"], help="режим (по умолчанию из конфига)")
     a.add_argument("--rounds", type=int, help="число раундов критики/доработки в режиме debate")
     a.add_argument("--criteria", help='свои критерии через запятую, напр. "цена,скорость,риск"')
+    a.add_argument("--condition", action="append", default=None,
+                   help='обязательное условие (можно несколько раз), напр. --condition "бюджет не более 50 000 ₽"')
+    a.add_argument("--search-area", default="", help='где искать: страны, источники, площадки, напр. "Китай, сайты заводов"')
     a.add_argument("--option", action="append", help="готовый вариант для оценки (можно несколько раз)")
     a.add_argument("--options-file", help="файл с вариантами, разделёнными строкой ---")
     a.add_argument("--context-file", help="файл с дополнительным контекстом")

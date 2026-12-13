@@ -728,10 +728,12 @@ class View:
     def requirement_items(self) -> list[str]:
         """Требования с пометкой вида: условие к варианту отсеивает, оформление ответа выполняет председатель."""
         kinds = list(self.d.get("requirement_kinds") or [])
-        if not kinds:
+        mine = set(self.d.get("user_conditions") or [])  # заданные на форме (этап Е) — дословно
+        if not kinds and not mine:
             return self.requirements
         tag = {"condition": "условие к варианту", "format": "оформление ответа"}
-        return [r + (f" — {tag[kinds[i]]}" if i < len(kinds) and kinds[i] in tag else "")
+        return [r + (" — ваше условие" if r in mine else
+                     f" — {tag[kinds[i]]}" if i < len(kinds) and kinds[i] in tag else "")
                 for i, r in enumerate(self.requirements)]
 
     @property

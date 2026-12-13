@@ -93,6 +93,23 @@ def created_of(models: list[dict[str, Any]], mid: str) -> int:
     return next((created(m) for m in models if m.get("id") == mid), 0)
 
 
+def recommended(cfg: CouncilConfig) -> dict[str, Any] | None:
+    """Рекомендуемые значения настроек (по умолчанию программы) — с вашими участниками и ролями: на странице
+    настроек отмечено, что отличается от рекомендуемого, и это можно вернуть (этап Е)."""
+    own = {"members": [m.model_dump() for m in cfg.members], "chair": cfg.chair, "devil_advocate": cfg.devil_advocate}
+    try:
+        base = CouncilConfig.model_validate(own)
+    except ValueError:  # кворум по умолчанию больше включённых участников — кворум ваш
+        try:
+            base = CouncilConfig.model_validate({**own, "min_quorum": cfg.min_quorum})
+        except ValueError:
+            return None
+    d = editable(base)
+    for k in ("members", "chair", "devil_advocate", "branding"):  # своё у каждого — не «отличие от рекомендуемого»
+        d.pop(k, None)
+    return d
+
+
 def _repo_of(remote: str) -> str | None:
     m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?/?$", remote or "")
     return m.group(1) if m else None
@@ -112,7 +129,7 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     @app.get("/api/settings")
     async def get_settings() -> dict[str, Any]:
         cfg = base_config()
-        return {"settings": editable(cfg), "writable": writable(config_path),
+        return {"settings": editable(cfg), "writable": writable(config_path), "defaults": recommended(cfg),
                 "logo": (cfg.branding.logo or ""), "logo_writable": writable(branding_dir)}
 
     @app.put("/api/settings")

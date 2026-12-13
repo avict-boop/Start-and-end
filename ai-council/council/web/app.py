@@ -32,6 +32,7 @@ from ..reports.brand import set_brand
 from ..links import check_links, configure as configure_fetch
 from ..checkpoint import Checkpoint, Journal, classify
 from ..session import Council, CouncilError
+from ..preview import understood
 from .auth import BasicAuth
 from .push import Push
 
@@ -70,6 +71,7 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
          "series": (d.get("request") or {}).get("series") or None},
         {"type": "framing", "refined_question": d.get("refined_question", d["question"]), "criteria": d["criteria"],
          "requirements": d.get("requirements") or [], "requirement_kinds": d.get("requirement_kinds") or [],
+         "user_conditions": d.get("user_conditions") or [],
          **{k: (d.get("research") or {}).get(k)
                                                          for k in ("scope", "as_of", "subquestions", "lenses")
                                                          if (d.get("research") or {}).get(k)}},
@@ -170,6 +172,8 @@ class RunRequest(BaseModel):
     criteria: list[str] | None = None
     options: list[str] | None = None
     context: str | None = None
+    conditions: list[str] | None = None  # обязательные условия с формы: в задание дословно, их нельзя потерять
+    search_area: str | None = Field(default=None, max_length=1000)  # «Где искать»: страны, источники, площадки
     members: list[str] | None = None
     chair: str | None = None
     devil_advocate: str | None = None  # "" — без адвоката дьявола
@@ -200,6 +204,11 @@ class RunRequest(BaseModel):
     def clean_criteria(self) -> list[str] | None:
         c = [x.strip() for x in (self.criteria or []) if x.strip()]
         return c or None
+
+    @property
+    def clean_conditions(self) -> list[str]:
+        from ..session import clean_conditions
+        return clean_conditions(self.conditions)
 
 
 class ReviewRequest(BaseModel):
@@ -776,6 +785,8 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             "research": {"words": cfg.research.max_words, "shorten": cfg.research.shorten_long,
                          "factor": cfg.research.long_factor},
             "research_all": cfg.research.model_dump(),
+            # метод «Отбора»: в досье отсев, таблица и первая группа не строятся — их поля на форме не показываются
+            "selection": {"method": cfg.selection.method},
             "mode": cfg.mode,
             "rounds": cfg.debate_rounds,
             "budget": cfg.max_cost_usd,
@@ -864,6 +875,9 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             "unknown": missing,
             "warning": warning,
             "series": series_hint,
+            # «Что поняла программа»: объекты таблицы, ваши условия, похожие на условия фразы — без вызова моделей
+            "understood": understood(req.question, req.context, req.conditions, atts, mode=mode_eff,
+                                     search_area=req.search_area or ""),
         }
 
     create_lock = asyncio.Lock()  # части серии создаются одновременно с похожими вопросами — номера не должны совпасть
@@ -909,6 +923,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         mode = "evaluate" if opts else req.mode
         request = {"question": req.question, "mode": mode, "rounds": rounds,
                    "criteria": req.clean_criteria or [], "options": opts or [], "context": req.context or "",
+                   "conditions": req.clean_conditions, "search_area": (req.search_area or "").strip(),
                    "members": [m.name for m in cfg.active_members], "chair": cfg.chair,
                    "devil_advocate": cfg.devil_advocate or "", "budget": cfg.max_cost_usd,
                    "chair_proposes": cfg.chair_proposes, "fact_check": cfg.fact_check.enabled,
@@ -923,7 +938,8 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         cp = await asyncio.to_thread(
             Checkpoint.create, runs_dir(cfg), sid, cfg=cfg, question=req.question, mode=req.mode, rounds=rounds,
             criteria=req.clean_criteria, options=opts, context=req.context or None, attachments=atts,
-            history=history, followup_of=req.parent or "", vision=vision, request=request, origin="web",
+            conditions=req.clean_conditions, search_area=(req.search_area or "").strip(), history=history,
+            followup_of=req.parent or "", vision=vision, request=request, origin="web",
             mock=req.mock, extra={"uploads": req.attachments, "parent_title": parent_title,
                                   "att_warnings": att_warnings, **spec_extra})
         launch(cp, client)
@@ -1345,7 +1361,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
     # что «Обсудить финалистов» берёт из заседания «Отбора»: условия задачи, поиск и проверку, лимит денег, объём итога
     # (аудит 13.12, S10: контекст, критерии, поиск, проверка фактов и лимит терялись — лимит 0,25 $ становился 2 $)
     HANDOFF_FIELDS = ("members", "chair", "devil_advocate", "models", "extra_members", "answer_size", "mock",
-                      "context", "criteria", "web_search", "fact_check", "budget")
+                      "context", "criteria", "conditions", "search_area", "web_search", "fact_check", "budget")
 
     async def finalists_handoff(sid: str, body: FinalistsRequest) -> tuple[RunRequest, list, dict[str, Any]]:
         """Запрос «Дебатов» по финалистам, их вложения (список с досье и файлы исходного заседания) и сводка."""

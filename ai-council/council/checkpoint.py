@@ -242,7 +242,8 @@ class Checkpoint:
                criteria: list[str] | None, options: list[str] | None, context: str | None,
                attachments: list[Attachment], history: list[dict[str, Any]], followup_of: str,
                vision: dict[str, Any], request: dict[str, Any], origin: str, mock: bool = False,
-               chat_id: int | None = None, extra: dict[str, Any] | None = None) -> Checkpoint:
+               chat_id: int | None = None, extra: dict[str, Any] | None = None,
+               conditions: list[str] | None = None, search_area: str = "") -> Checkpoint:
         d = Path(runs_dir) / PAUSED_DIR / sid
         d.mkdir(parents=True, exist_ok=True)
         save_files(attachments, d / "files")
@@ -251,7 +252,8 @@ class Checkpoint:
             "message": "", "origin": origin, "chat_id": chat_id, "mock": mock,
             "seed": random.randrange(1 << 30), "config": cfg.model_dump(mode="json"),
             "question": question, "mode": mode, "rounds": rounds, "criteria": criteria, "options": options,
-            "context": context, "attachments": [a.meta() for a in attachments], "history": history,
+            "context": context, "conditions": list(conditions or []), "search_area": search_area or "",
+            "attachments": [a.meta() for a in attachments], "history": history,
             "followup_of": followup_of, "vision": vision, "request": request, "spent": 0.0, "resumes": 0,
             **(extra or {}),
         }
@@ -285,6 +287,7 @@ class Checkpoint:
         cp = cls.create(runs_dir, sid, cfg=cfg, question=data.get("question", ""), mode=req.get("mode") or data.get("mode"),
                         rounds=req.get("rounds") or 1, criteria=req.get("criteria") or None,
                         options=req.get("options") or None, context=req.get("context") or None, attachments=[],
+                        conditions=req.get("conditions") or None, search_area=req.get("search_area") or "",
                         history=data.get("thread") or [], followup_of=data.get("followup_of") or "", vision=vision,
                         request={**req, "budget": budget}, origin=origin, chat_id=chat_id,
                         extra={"redo_of": sid, "labels": authors, "resumes": 1})
@@ -367,6 +370,7 @@ class Checkpoint:
     def run_args(self) -> dict[str, Any]:
         s = self.spec
         return {"criteria": s.get("criteria"), "options": s.get("options"), "context": s.get("context"),
+                "conditions": s.get("conditions") or None, "search_area": s.get("search_area") or "",
                 "mode": s.get("mode"), "rounds": s.get("rounds"), "history": s.get("history") or [],
                 "followup_of": s.get("followup_of") or ""}
 

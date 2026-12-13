@@ -100,6 +100,23 @@
               <div class="drop-overlay" aria-hidden="true">Отпустите, чтобы приложить файлы</div>
             </div>
 
+            <div class="task-extra" id="taskExtra">
+              <div class="field">
+                <label for="conditions" class="label">Обязательные условия <span class="muted small">— по одному в строке, необязательно</span></label>
+                <textarea id="conditions" rows="2" placeholder="Например: бюджет не более 50 000 ₽&#10;только с официальной гарантией"></textarea>
+                <small class="hint">Идут в задание дословно и первыми — председатель не сможет их смягчить или потерять.</small>
+              </div>
+              <div class="field">
+                <label for="context" class="label">Исходные данные <span class="muted small">— если их нет в файлах</span></label>
+                <textarea id="context" rows="2" placeholder="Факты, цифры, список объектов — всё, что совету нужно знать"></textarea>
+              </div>
+              <div class="field" id="areaField" hidden>
+                <label for="searchArea" class="label">Где искать</label>
+                <input id="searchArea" type="text" maxlength="300" placeholder="Например: Китай и Вьетнам, сайты производителей, выставки">
+                <small class="hint" id="areaHint">Страны, источники, площадки — идёт в задание и в поиск.</small>
+              </div>
+            </div>
+
             <div class="section-label" aria-hidden="true">Режим</div>
             <fieldset class="modes" id="modeSeg">
               <legend class="sr-only">Какой ответ нужен?</legend>
@@ -142,7 +159,8 @@
                     <option value="check">проверить мой список (из задания)</option>
                     <option value="extend">мой список + найти недостающих</option>
                   </select></label>
-                <div class="row2">
+                <small class="hint" id="selDossierNote" hidden></small>
+                <div class="row2" id="selTableRow">
                   <label class="field"><span class="label">Проверять подробно</span>
                     <input id="selShortlist" type="number" min="0" max="200" placeholder="все прошедшие отсев" inputmode="numeric">
                     <small class="hint">Сколько объектов; пусто — все прошедшие отсев (до предела в настройках).</small></label>
@@ -150,7 +168,7 @@
                     <input id="selTop" type="number" min="0" max="100" placeholder="как в задании или 12" inputmode="numeric">
                     <small class="hint">Сколько отобрать (например, на переговоры).</small></label>
                 </div>
-                <div class="field"><span class="label">Эксперты при отсеве</span>
+                <div class="field" id="selExpertsField"><span class="label">Эксперты при отсеве</span>
                   <div class="chips" id="selExperts"></div>
                   <div class="row-inline"><input id="selExpertAdd" type="text" list="modelList" placeholder="модель OpenRouter, например deepseek/deepseek-chat" autocomplete="off">
                     <button type="button" class="btn small" id="selExpertAddBtn">Добавить</button></div>
@@ -161,7 +179,7 @@
                 <div class="field"><span class="label">Остановиться и показать мне</span>
                   <label class="check"><input type="checkbox" id="selRevFrame"> признаки и веса — до поиска</label>
                   <label class="check"><input type="checkbox" id="selRevCand" checked> найденных кандидатов</label>
-                  <label class="check"><input type="checkbox" id="selRevShort" checked> короткий список после отсева</label>
+                  <label class="check" id="selRevShortRow"><input type="checkbox" id="selRevShort" checked> короткий список после отсева</label>
                   <small class="hint">На остановке можно убрать лишних, добавить своих, поправить веса; оплаченное не теряется.</small></div>
               </div>
               <label class="field" id="freshField"><span class="label">Свежие данные из интернета</span>
@@ -203,11 +221,15 @@
             <section id="adviceBox" class="card advice" hidden aria-live="polite"></section>
             <details id="params" class="params card">
               <summary>
-                <span><b>Состав и параметры</b><small id="paramsSummary" class="params-sum"></small></span>
+                <span><b>Ручная настройка: состав и параметры</b><small id="paramsSummary" class="params-sum"></small></span>
                 <span class="params-edit" aria-hidden="true">Изменить</span>
                 <svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg>
               </summary>
               <div class="params-body">
+                <div class="params-manual" id="paramsManual" hidden>
+                  <span id="paramsManualText" class="small"></span>
+                  <button type="button" class="btn small" id="paramsReset" title="Модели, роли, раунды, критерии и переключатели — как в «Настройках»">↺ Всё как в настройках</button>
+                </div>
                 <div class="field" id="roundsField">
                   <label for="rounds" class="label">Раундов «критика → доработка»</label>
                   <div class="stepper"><button type="button" data-step="-1" aria-label="Меньше">−</button><input id="rounds" type="number" min="1" max="5" value="1" inputmode="numeric"><button type="button" data-step="1" aria-label="Больше">+</button></div>
@@ -226,17 +248,13 @@
                 </div>
                 <div class="row2">
                   <div class="field"><label for="chair" class="label" title="Модель, которая ставит задачу и пишет общий итог">Председатель <span class="muted small">— пишет итог</span></label><select id="chair"></select></div>
-                  <div class="field"><label for="devil" class="label" title="Участник, который нарочно ищет слабые места и возражения">Адвокат дьявола <span class="muted small">— ищет возражения</span></label><select id="devil"></select></div>
+                  <div class="field" id="devilField"><label for="devil" class="label" title="Участник, который нарочно ищет слабые места и возражения">Адвокат дьявола <span class="muted small">— ищет возражения</span></label><select id="devil"></select></div>
                 </div>
                 <p id="chairHint" class="hint chair-hint"></p>
                 <div class="field">
                   <label for="criteria" class="label">Критерии оценки</label>
                   <input id="criteria" type="text" placeholder="Например: цена, скорость, риски">
                   <small class="hint">Через запятую. Если пусто — председатель предложит сам.</small>
-                </div>
-                <div class="field">
-                  <label for="context" class="label">Дополнительный контекст</label>
-                  <textarea id="context" rows="3" placeholder="Факты, ограничения, данные — всё, что совету нужно знать"></textarea>
                 </div>
                 <div class="research-len" id="researchLen" hidden>
                   <label class="field"><span class="label">Длина варианта, слов</span>
@@ -251,17 +269,19 @@
                   <p class="hint">Варианты — материал для председателя: таблицы и полный отчёт пишет он. Больше 2000–2500 слов нужно редко — для задач с большой таблицей кандидатов; заседание станет дороже.</p>
                 </div>
                 <div class="toggles">
-                  <label class="switch"><input id="compact" type="checkbox"><span class="sw" aria-hidden="true"></span>
+                  <label class="switch" id="compactRow"><input id="compact" type="checkbox"><span class="sw" aria-hidden="true"></span>
                     <span><b>Компактные варианты</b><small>Участники пишут суть сжато, полный ответ — только председатель. Примерно в 2–3 раза дешевле. <span id="compactHint"></span></small></span></label>
                   <label class="switch" id="factCheckRow"><input id="factCheck" type="checkbox"><span class="sw" aria-hidden="true"></span>
                     <span><b>Проверка фактов</b><small>Модель с поиском в интернете проверит лидирующие варианты. <span id="factCheckHint"></span></small></span></label>
-                  <label class="switch"><input id="chairProposes" type="checkbox"><span class="sw" aria-hidden="true"></span>
+                  <label class="switch" id="chairProposesRow"><input id="chairProposes" type="checkbox"><span class="sw" aria-hidden="true"></span>
                     <span><b>Председатель тоже предлагает решение</b><small>Обычно он только ставит задачу, голосует и пишет итог — так он не судит своё.</small></span></label>
                   <label class="switch"><input id="mock" type="checkbox"><span class="sw" aria-hidden="true"></span>
                     <span><b>Демо-режим</b><small>Без ключа и без затрат — ответы ненастоящие, чтобы посмотреть, как всё работает.</small></span></label>
                 </div>
               </div>
             </details>
+
+            <section id="understood" class="understood card" hidden aria-live="polite" aria-label="Что поняла программа"></section>
 
             <div class="startbar">
               <div id="formError" class="alert bad" role="alert" hidden></div>
@@ -314,10 +334,14 @@
       <nav class="tabs set-tabs" id="setTabs" role="tablist" aria-label="Разделы настроек">
         <button type="button" role="tab" data-tab="members" class="active">Модели</button>
         <button type="button" role="tab" data-tab="session">Заседание</button>
-        <button type="button" role="tab" data-tab="facts">Проверка и голосование</button>
+        <button type="button" role="tab" data-tab="research">Исследование</button>
+        <button type="button" role="tab" data-tab="selection">Отбор</button>
+        <button type="button" role="tab" data-tab="checks">Проверка и страницы</button>
         <button type="button" role="tab" data-tab="brand">Отчёты</button>
         <button type="button" role="tab" data-tab="system">Программа</button>
       </nav>
+      <div class="set-search"><input type="search" id="setSearch" placeholder="Найти настройку: например, OCR, кворум, разведчики" aria-label="Поиск по настройкам" autocomplete="off">
+        <small class="hint">Отмечено <span class="chg-dot" aria-hidden="true"></span> — отличается от рекомендуемого; «↺» вернёт его.</small></div>
       <div id="setBody"><div class="muted">Загрузка…</div></div>
       <div class="savebar" id="saveBar">
         <span id="setState" class="muted small"></span>

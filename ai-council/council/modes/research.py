@@ -30,6 +30,7 @@ from ..session import (
     check_substance,
     collect_ideas,
     listed_ideas,
+    merge_user_conditions,
     normalize_ideas,
 )
 from ..voting import (
@@ -80,11 +81,13 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     else:
         criteria = [c.strip() for c in (fr.criteria if fr else []) if c.strip()] or list(R.DEFAULT_CRITERIA)
     sess.requirements = [r.strip() for r in (fr.requirements if fr else []) if r.strip()][:sess.cfg.max_requirements]
+    if sess.user_conditions:  # условия из поля формы — первыми и дословно (этап Е)
+        sess.requirements, _ = merge_user_conditions(sess.requirements, [], sess.user_conditions)
     subq = (fr.subquestions if fr else [])[:5] or [refined]
     scope, as_of = (fr.scope if fr else ""), (fr.as_of if fr else "")
     lenses = R.fill_lenses(fr.lenses if fr else [], sess._n_proposers()) if rc.lenses else []
     sess._emit("framing", refined_question=refined, criteria=criteria, requirements=sess.requirements,
-               scope=scope, as_of=as_of, subquestions=subq, lenses=lenses)
+               scope=scope, as_of=as_of, subquestions=subq, lenses=lenses, user_conditions=sess.user_conditions)
     req = sess.requirements or None
     objects = list(fr.objects if fr else [])
     if sess.fixed_objects:  # часть серии / сводка: объекты задала программа — в тексте вся таблица задания
@@ -445,7 +448,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
         thread=sess.history, agreement=agree, chair_proposed=not sess.chair_judge, ballot_flags=flags,
         leader_without_flagged=robust, requirements=sess.requirements, co_leaders=tied if len(tied) > 1 else [],
         decisive=decisive, coverage=cover, fact_check={}, fact_checker=ledger.get("model", "") if ledger else "",
-        ideas=ideas,
+        ideas=ideas, user_conditions=list(sess.user_conditions),
         research={"scope": scope, "as_of": as_of, "subquestions": subq, "lenses": lenses,
                   "lens_of": {label_of[n]: lens_of.get(n, "") for n in label_of},
                   "scouts": sorted(label_of[n] for n in scouts if n in label_of),

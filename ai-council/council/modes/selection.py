@@ -747,7 +747,8 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         # что просит задание — найти кандидатов, проверить данный список или и то и другое — решает председатель:
         # названия в тексте бывают конкурентами, примерами и исключёнными, а не списком на проверку
         frame = await c._ask(chair, "frame",
-                             S.frame_prompt(question, context, criteria, hint, start0, sc.max_attributes, sc.angles),
+                             S.frame_prompt(question, context, criteria, hint, start0, sc.max_attributes, sc.angles,
+                                            conditions=c.user_conditions),
                              S.SelectionFrame, meta=META)
     except (ProviderError, InvalidResponse) as e:
         if not _soft(e):
@@ -755,7 +756,9 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         raise S.CouncilError(f"рамка отбора не получилась: {e}") from e
     if not frame.attributes:
         raise S.CouncilError("рамка отбора без признаков — нечего сравнивать")
-    frame = S.chair_screen_rules(frame)
+    frame = S.keep_user_conditions(S.chair_screen_rules(frame), c.user_conditions)
+    if c.user_conditions:
+        c.requirements = list(c.user_conditions)  # в отчёте — как требования задания
     bench = {S.norm_name(b) for b in frame.benchmarks if S.norm_name(b)}
     named = list(c.fixed_objects) or (hint if start0 in ("check", "extend") and not frame.objects else [])
     seeds = [o for o in dict.fromkeys([*named, *frame.objects]) if S.norm_name(o) not in bench]
@@ -769,7 +772,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         start = "find"  # проверять нечего — ищем
     log.info("%sотбор: председатель — «%s», кандидатов в задании %d, не кандидаты (конкуренты, исключённые): %s",
              c._tag, frame.start or "—", len(seeds), ", ".join(frame.benchmarks) or "—")
-    frame = apply_frame_edits(frame, gate(c, "frame", {"frame": frame.model_dump()}))
+    frame = apply_frame_edits(frame, gate(c, "frame", {"frame": frame.model_dump()}))  # правку на остановке — как есть
     attrs = frame.attributes
     if not attrs:
         raise S.CouncilError("в рамке не осталось признаков — нечего сравнивать")
@@ -1053,7 +1056,8 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         verdict=verdict, stats=c.stats, transcript=c.transcript, started_at=started,
         duration_s=round(time.monotonic() - t0, 1), attachments=[a.meta() for a in c.attachments],
         image_notes=dict(c.image_notes), image_notes_by=c.image_notes_by, followup_of=followup_of,
-        thread=c.history, chair_proposed=False, requirements=c.requirements, selection=sel)
+        thread=c.history, chair_proposed=False, requirements=c.requirements, selection=sel,
+        user_conditions=list(c.user_conditions))
 
 
 def _word(n: int, one: str, few: str, many: str) -> str:
@@ -1306,7 +1310,7 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
                         log.info("%s%s сбоит — направление «%s» ищет %s", c._tag, m.name, a[:40], sub.name)
                         taken.add((a, sub.name))
                         m_use = sub
-                    r = await c._ask(m_use, "discover", S.discover_prompt(frame, a, sc.per_angle, known), S.Candidates,
+                    r = await c._ask(m_use, "discover", S.discover_prompt(frame, a, sc.per_angle, known, area=c.search_area), S.Candidates,
                                      meta={**META, "angle": a}, web_search=True)
                     strikes[m_use.name] = 0
                     if m_use is not m:
@@ -2732,4 +2736,5 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
         verdict=verdict, stats=c.stats, transcript=c.transcript, started_at=started,
         duration_s=round(time.monotonic() - t0, 1), attachments=[a.meta() for a in c.attachments],
         image_notes=dict(c.image_notes), image_notes_by=c.image_notes_by, followup_of=followup_of,
-        thread=c.history, chair_proposed=False, requirements=c.requirements, selection=sel)
+        thread=c.history, chair_proposed=False, requirements=c.requirements, selection=sel,
+        user_conditions=list(c.user_conditions))
