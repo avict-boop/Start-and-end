@@ -140,14 +140,36 @@ User question:
 {_context(context)}
 1. Restate the question precisely and neutrally (keep the user's intent; do not answer it).
 2. Define 3-5 short evaluation criteria that matter most for choosing the best answer (e.g. effectiveness, cost, risk, feasibility). Each criterion is 1-4 words.
-3. List the HARD REQUIREMENTS the user stated explicitly: required structure, sections, tables, length, language,
-   constraints, things that must or must not be included. Copy them faithfully, one per item, do not soften or
-   generalise them, do not invent new ones (at most {max_req}, merging only exact duplicates; an empty list if the
-   request has none). They are checked separately from the criteria. If any input looks truncated or unavailable,
-   say so in "input_gaps".
+3. {REQ_RULES.format(max_req=max_req)}
 
 JSON format:
-{{"refined_question": "...", "criteria": ["...", "..."], "requirements": ["...", "..."], "input_gaps": ["..."]}}"""
+{{"refined_question": "...", "criteria": ["...", "..."],
+  "requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
+
+
+REQ_RULES = """List the HARD REQUIREMENTS the user stated explicitly: constraints, limits, things that must or must not
+   be included, required structure, sections, tables, length, language. Copy them faithfully, one per item, do not
+   soften or generalise them, do not invent new ones (at most {max_req}, merging only exact duplicates; an empty list
+   if the request has none). They are checked separately from the criteria. Mark each with "kind":
+   "condition" — a property the chosen option itself must have (deadline, budget or price limit, location, a
+   must / must-not property of the solution); options that break it cannot be chosen;
+   "format" — how the answer must be written (structure, sections, tables, length, language, what to list or explain);
+   the chair takes care of it in the final answer.
+   If any input looks truncated or unavailable, say so in "input_gaps"."""
+
+
+def requirements_only(question: str, context: str | None, max_req: int = 20) -> str:
+    """Критерии заданы пользователем: постановка не нужна, но обязательные требования запроса — нужны."""
+    return f"""Before the council starts, prepare the task. The evaluation criteria are already set by the user: do not
+define criteria, do not restate the question and do not answer it.
+
+User question:
+{question}
+{_context(context)}
+{REQ_RULES.format(max_req=max_req)}
+
+JSON format:
+{{"requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
 
 
 # Поиск у председателя при итоге — для проверки, а не для нового материала: после итога критики и голосования нет
@@ -261,10 +283,24 @@ KEEP_VOTE = ("\nAlso fill \"keep_from_others\": 0-3 concrete, self-contained ide
              "are NOT first in your ranking and that the final answer should keep (there was no critique round).")
 
 
+COND_VOTE = """
+Hard CONDITIONS the chosen option itself must satisfy: {ids}. For EVERY proposal and EVERY one of these conditions
+fill "conditions": {{"<label>": {{"<condition id>": "yes" | "no: «exact words from the proposal that break it»" |
+"unclear: what is missing"}}}}.
+- "yes" — the proposal clearly satisfies the condition;
+- "no" — it breaks the condition: copy inside «» the exact words of the proposal that show it (they are checked
+  against the text; a "no" without such a quote counts only if the other voters agree);
+- "unclear" — the proposal does not say enough to tell.
+Judge only these conditions here, not the format of the answer."""
+
+
 def vote(question: str, criteria: list[str], proposals: dict[str, Proposal], original: str | None = None,
-         compact: bool = False, req: list[str] | None = None, keep: bool = False, context: str | None = None) -> str:
+         compact: bool = False, req: list[str] | None = None, keep: bool = False, context: str | None = None,
+         conds: list[dict[str, str]] | None = None) -> str:
     labels = ", ".join(proposals)
     note = f"\n{COMPACT_JUDGE}" if compact else ""
+    if conds:
+        note += COND_VOTE.format(ids=", ".join(f"{c['id']} ({c['text']})" for c in conds))
     return f"""{head(question, original, req)}{_context(context)}
 Criteria:
 {_criteria(criteria)}
@@ -277,7 +313,14 @@ Rank ALL of these proposals from best to worst. Include every label exactly once
 Judge substance against the criteria and the request, not length or style.{note}{REQ_VOTE if req else ""}{KEEP_VOTE if keep else ""}
 
 JSON format:
-{{"ranking": ["best label", "...", "worst label"], "rationale": "why the top choice wins"{', "keep_from_others": [{"label": "B", "idea": "..."}]' if keep else ""}}}"""
+{{"ranking": ["best label", "...", "worst label"], "rationale": "why the top choice wins"{', "keep_from_others": [{"label": "B", "idea": "..."}]' if keep else ""}{_cond_example(proposals, conds)}}}"""
+
+
+def _cond_example(proposals: dict[str, Proposal], conds: list[dict[str, str]] | None) -> str:
+    if not conds:
+        return ""
+    one = ", ".join(f'"{c["id"]}": "yes"' for c in conds[:2])
+    return ', "conditions": {' + ", ".join(f'"{l}": {{{one}}}' for l in list(proposals)[:2]) + (", ..." if len(proposals) > 2 else "") + "}"
 
 
 NONE_RULE = ("\n- The best-ranked option is not necessarily acceptable. Keep \"winner\" as the best-ranked option, but if EVERY "
@@ -306,6 +349,7 @@ def verdict(
     from_voters: bool = False,
     brief: bool = False,
     context: str | None = None,
+    conditions: str = "",
 ) -> str:
     labels = ", ".join(proposals)
     if follow_vote and leader:
@@ -330,6 +374,8 @@ def verdict(
     if co_leaders and len(co_leaders) > 1:
         agree += (f"\nTie for first place: {', '.join(co_leaders)} are equal on every voting measure (only lot separates "
                   "them). You may name any of them as the winner without a deviation reason — explain the choice in why.\n")
+    if conditions:
+        agree += "\n" + conditions + "\n"
     if brief:
         agree += "\n" + BRIEF_RULE + "\n"
     if compact:

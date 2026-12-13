@@ -100,6 +100,9 @@ class SessionResult:
     fact_check: dict[str, dict[str, Any]] = field(default_factory=dict)    # метка -> итоги проверки фактов
     fact_checker: str = ""                                            # модель, проверявшая факты
     requirements: list[str] = field(default_factory=list)             # жёсткие требования запроса
+    requirement_kinds: list[str] = field(default_factory=list)        # condition | format по каждому требованию
+    conditions: dict[str, Any] = field(default_factory=dict)          # условия к варианту и статусы по вариантам
+    kept_originals: dict[str, str] = field(default_factory=dict)      # сохранённая исходная версия → чья (метка)
     co_leaders: list[str] = field(default_factory=list)               # ничья за 1-е место (если была)
     decisive: dict[str, str] = field(default_factory=dict)            # голосующий -> лидер без его бюллетеня
     coverage: dict[str, int] | None = None                            # сколько раз сравнивались пары
@@ -142,6 +145,9 @@ class SessionResult:
             "fact_check": self.fact_check,
             "fact_checker": self.fact_checker,
             "requirements": self.requirements,
+            "requirement_kinds": self.requirement_kinds,
+            "conditions": self.conditions,
+            "kept_originals": self.kept_originals,
             "co_leaders": self.co_leaders,
             "decisive": self.decisive,
             "coverage": self.coverage,
@@ -263,6 +269,7 @@ class Council:
         self.chair_judge = False  # председатель без своего варианта (только судья и автор итога)
         self.head = ""            # общее начало запросов этапов 1–6 (вопрос) — для кэша провайдера
         self.requirements: list[str] = []  # жёсткие требования запроса (из постановки задачи)
+        self.requirement_kinds: list[str] = []  # по каждому: condition (к варианту) | format (к оформлению ответа)
         # «Компактные варианты»: число слов для участников (0 — обычный режим, полный формат у всех)
         self.compact = config.compact_proposals and config.compact_words or 0
 

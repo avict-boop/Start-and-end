@@ -353,7 +353,10 @@ class View:
         st = sel.get("stats") or {}
         ok = sum(st.get(k, 0) for k in ("document", "official", "secondary"))
         total = st.get("total") or 0
-        return {"first": names.get(rank[0]["object"], "—") if rank else "—",
+        # первый — без нарушенного обязательного условия; нарушают все — подходящих нет (аудит 13.12, S17)
+        win = sel.get("winner", rank[0]["object"] if rank else "")
+        first = (names.get(win, "—") if win else "подходящих нет (нарушены обязательные условия)" if rank else "—")
+        return {"first": first,
                 "objects": f"{len(rank)} (кандидатов было {sel.get('candidates', len(rank))})",
                 "cells": f"{ok} из {total} подтверждено цитатой" + (f", из них документом {st.get('document', 0)}"
                                                                     if st.get("document") else "")}
@@ -419,6 +422,10 @@ class View:
             out.append(("bad", "Итог не завершён", self.unfinished_line))
         if self.unacceptable:
             out.append(("bad", "Ни один вариант не подходит", "; ".join(self.unacceptable)))
+        if self.excluded_leader_line:
+            out.append(("", "Лидер голосования нарушает обязательное условие", self.excluded_leader_line))
+        if self.conditional_line:
+            out.append(("bad", "Выбор условный", self.conditional_line))
         if self.tie_line:
             out.append(("", "Ничья за первое место", self.tie_line))
         if self.deviation_line:
@@ -429,6 +436,9 @@ class View:
         if refuted:
             out.append(("bad", "Проверка фактов нашла ошибки",
                         f"Опровергнуто утверждений: {len(refuted)}. Подробности — в разделе «Проверка фактов»."))
+        kind, text = self.winner_facts_line
+        if text and (kind or "не проверены" in text):
+            out.append((kind, "Факты выбранного варианта", text))
         return out
 
     @property
@@ -580,6 +590,16 @@ class View:
         return list(self.d.get("requirements") or [])
 
     @property
+    def requirement_items(self) -> list[str]:
+        """Требования с пометкой вида: условие к варианту отсеивает, оформление ответа выполняет председатель."""
+        kinds = list(self.d.get("requirement_kinds") or [])
+        if not kinds:
+            return self.requirements
+        tag = {"condition": "условие к варианту", "format": "оформление ответа"}
+        return [r + (f" — {tag[kinds[i]]}" if i < len(kinds) and kinds[i] in tag else "")
+                for i, r in enumerate(self.requirements)]
+
+    @property
     def top_tie(self) -> list[str]:
         """Варианты, разделившие первое место (их различает только жребий)."""
         return list(self.d.get("co_leaders") or [])
@@ -639,15 +659,99 @@ class View:
         w = self.winner
         if not w or not self.tally:
             return None
-        lead = self.tally[0].get("label")
-        if not lead or lead == w or w in self.top_tie:
-            return None  # лидер или один из разделивших первое место — не отступление
+        lead = self.ok_leader or self.tally[0].get("label")
+        if not lead or lead == w or w in self.top_tie or self.unacceptable:
+            return None  # лидер (из подходящих) или один из разделивших первое место — не отступление
         reason = (self.verdict.get("deviation") or "").strip() or (self.verdict.get("why") or "").strip()
         kind = reason.split(":", 1)[0].strip().lower() if ":" in reason else ""
         names = {"fact": "опровергнутые факты у лидера", "risk": "серьёзный риск у лидера",
                  "process": "лидер не отвечает на вопрос или нарушает требования запроса"}
         text = reason.split(":", 1)[1].strip() if kind in names else reason
         return {"leader": lead, "winner": w, "kind": names.get(kind, ""), "text": text}
+
+    # ------------------------------------------------------------ обязательные условия по вариантам (Г1)
+
+    @property
+    def conditions(self) -> dict[str, Any]:
+        """{"items": [{"id": "R2", "text": …}], "options": {метка: {"status", "items": {R: {...}}}}} или {}."""
+        c = self.d.get("conditions") or {}
+        return c if c.get("items") and c.get("options") else {}
+
+    @property
+    def excluded_labels(self) -> list[str]:
+        """Варианты с установленным нарушением обязательного условия — в порядке голосования."""
+        opts = self.conditions.get("options") or {}
+        return [r.get("label") for r in self.tally if (opts.get(r.get("label")) or {}).get("status") == "fail"]
+
+    @property
+    def ok_leader(self) -> str:
+        """Лучший по голосам среди вариантов без установленного нарушения (пусто, если условий нет или нарушают все)."""
+        if not self.conditions:
+            return ""
+        bad = set(self.excluded_labels)
+        return next((r.get("label") for r in self.tally if r.get("label") not in bad), "")
+
+    def condition_issues(self, label: str) -> list[str]:
+        from ..conditions import issues
+        e = (self.conditions.get("options") or {}).get(label)
+        return issues(e, self.conditions.get("items")) if e else []
+
+    @property
+    def condition_rows(self) -> list[dict[str, Any]]:
+        """Таблица «условие × вариант» для отчётов: [{"id", "text", "cells": {метка: "да" | "нет: «…»" | …}}]."""
+        from ..conditions import STATUS_RU
+        c = self.conditions
+        rows = []
+        for it in c.get("items") or []:
+            cells = {}
+            for label, e in sorted((c.get("options") or {}).items()):
+                x = (e.get("items") or {}).get(it["id"]) or {}
+                st = x.get("status", "unknown")
+                q = (x.get("quotes") or [""])[0] if st == "fail" else ""
+                cells[label] = STATUS_RU.get(st, st) + (f": «{q}»" if q else "")
+            rows.append({"id": it["id"], "text": it["text"], "cells": cells})
+        return rows
+
+    @property
+    def conditional_line(self) -> str:
+        """Победитель выбран условно: у него не подтверждено обязательное условие."""
+        w = self.winner
+        st = ((self.conditions.get("options") or {}).get(w) or {}).get("status")
+        if not st or st in ("pass", "fail") or self.unacceptable:
+            return ""
+        return (f"У варианта {w} не подтверждено: " + "; ".join(self.condition_issues(w))
+                + ". Прежде чем действовать, проверьте это.")
+
+    @property
+    def excluded_leader_line(self) -> str:
+        """Лидер голосования нарушает обязательное условие — решением стал лучший из подходящих."""
+        if not self.tally or self.unacceptable:
+            return ""
+        lead = self.tally[0].get("label")
+        if lead not in self.excluded_labels or not self.ok_leader:
+            return ""
+        return (f"Лидер голосования {lead} нарушает обязательное условие ("
+                + "; ".join(x for x in self.condition_issues(lead) if " — нет" in x)
+                + f") — решение выбирается из подходящих; лучший из них по голосам — {self.ok_leader}.")
+
+    @property
+    def winner_facts_line(self) -> tuple[str, str]:
+        """Проверка фактов выбранного варианта, если он не входил в проверенных лидеров (аудит 13.12, №09)."""
+        w, fc = self.winner, self.fact_check
+        if not fc or not w or self.is_research or self.is_selection:
+            return "", ""
+        if w not in fc:
+            return "", (f"Проверялись факты лидеров голосования ({', '.join(fc)}); у выбранного варианта {w} факты "
+                        "не проверены.")
+        r = fc[w]
+        if not r.get("after_verdict"):
+            return "", ""
+        bad = [c.get("claim", "") for c in r.get("claims", []) if c.get("status") == "refuted"]
+        if bad:
+            return "bad", (f"Вариант {w} проверен уже после итога (председатель выбрал его не из проверенных лидеров), "
+                           f"и проверка опровергла: " + "; ".join(bad[:3]) + ". Председатель этого не видел — "
+                           "относитесь к решению осторожно.")
+        return "", f"Вариант {w} проверен после итога (председатель выбрал его не из проверенных лидеров): опровержений нет."
 
     @property
     def deviation_line(self) -> str:

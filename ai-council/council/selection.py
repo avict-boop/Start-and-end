@@ -1701,6 +1701,118 @@ def ranking(attrs: list[Attribute], table: dict[str, dict[str, dict[str, Any]]],
     return [{"object": o, "score": tot[o], "rank": i + 1, "parts": parts[o]} for i, o in enumerate(order)]
 
 
+# ------------------------------------------------------------------------- допуск к победе (аудит 13.12, S17)
+# Обязательное условие (признак с правилом исключения) — не вес в сумме баллов: посредник со «своей фабрикой: нет»
+# и ценой 10 набирал 60 баллов и побеждал производителя с «да» и ценой 20. Допуск считается отдельно и заново — после
+# заполнения таблицы и при любой смене весов; все строки остаются в таблице для сравнения.
+
+RULE_NEG = re.compile(r"(^|\s)(нет|не|без|отсутств\w*|no|not|without|lacks?)(\s|$)", re.I)
+RULE_POS = re.compile(r"(^|\s)(да|есть|имеется|является|yes|is|has)(\s|$)", re.I)
+RULE_CMP = re.compile(r"(<=|>=|≤|≥|<|>|не\s+более|не\s+больше|не\s+выше|не\s+менее|не\s+меньше|не\s+ниже|меньше|"
+                      r"менее|ниже|больше|более|выше|свыше|at\s+most|at\s+least|less\s+than|more\s+than|below|under|"
+                      r"above|over)\s*(\d[\d\s.,]*(?:\s*[^\s\d.,;]+)?)", re.I)
+CMP_OP = [("<=", r"^(<=|≤|не\s+более|не\s+больше|не\s+выше|at\s+most)"),
+          (">=", r"^(>=|≥|не\s+менее|не\s+меньше|не\s+ниже|at\s+least)"),
+          ("<", r"^(<|меньше|менее|ниже|less|below|under)"), (">", r"^(>|больше|более|выше|свыше|more|above|over)")]
+
+
+def gate_attrs(attrs: list[Attribute]) -> list[Attribute]:
+    """Признаки — обязательные условия: с правилом исключения."""
+    return [a for a in attrs if is_knockout(a)]
+
+
+def knockout_hit(a: Attribute, cell: dict[str, Any] | None) -> bool | None:
+    """Попадает ли значение ячейки под правило исключения: True — исключает, False — нет, None — не понять (нет
+    значения, правило не разобрать или вид признака не сравнивается автоматически)."""
+    if not cell or cell.get("status") in (None, "none", "disputed") or not str(cell.get("value") or "").strip():
+        return None
+    rule = (a.knockout or "").strip()
+    x = _cell_value(a, cell, column_kind(a, [cell]))
+    if x is None:
+        return None
+    if a.kind == "bool":
+        want = (True if a.better == "yes" else False if a.better == "no"
+                else True if RULE_NEG.search(rule) else False if RULE_POS.search(rule) else None)
+        return None if want is None else bool(x) != want
+    if a.kind == "number":
+        m = RULE_CMP.search(rule)
+        t = parse_number(m.group(2)) if m else None
+        if t is None:
+            return None
+        f = mass_factor(m.group(2))
+        if f is not None:
+            t = t * f / (mass_factor(f"{a.unit} {a.name}") or 1.0)
+        op = next(o for o, rx in CMP_OP if re.match(rx, m.group(1).strip(), re.I))
+        return {"<": x < t, "<=": x <= t, ">": x > t, ">=": x >= t}[op]
+    return None
+
+
+def gate_status(a: Attribute, cell: dict[str, Any] | None, screen: dict[str, Any] | None = None
+                ) -> tuple[str, str]:
+    """Статус условия у объекта: pass | fail | unknown | conflict и пояснение. «Нет» — только при значении из
+    документа, с сайта компании или из вторичного источника; неподтверждённое значение — «спорно»."""
+    cell = cell or {}
+    st = cell.get("status") or "none"
+    val = str(cell.get("value") or "").strip()
+    if st == "disputed":
+        return "conflict", "источники расходятся"
+    hit = knockout_hit(a, cell)
+    trusted = st in ("document", "official", "secondary")
+    if hit is True:
+        return ("fail" if trusted else "conflict"), f"«{val}» — правило исключения: {a.knockout}" + (
+            "" if trusted else " (значение не подтверждено)")
+    if hit is False:
+        return ("pass" if trusted else "unknown"), f"«{val}»" + ("" if trusted else " (не подтверждено)")
+    chk = next((x for x in ((screen or {}).get("checks") or []) if x.get("attr") == a.id), None)
+    if chk and chk.get("verdict") == "fail" and len(str(chk.get("quote") or "").strip()) >= 8:
+        return "fail", f"отсев: «{str(chk.get('quote'))[:120]}»"
+    if chk and chk.get("verdict") == "pass" and not val:
+        return "pass", "подтверждено при отсеве"
+    return "unknown", ("значение не найдено" if not val else f"«{val}» — правило «{a.knockout}» не сравнивается "
+                                                            "автоматически")
+
+
+def eligibility(attrs: list[Attribute], table: dict[str, dict[str, dict[str, Any]]],
+                objects: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """Допуск каждого объекта таблицы: {"status": худший статус условий, "items": {признак: {status, why}}}."""
+    gates = gate_attrs(attrs)
+    if not gates:
+        return {}
+    scr = {o["id"]: o.get("screen") or {} for o in objects or []}
+    order = {"fail": 3, "conflict": 2, "unknown": 1, "pass": 0}
+    out = {}
+    for oid, row in table.items():
+        items = {}
+        for a in gates:
+            st, why = gate_status(a, row.get(a.id), scr.get(oid))
+            items[a.id] = {"status": st, "why": why, "name": a.name}
+        out[oid] = {"status": max((x["status"] for x in items.values()), key=lambda z: order[z]), "items": items}
+    return out
+
+
+def first_group(rank: list[dict[str, Any]], elig: dict[str, dict[str, Any]] | None, top_n: int) -> list[str]:
+    """Первая группа — первые top_n в ранге среди объектов без установленного нарушения обязательного условия."""
+    ok = [r["object"] for r in rank if ((elig or {}).get(r["object"]) or {}).get("status") != "fail"]
+    return ok[:top_n or len(ok)]
+
+
+def gate_line(e: dict[str, Any] | None) -> str:
+    """«Собственная фабрика: нет («нет»…)» — что не так с условиями у объекта; пусто — всё подтверждено."""
+    if not e or e.get("status") == "pass":
+        return ""
+    ru = {"fail": "нарушено", "conflict": "спорно", "unknown": "не выяснено"}
+    return "; ".join(f"{x['name']}: {ru[x['status']]} ({x['why']})" for x in e["items"].values()
+                     if x["status"] != "pass")
+
+
+def table_winner(rank: list[dict[str, Any]], elig: dict[str, dict[str, Any]]) -> str | None:
+    """Победитель таблицы — первый в ранге без установленного нарушения; нарушают все — победителя нет (None)."""
+    for r in rank:
+        if (elig.get(r["object"]) or {}).get("status") != "fail":
+            return r["object"]
+    return None if rank else ""
+
+
 def sensitivity(attrs: list[Attribute], table: dict[str, dict[str, dict[str, Any]]], names: dict[str, str],
                 top: int = 15, limit: int = 12, use_trust: bool = True) -> list[dict[str, Any]]:
     """Где ранг неустойчив: при каком весе признака соседи по рангу меняются местами (вес меняется, остальные —
@@ -2135,6 +2247,9 @@ First group: top {top_n}.
 
 Ranking and key cells (status: Д document, С company site, В secondary, ? unverified, — not found):
 {table_txt}
+An object marked NOT ALLOWED TO WIN breaks a mandatory condition of the task: never name it the winner or recommend it
+(mention it only for comparison); the winner is the first object without that mark. If every object has it, say plainly
+that none meets the conditions. CONDITIONAL — say what must be confirmed before acting.
 
 What could change the choice:
 {voi_txt or '—'}
@@ -2191,12 +2306,18 @@ def report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str:
     table = sel["table"]
     rank = sel["ranking"]
     top_n = sel.get("top_n") or len(rank)
+    elig = sel.get("eligibility") or {}
+    group = set(first_group(rank, elig, top_n))
     origin = {o["id"]: t for o in sel["objects"] if (t := origin_label(o))}
     out = []
+    if elig and not any(e["status"] != "fail" for e in elig.values()):
+        out.append("**Подходящих нет:** у каждого объекта таблицы нарушено обязательное условие — победитель не "
+                   "назван; ранг ниже — только для сравнения.")
     if conclusion and conclusion.summary:
         out.append(conclusion.summary.strip())
     if conclusion and conclusion.next_steps:
         out.append("**Следующие шаги:**\n" + "\n".join(f"- {s}" for s in conclusion.next_steps))
+    mark = {"fail": " ✕", "conflict": " ?", "unknown": " ?"}
     scored = [a for a in attrs if a.scorable]
     out.append(f"### Ранг ({len(rank)} объектов, первая группа — {top_n})\n\n"
                "Ранг считает программа: оценка значения × надёжность источника (документ 1; сайт компании 0,8; "
@@ -2206,8 +2327,9 @@ def report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str:
                    ("" if i == 0 else f"*Ранг, продолжение ({i // COLS_PER_TABLE + 1}):*\n\n")
                    + "| № | Объект | Балл | " + " | ".join(esc(short_name(a.name)) for a in part) + " |\n|---|---|---|"
                    + "---|" * len(part) + "\n"
-                   + "\n".join(f"| {r['rank']}{' ✓' if r['rank'] <= top_n else ''} | {esc(short_name(names.get(r['object']) or '', 40))}"
-                                f"{' ⁺' if origin.get(r['object']) else ''} | "
+                   + "\n".join(f"| {r['rank']}{' ✓' if r['object'] in group else ''} | {esc(short_name(names.get(r['object']) or '', 40))}"
+                                f"{' ⁺' if origin.get(r['object']) else ''}"
+                                f"{mark.get((elig.get(r['object']) or {}).get('status', ''), '')} | "
                                 f"{str(r['score']).replace('.', ',')} | "
                                 + " | ".join(cell_text(table[r["object"]].get(a.id) or {}, True, a) for a in part) + " |"
                                 for r in rank)
@@ -2217,7 +2339,15 @@ def report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str:
                   if origin else "")
                + ("\n\n≠ — величина или период несопоставимы с единицей признака (деньги вместо штук, в сутки вместо "
                   "в год): в ранг не идёт." if any(not comparable(a, table[r["object"]].get(a.id) or {})
-                                                   for r in rank for a in scored if a.kind == "number") else ""))
+                                                   for r in rank for a in scored if a.kind == "number") else "")
+               + ("\n\n✕ — нарушено обязательное условие: в первую группу и в победители не идёт, балл — для "
+                  "сравнения; ? — условие не подтверждено: выбор условный." if any(
+                      (elig.get(r["object"]) or {}).get("status", "pass") != "pass" for r in rank) else ""))
+    bad = [r for r in rank if (elig.get(r["object"]) or {}).get("status", "pass") != "pass"]
+    if bad:
+        out.append("### Обязательные условия\n\n" + "\n".join(
+            f"- {'✕' if elig[r['object']]['status'] == 'fail' else '?'} {esc(names.get(r['object']))}: "
+            f"{esc(gate_line(elig[r['object']]))}" for r in bad))
     if sel.get("voi"):
         out.append("### Что выяснить, чтобы выбор не поменялся неожиданно\n\n"
                    + "\n".join(f"- {esc(names.get(v['object']))}: {v['text']}" for v in sel["voi"]))
@@ -2308,10 +2438,15 @@ def table_text(sel: dict[str, Any], limit: int = 40) -> str:
     """Таблица для председателя: ранг, балл и ключевые ячейки (коротко)."""
     attrs = [Attribute.model_validate(a) for a in sel["attributes"]]
     names = {o["id"]: o["name"] for o in sel["objects"]}
+    elig = sel.get("eligibility") or {}
     rows = []
     for r in sel["ranking"][:limit]:
         cells = "; ".join(f"{a.name}: {cell_text(sel['table'][r['object']].get(a.id) or {}, True)}" for a in attrs)
-        rows.append(f"{r['rank']}. {names.get(r['object'])} — {r['score']} — {cells}")
+        e = elig.get(r["object"]) or {}
+        gate = ("" if e.get("status", "pass") == "pass" else
+                f" — NOT ALLOWED TO WIN (mandatory condition broken: {gate_line(e)})" if e["status"] == "fail" else
+                f" — CONDITIONAL (mandatory condition not confirmed: {gate_line(e)})")
+        rows.append(f"{r['rank']}. {names.get(r['object'])} — {r['score']} — {cells}{gate}")
     return "\n".join(rows)
 
 

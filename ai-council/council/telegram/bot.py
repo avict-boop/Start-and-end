@@ -1370,9 +1370,13 @@ class CouncilBot:
                          "", "<i>Досье всех компаний и кнопка «Обсудить финалистов советом» — на сайте; Excel и отчёт — там же.</i>",
                          "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
             else:
+                elig = sel.get("eligibility") or {}
+                gmark = {"fail": " ✕ нарушено условие", "conflict": " ? условие не подтверждено",
+                         "unknown": " ? условие не подтверждено"}
                 top = [f"{r['rank']}. {esc(names.get(r['object'], ''))} — {str(r['score']).replace('.', ',')}"
+                       + gmark.get((elig.get(r["object"]) or {}).get("status", ""), "")
                        for r in (sel.get("ranking") or [])[:sel.get("top_n") or 12]]
-                lines = [f"🏆 <b>Первый в ранге: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
+                lines = [f"🏆 <b>Итог по таблице: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
                          f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
                          "", "<i>Таблица с цитатами и ползунками весов — на сайте; Excel и отчёт — там же.</i>",
                          "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
@@ -1414,6 +1418,13 @@ class CouncilBot:
             lines.append(f"⚖️ {esc(v.deviation_line[:400])}")
         if v.tie_line:
             lines.append(f"🤝 {esc(v.tie_line)}")
+        if v.excluded_leader_line:  # обязательные условия (аудит 13.12, Г1)
+            lines.append(f"🚫 {esc(v.excluded_leader_line[:400])}")
+        if v.conditional_line:
+            lines.append(f"❗ Выбор условный. {esc(v.conditional_line[:400])}")
+        kind, text = v.winner_facts_line
+        if text and (kind or "не проверены" in text):
+            lines.append(f"🔎 {esc(text[:400])}")
         if v.ballot_flags:
             lines.append(f"⚠️ Бюллетеней против общего мнения: {len(v.ballot_flags)}. {esc(v.robust_note)}")
         lines += ["", f"💰 ${v.cost:.2f} · ⏱ {v.duration} · вариантов: {len(v.proposals)}"]

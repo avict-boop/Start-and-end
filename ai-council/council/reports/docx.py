@@ -1318,10 +1318,24 @@ class _Report:
         if v.requirements:
             self.h("Обязательные требования", 2)
             num = _restart_numbering(self.doc, "List Number")
-            for x in v.requirements:
+            for x in v.requirement_items:
                 par = self.doc.add_paragraph(x, style="List Number")
                 if num:
                     _set_num(par, num, 0)
+        rows = v.condition_rows
+        if rows:
+            self.h("Условия по вариантам", 2)
+            _small(self.doc.add_paragraph(), "Отметки голосующих. «Нет» — установленное нарушение (большинство, с цитатой "
+                   "из варианта): такой вариант не может победить, пока есть подходящие.", MUTED, 9)
+            labels = list(rows[0]["cells"])
+            t = _table(self.doc, 1, 1 + len(labels))
+            for j, h in enumerate(["Условие", *labels]):
+                t.rows[0].cells[j].text = h
+            for r in rows:
+                cells = t.add_row().cells
+                cells[0].text = f"{r['id']}. {r['text']}"
+                for j, l in enumerate(labels, 1):
+                    cells[j].text = r["cells"][l]
         if v.attachments:
             self.h("Вложения", 2)
             for m in v.attachments:

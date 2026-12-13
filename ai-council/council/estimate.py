@@ -111,8 +111,8 @@ def plan_calls(
     own = 0 if n_options else 1  # своего варианта участник не оценивает
     critique_rounds = 0 if mode == "quick" else (1 if mode in ("evaluate", "research", "creative") else rounds)
     plan: dict[str, list[tuple[str, int]]] = {name: [] for name in members}
-    if not has_criteria:
-        plan[cfg.chair].append(("framing", 0))
+    # постановка есть всегда: при ручных критериях председатель всё равно извлекает обязательные условия (этап Г1)
+    plan[cfg.chair].append(("framing", 0))
     for name in members:
         mine = own if name in proposers else 0
         if not n_options and name in proposers:

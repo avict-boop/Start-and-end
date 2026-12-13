@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .. import conditions as C
 from .. import prompts
 from ..client import OutOfCredits, ProviderError
 from ..config import MemberConfig
@@ -22,6 +23,7 @@ from ..schemas import (
     FactCheck,
     Framing,
     Proposal,
+    RequirementList,
     Revision,
     Verdict,
 )
@@ -77,10 +79,14 @@ class Board:
     initial: dict[str, Proposal] = field(default_factory=dict)
     critiques: dict[str, CritiqueSet] = field(default_factory=dict)
     ballots: dict[str, Ballot] = field(default_factory=dict)
+    conds: list[dict[str, str]] = field(default_factory=list)  # условия к варианту (R-номера — по списку требований)
+    kept: dict[str, str] = field(default_factory=dict)         # исходная версия, сохранённая отдельным вариантом → чья
+    switched: set[str] = field(default_factory=set)            # авторы, сменившие подход при доработке
 
     @property
     def label_of(self) -> dict[str, str]:
-        return {name: l for l, name in self.authors.items() if name}
+        """Участник → его основной вариант (сохранённая исходная версия — не основной)."""
+        return {name: l for l, name in self.authors.items() if name and l not in self.kept}
 
     def note(self, stage: str, name: str = "") -> str:
         text = self.notes.get(stage, "")
@@ -98,6 +104,20 @@ async def frame(c: Council, question: str, criteria: list[str] | None, context: 
     refined = question
     if criteria:
         criteria = [x.strip() for x in criteria if x.strip()]
+        # критерии заданы вручную — постановки нет, но обязательные условия запроса всё равно нужны (аудит 13.12, №06:
+        # без них вариант со сроком 23 дня при «строго не более 10 дней» выигрывал без единого возражения)
+        c._emit("stage", stage="framing", title="Обязательные условия запроса")
+        try:
+            rl = await c._ask(chair, "framing", prompts.requirements_only(question, context, c.cfg.max_requirements)
+                              + note, RequirementList)
+            c.requirements = rl.requirements[:c.cfg.max_requirements]
+            c.requirement_kinds = rl.requirement_kinds[:c.cfg.max_requirements]
+            c._input_gaps(rl.input_gaps, chair)
+        except (ProviderError, InvalidResponse) as e:
+            if isinstance(e, OutOfCredits):
+                raise
+            c.stats[chair.name].failures.append(f"framing: {e}")
+            c._emit("member_failed", stage="framing", member=chair.name, error=str(e))
     else:
         c._emit("stage", stage="framing", title="Постановка задачи и критерии")
         try:
@@ -105,7 +125,8 @@ async def frame(c: Council, question: str, criteria: list[str] | None, context: 
                                    Framing)
             refined = framing.refined_question.strip() or question
             criteria = [x.strip() for x in framing.criteria if x.strip()]
-            c.requirements = [r.strip() for r in framing.requirements if r.strip()][:c.cfg.max_requirements]
+            c.requirements = framing.requirements[:c.cfg.max_requirements]
+            c.requirement_kinds = framing.requirement_kinds[:c.cfg.max_requirements]
             c._input_gaps(framing.input_gaps, chair)
         except (ProviderError, InvalidResponse) as e:
             if isinstance(e, OutOfCredits):
@@ -114,10 +135,11 @@ async def frame(c: Council, question: str, criteria: list[str] | None, context: 
             c._emit("member_failed", stage="framing", member=chair.name, error=str(e))
             criteria = []
         criteria = criteria or default_criteria or ["Эффективность", "Реалистичность", "Риски"]
-    c._emit("framing", refined_question=refined, criteria=criteria, requirements=c.requirements)
+    c._emit("framing", refined_question=refined, criteria=criteria, requirements=c.requirements,
+            requirement_kinds=c.requirement_kinds)
     c.head = prompts.head(refined, question, c.requirements)
     return Board(question=question, refined=refined, criteria=criteria, req=c.requirements or None,
-                 context=context, mode=mode)
+                 context=context, mode=mode, conds=C.conditions_of(c.requirements, c.requirement_kinds))
 
 
 async def propose(c: Council, b: Board) -> None:
@@ -208,7 +230,41 @@ async def revise(c: Council, b: Board, title: str) -> None:
     revised = await c._parallel("revision", jobs)
     for name, rev in revised.items():
         b.proposals[label_of[name]] = rev
+    # сменил подход: так сказал сам автор или его текст теперь дословно совпадает с чужим вариантом
+    texts = {l: C._norm(p.summary) for l, p in b.proposals.items()}
+    for name, rev in revised.items():
+        own = label_of[name]
+        if getattr(rev, "position", "") == "switched" or any(t == texts[own] for l, t in texts.items() if l != own):
+            b.switched.add(name)
     c._emit("revisions", revised={label_of[n]: p for n, p in revised.items()})
+
+
+def keep_originals(c: Council, b: Board) -> None:
+    """Исходная версия автора, сменившего при доработке подход, идёт в голосование отдельным вариантом — если у
+    запроса есть обязательные условия и такого текста среди вариантов больше нет (аудит 13.12, №06: при доработке
+    все перешли на план «23 дня», и единственный план «9 дней» при условии «не более 10 дней» пропал из выбора).
+    Её автор, как и за свой основной вариант, за неё не голосует; буквальные копии не добавляются."""
+    if not b.conds or not b.switched:
+        return
+    texts = {C._norm(p.summary) for p in b.proposals.values()}
+    free = [x for x in string.ascii_uppercase if x not in b.proposals]
+    added: dict[str, Proposal] = {}
+    for name in sorted(b.switched):
+        own = b.label_of.get(name)
+        orig = b.initial.get(own or "")
+        if orig is None or not free or C._norm(orig.summary) in texts:
+            continue
+        texts.add(C._norm(orig.summary))
+        new = free.pop(0)
+        p = Proposal.model_validate({**orig.model_dump(), "title": f"{orig.title} (исходная версия {own})"})
+        b.proposals[new], b.initial[new], b.authors[new], b.kept[new] = p, p, name, own
+        added[new] = p
+    if added:
+        c._emit("kept_originals", proposals=added, authors={l: b.authors[l] for l in added}, source=dict(b.kept))
+        c._emit("warning", stage="revision", member="",
+                text="при доработке сменили подход авторы " + ", ".join(b.kept[l] for l in added)
+                     + " — их исходные версии тоже идут в голосование: " + ", ".join(added)
+                     + " (проверка обязательных условий выберет из всех)")
 
 
 @dataclass
@@ -223,10 +279,32 @@ class Count:
     decisive: dict[str, str]
     cover: dict[str, Any]
     notes: str = ""
+    elig: dict[str, dict[str, Any]] = field(default_factory=dict)  # статусы обязательных условий по вариантам
 
     @property
     def leader(self) -> str:
         return self.rows[0].label
+
+    @property
+    def excluded(self) -> set[str]:
+        """Варианты с установленным нарушением обязательного условия."""
+        return C.excluded(self.elig)
+
+    @property
+    def ok_rows(self) -> list[Any]:
+        """Порядок голосования без вариантов с установленным нарушением (если подходящие есть)."""
+        return [r for r in self.rows if r.label not in self.excluded]
+
+    @property
+    def ok_leader(self) -> str:
+        """Лучший по голосам среди подходящих; если не подходит ни один — лидер голосования."""
+        ok = self.ok_rows
+        return ok[0].label if ok else self.leader
+
+    @property
+    def ok_tied(self) -> list[str]:
+        ok = self.ok_rows
+        return co_leaders(ok) if ok else self.tied
 
 
 def count(c: Council, b: Board, rankings: dict[str, list[str]], *, decisive_notes: bool = True,
@@ -270,14 +348,21 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
         expected = list(target)
 
         def check_ballot(bl: Ballot, e: list[str] = expected) -> Ballot:
-            return bl.model_copy(update={"ranking": normalize_ranking(bl.ranking, e)})
+            ids = {x["id"] for x in b.conds}
+            marks = {l: {r: m for r, m in v.items() if r in ids} for l, v in bl.conditions.items() if l in e}
+            return bl.model_copy(update={"ranking": normalize_ranking(bl.ranking, e),
+                                         "conditions": {l: v for l, v in marks.items() if v}})
 
         jobs[m.name] = c._ask(m, "vote",
                               prompts.vote(b.refined, b.criteria, target, b.question, bool(c.compact), req=b.req,
-                                           keep=keep, context=b.context) + b.note("vote", m.name),
-                              Ballot, check=check_ballot, meta={"labels": expected})
+                                           keep=keep, context=b.context, conds=b.conds) + b.note("vote", m.name),
+                              Ballot, check=check_ballot,
+                              meta={"labels": expected, "conditions": [x["id"] for x in b.conds]})
     b.ballots = await c._parallel("vote", jobs)
     k = count(c, b, {n: bl.ranking for n, bl in b.ballots.items()})
+    k.elig = C.judge(b.conds, b.proposals, b.authors, b.ballots)
+    if k.elig:
+        c._emit("conditions", items=b.conds, options=k.elig)
     need = (len(jobs) + 1) // 2 if len(jobs) >= 3 else len(jobs)
     if len(b.ballots) < need:  # кворум голосования (аудит 10.12: итог «как обычно» по одному бюллетеню из пяти)
         c._emit("warning", stage="vote", member="",
@@ -287,21 +372,31 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
     return k
 
 
-async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], rows: list[Any]) -> dict[str, dict]:
-    """5½. Проверка ключевых фактов лидеров голосования моделью с поиском (если включена). Сбой не прерывает."""
+SOURCE_LIKE = re.compile(r"(?:https?://|www\.)\S{3,}|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?\b", re.I)
+
+
+async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], rows: list[Any], *,
+                     labels: list[str] | None = None, known: dict[str, dict] | None = None) -> dict[str, dict]:
+    """5½. Проверка ключевых фактов лидеров голосования моделью с поиском (если включена). Сбой не прерывает.
+    labels — проверить именно эти варианты (выбранный председателем не из проверенных лидеров); known — уже
+    проверенные: событие для сайта несёт все результаты вместе."""
     fc = c.cfg.fact_check
-    if not fc.enabled or not rows:
+    if not fc.enabled or not (rows or labels):
         return {}
-    targets = [r.label for r in rows[:fc.top]]
+    targets = labels or [r.label for r in rows[:fc.top]]
     checker = MemberConfig(name=FACT_CHECKER, model=fc.model, max_tokens=fc.max_tokens, temperature=0.1,
                            reasoning_effort="none")
-    c._emit("stage", stage="factcheck", title=f"Проверка фактов: варианты {', '.join(targets)}",
+    c._emit("stage", stage="factcheck",
+            title=(f"Проверка фактов выбранного варианта {', '.join(targets)}" if labels
+                   else f"Проверка фактов: варианты {', '.join(targets)}"),
             targets=targets, model=fc.model)
 
     def status(x: Any) -> str:
         st = normalize_status(x.status)
-        # «подтверждено» без единого источника — это память модели, а не проверка (аудит 10.12)
-        return "unclear" if st == "confirmed" and not [u for u in (x.sources or []) if str(u).strip()] else st
+        # «подтверждено» без единого источника — это память модели, а не проверка (аудит 10.12); источник — ссылка
+        # или адрес сайта, а не «нет данных» (аудит 13.12, №09)
+        return ("unclear" if st == "confirmed" and not [u for u in (x.sources or []) if SOURCE_LIKE.search(str(u))]
+                else st)
 
     def check(r: FactCheck) -> FactCheck:
         return r.model_copy(update={"claims": [x.model_copy(update={"status": status(x)})
@@ -319,8 +414,32 @@ async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], 
             c._emit("member_failed", stage="factcheck", member=f"{FACT_CHECKER} ({label})", error=str(res))
             continue
         out[label] = res.model_dump()
-    c._emit("factcheck", results=out, model=fc.model)
+        if labels:
+            out[label]["after_verdict"] = True
+    c._emit("factcheck", results={**(known or {}), **out}, model=fc.model)
     return out
+
+
+async def recheck_winner(c: Council, b: Board, v: Verdict, facts: dict[str, dict]) -> None:
+    """Председатель выбрал вариант не из проверенных лидеров (опровергнуто основание лидеров) — проверить и его, если
+    хватает бюджета; иначе сказать, что он не проверен (аудит 13.12, №09). Итог уже написан: результат показывается
+    рядом с ним, а не меняет его молча."""
+    w = v.winner
+    if not c.cfg.fact_check.enabled or not facts or not w or w in facts or w not in b.proposals:
+        return
+    try:
+        got = await fact_check(c, b.refined, b.proposals, [], labels=[w], known=facts)
+    except (BudgetExceeded, OutOfCredits) as e:
+        c._emit("warning", stage="factcheck", member="",
+                text=f"факты выбранного варианта {w} не проверены — он не входил в проверенных лидеров, а на проверку "
+                     f"не хватило бюджета ({e})")
+        return
+    facts.update(got)
+    refuted = [x for x in (got.get(w) or {}).get("claims", []) if x.get("status") == "refuted"]
+    if refuted:
+        c._emit("warning", stage="factcheck", member="",
+                text=f"у выбранного варианта {w} проверка после итога опровергла: "
+                     + "; ".join(str(x.get("claim", "")) for x in refuted[:3]) + " — председатель этого не видел")
 
 
 async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas: list[dict[str, Any]], *,
@@ -329,18 +448,33 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
     chair = c.cfg.member(c.cfg.chair)
     c._emit("stage", stage="verdict", title="Итоговое решение председателя")
     valid = list(b.proposals)
-    leader = k.leader
+    # вариант с установленным нарушением обязательного условия победить не может, пока есть подходящие: «решение
+    # совета» — лучший по голосам среди подходящих, и переход к нему — не отступление (аудит 13.12, Г1)
+    excl = k.excluded
+    allowed = [l for l in valid if l not in excl]
+    none_fit = bool(k.elig) and not allowed
+    leader = k.ok_leader
+    tied = k.ok_tied
     follow = c.cfg.chair_follows_vote
     ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in ideas)
     idea_ids = [i["id"] for i in ideas]
     checks = [0]
+    cond_text = "\n".join(x for x in (C.block(b.conds, k.elig), C.rule(k.elig, [r.label for r in k.rows])) if x)
+    if leader != k.leader:
+        cond_text += (f"\nThe voting leader {k.leader} is excluded by a hard condition: the council's decision is the "
+                      f"best-ranked option without a violation, {leader}.")
 
     def check_verdict(v: Verdict) -> Verdict:
         w = normalize_label(v.winner)
         if w not in valid:
             raise ValueError(f"winner must be one of the labels {valid}, got '{v.winner}'")
+        if w in excl and allowed:
+            raise ValueError(
+                f"option {w} has an established violation of a hard condition "
+                f"({'; '.join(C.issues(k.elig[w], lang='en'))}) and cannot be the winner; choose one of "
+                f"{', '.join(allowed)}")
         deviation = v.deviation.strip()
-        if w == leader or (len(k.tied) > 1 and w in k.tied):
+        if w == leader or (len(tied) > 1 and w in tied) or none_fit:
             deviation = ""  # лидер или один из разделивших первое место — это не отступление
         elif follow and not deviation_ok(deviation):
             raise ValueError(
@@ -351,7 +485,11 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
             raise ValueError('"final_answer" is empty or a placeholder ("...") — write the complete final answer')
         checks[0] += 1
         decided = normalize_ideas(v.ideas, idea_ids, strict=checks[0] <= c.cfg.json_retries)
-        return v.model_copy(update={"winner": w, "deviation": deviation, "ideas": decided})
+        upd: dict[str, Any] = {"winner": w, "deviation": deviation, "ideas": decided}
+        if none_fit:  # нарушают все: «подходящих нет» — не на усмотрение председателя
+            upd["acceptable"] = False
+            upd["decisive_defects"] = v.decisive_defects or none_fit_defects(b, k)
+        return v.model_copy(update=upd)
 
     try:
         v = await c._ask(
@@ -361,13 +499,13 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
                             (f"{k.agree['level']} (mean Kendall tau between ballots = {k.agree['tau']:.2f}; "
                              "1 = identical rankings, 0 = unrelated)") if k.agree else "",
                             prompts.factcheck_block(facts), k.notes, leader=leader, follow_vote=follow,
-                            compact=bool(c.compact), req=b.req, co_leaders=k.tied if len(k.tied) > 1 else None,
+                            compact=bool(c.compact), req=b.req, co_leaders=tied if len(tied) > 1 else None,
                             context=b.context,
-                            ideas=ideas_text, allow_none=allow_none, from_voters=from_voters,
-                            brief=c.cfg.answer_size == "brief") + b.note("verdict")
+                            ideas=ideas_text, allow_none=allow_none or none_fit, from_voters=from_voters,
+                            brief=c.cfg.answer_size == "brief", conditions=cond_text) + b.note("verdict")
             + (prompts.CHAIR_WEB_NOTE if chair.web_search and b.web else ""),
             Verdict, check=check_verdict, max_tokens=c.verdict_tokens(chair), web_search=chair.web_search and b.web,
-            meta={"labels": valid, "leader": leader, "ideas": idea_ids},
+            meta={"labels": valid, "leader": leader, "ideas": idea_ids, "excluded": sorted(excl)},
         )
     except (ProviderError, InvalidResponse) as e:
         if isinstance(e, OutOfCredits):
@@ -375,9 +513,16 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
         # Председатель недоступен — итог по результатам голосования без синтеза.
         c.stats[chair.name].failures.append(f"verdict: {e}")
         c._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
-        v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.req))
+        v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.conds))
     decide_ideas(c, v, ideas)
+    await recheck_winner(c, b, v, facts)
     return v
+
+
+def none_fit_defects(b: Board, k: Count) -> list[str]:
+    """Почему не подходит ни один вариант — установленные нарушения по каждому (с цитатой)."""
+    return [f"{l}: " + "; ".join(x for x in C.issues(k.elig[l], b.conds) if " — нет" in x)
+            for l in [r.label for r in k.rows] if l in k.elig]
 
 
 DEVIATION_RE = re.compile(r"^\W*(fact|risk|process)\b\W*(.*)$", re.I | re.S)
@@ -393,9 +538,19 @@ def deviation_ok(text: str) -> bool:
 def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verdict:
     """Председатель не ответил — итог НЕ завершён. Лидер голосования показан как есть, без синтеза. Ничья остаётся
     ничьей: оба варианта в одном порядке при любом порядке ввода, «выбор председателя» не выдумывается. Пригодность
-    не утверждается — её никто не проверил (аудит 13.12, №01, №02)."""
-    tied = sorted(k.tied, key=lambda x: (b.proposals[x].summary, x)) if len(k.tied) > 1 else []
-    top = b.proposals[k.leader]
+    не утверждается — её никто не проверил (аудит 13.12, №01, №02). Если голосующие отметили обязательные условия,
+    действует та же проверка, что для председателя: вариант с установленным нарушением не показывается решением, а
+    если нарушают все — подходящих нет."""
+    none_fit = bool(k.elig) and not k.ok_rows
+    lead = k.ok_leader
+    tied = sorted(k.ok_tied, key=lambda x: (b.proposals[x].summary, x)) if len(k.ok_tied) > 1 and not none_fit else []
+    top = b.proposals[lead]
+    if none_fit:
+        body = ("Ни один вариант не выполняет обязательные условия запроса — по отметкам голосующих у каждого есть "
+                f"установленное нарушение. Ближе всех по голосам — «{top.title}»:\n\n{top.summary}")
+        why = f"{FALLBACK_WHY}; подходящих вариантов нет — у каждого установлено нарушение обязательного условия."
+        return Verdict(winner=k.leader, final_answer=body, why=why, risks=list(top.risks), acceptable=False,
+                       decisive_defects=none_fit_defects(b, k), unfinished="председатель не ответил")
     if tied:
         # без меток: метки зависят от порядка ввода, а текст итога не должен (тот же состав — тот же ответ)
         body = (f"Первое место по голосам делят несколько вариантов ({len(tied)}) — выбор между ними не сделан.\n\n"
@@ -403,12 +558,18 @@ def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verd
         why = f"{FALLBACK_WHY}; по голосам первое место делят {', '.join(tied)} — выбор между ними не сделан."
     else:
         body = top.summary
-        why = f"{FALLBACK_WHY}; первое место — по голосованию, итог не синтезирован."
-    if checks_needed:
+        why = (f"{FALLBACK_WHY}; первое место — по голосованию, итог не синтезирован." if lead == k.leader else
+               f"{FALLBACK_WHY}; лидер голосования {k.leader} нарушает обязательное условие — показан лучший по "
+               f"голосам из подходящих, {lead}; итог не синтезирован.")
+    checked = any(x["judged"] for e in k.elig.values() for x in e["items"].values())  # хоть одна отметка голосующих
+    if checks_needed and not checked:
         why += " Соответствие обязательным условиям никто не проверил."
-    risks = list(dict.fromkeys(r for x in (tied or [k.leader]) for r in b.proposals[x].risks))
-    return Verdict(winner=k.leader, final_answer=body, why=why, risks=risks,
-                   unfinished="председатель не ответил" + ("; пригодность не проверена" if checks_needed else ""))
+    elif checked and k.elig.get(lead, {}).get("status", "pass") != "pass":
+        why += " Не всё подтверждено: " + "; ".join(C.issues(k.elig[lead], b.conds)) + "."
+    risks = list(dict.fromkeys(r for x in (tied or [lead]) for r in b.proposals[x].risks))
+    return Verdict(winner=lead, final_answer=body, why=why, risks=risks,
+                   unfinished="председатель не ответил"
+                   + ("; пригодность не проверена" if checks_needed and not checked else ""))
 
 
 FALLBACK_WHY = "Председатель не ответил"
@@ -434,6 +595,8 @@ def result(c: Council, b: Board, k: Count, v: Any, ideas: list[dict[str, Any]], 
         image_notes=dict(c.image_notes), image_notes_by=c.image_notes_by, followup_of=followup_of,
         thread=c.history, agreement=k.agree, chair_proposed=not c.chair_judge and b.mode != "evaluate",
         ballot_flags=k.flags, leader_without_flagged=k.robust, requirements=c.requirements,
+        requirement_kinds=c.requirement_kinds, kept_originals=dict(b.kept),
+        conditions={"items": b.conds, "options": k.elig} if b.conds else {},
         co_leaders=k.tied if len(k.tied) > 1 else [], decisive=k.decisive, coverage=k.cover,
         fact_check=facts, fact_checker=c.cfg.fact_check.model if facts else "", ideas=ideas, **extra,
     )

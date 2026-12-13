@@ -993,12 +993,13 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     names = {e["id"]: e["name"] for e in objects}
     rank = S.ranking(attrs, table, use_trust=sc.use_trust)
     top_n = min(top_n or len(rank), len(rank))
+    elig = S.eligibility(attrs, table, objects)  # допуск к победе — отдельно от баллов (аудит 13.12, S17)
     sens = S.sensitivity(attrs, table, names, use_trust=sc.use_trust)
     voi = S.value_of_information(attrs, table, names, top_n, use_trust=sc.use_trust)
     sel = {"frame": frame.model_dump(), "start": start, "attributes": [a.model_dump() for a in attrs],
            "objects": objects, "table": table, "ranking": rank, "top_n": top_n, "sensitivity": sens, "voi": voi,
            "excluded": excluded, "unchecked": unchecked, "pending": pending, "experts": experts_used,
-           "candidates": len(entities),
+           "candidates": len(entities), "eligibility": elig,
            "discovery": found_meta,
            "fillers": [m.name for m in fillers], "sources": sources_used(c, table, rows),
            "stats": cell_stats(table), "settings": sc.model_dump()}
@@ -1019,10 +1020,22 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
             raise
         c.stats.setdefault(chair.name, MemberStats()).failures.append(f"verdict: {e}")
         c._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
-    winner = names.get(rank[0]["object"], "") if rank else ""
-    verdict = Verdict(winner=winner, final_answer=S.report_md(sel, conclusion),
-                      why=(conclusion.summary if conclusion else "Ранг посчитан по таблице; вывод председателя не получен."),
-                      risks=conclusion.risks if conclusion else [])
+    win_id = S.table_winner(rank, elig)
+    winner = names.get(win_id or "", "")
+    why = conclusion.summary if conclusion else "Ранг посчитан по таблице; вывод председателя не получен."
+    defects: list[str] = []
+    if elig and win_id is None:  # нарушают все — победителя нет
+        defects = [f"{names.get(r['object'])}: {S.gate_line(elig.get(r['object']))}" for r in rank[:10]]
+    elif rank and win_id != rank[0]["object"]:
+        why = (f"Первый по баллам — {names.get(rank[0]['object'])}, но у него нарушено обязательное условие "
+               f"({S.gate_line(elig.get(rank[0]['object']))}); победитель — первый из допустимых. " + why)
+    if win_id and (elig.get(win_id) or {}).get("status", "pass") != "pass":
+        why += f"\n\nВыбор условный: {S.gate_line(elig[win_id])}."
+    sel["winner"] = win_id or ""
+    verdict = Verdict(winner=winner or (names.get(rank[0]["object"], "") if rank and win_id is None else ""),
+                      final_answer=S.report_md(sel, conclusion), why=why,
+                      risks=conclusion.risks if conclusion else [],
+                      acceptable=not defects, decisive_defects=defects)
     sel["conclusion"] = conclusion.model_dump() if conclusion else None
     c._emit("verdict", verdict=verdict, ideas=[])
     if c.snapshot_dir and sc.snapshots:  # папка копий страниц — не больше предела; старые копии удаляются
@@ -2183,7 +2196,11 @@ def rerank(sel: dict[str, Any], weights: dict[str, float] | None = None, use_tru
     names = {o["id"]: o["name"] for o in sel["objects"]}
     top_n = sel.get("top_n") or len(sel["objects"])
     rank = S.ranking(attrs, sel["table"], use_trust=trust)
-    return {"ranking": rank, "sensitivity": S.sensitivity(attrs, sel["table"], names, use_trust=trust),
+    # допуск — заново при каждой смене весов: обязательное условие не превращается в вес (аудит 13.12, S17)
+    elig = S.eligibility(attrs, sel["table"], sel["objects"])
+    return {"ranking": rank, "eligibility": elig, "winner": S.table_winner(rank, elig),
+            "first_group": S.first_group(rank, elig, top_n),
+            "sensitivity": S.sensitivity(attrs, sel["table"], names, use_trust=trust),
             "voi": S.value_of_information(attrs, sel["table"], names, top_n, use_trust=trust), "names": names,
             "origin": {o["id"]: t for o in sel["objects"]
                        if (t := " · ".join(x for x in (S.origin_label(o), S.agree_label(o)) if x))},

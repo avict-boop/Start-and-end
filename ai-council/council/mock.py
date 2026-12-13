@@ -61,7 +61,9 @@ class MockClient:
                               citations=["https://example.com/stat", "https://example.org/report"] if stage == "arbitration" else [])
         if stage == "framing":
             out = {"refined_question": "Уточнённый вопрос (mock)", "criteria": ["Польза", "Стоимость", "Риски"],
-                   "requirements": ["Ответ на русском языке", "Привести таблицу с цифрами"]}
+                   "requirements": [{"text": "Ответ на русском языке", "kind": "format"},
+                                    {"text": "Привести таблицу с цифрами", "kind": "format"},
+                                    {"text": "Бюджет запуска — не больше 600 000 ₽", "kind": "condition"}]}
         elif stage in ("proposal", "revision"):
             out = {
                 "title": f"Вариант {who}" + (" (доработан)" if stage == "revision" else ""),
@@ -120,6 +122,10 @@ class MockClient:
         elif stage == "vote":
             ranking = sorted(meta["labels"], key=lambda l: _h(l) % 100)  # общий «вкус» у всех → консенсус
             out = {"ranking": ranking, "rationale": f"{ranking[0]} лучше всего соответствует критериям."}
+            if meta.get("conditions"):  # демо: у последнего по вкусу бюджет «не ясен», у остальных — в пределах
+                last = sorted(meta["labels"], key=lambda l: _h(l) % 100)[-1] if len(meta["labels"]) > 1 else ""
+                out["conditions"] = {l: {r: ("unclear: бюджет запуска не посчитан целиком (демо)" if l == last
+                                             else "yes") for r in meta["conditions"]} for l in meta["labels"]}
         elif stage == "verdict":
             out = {
                 "winner": meta["leader"],

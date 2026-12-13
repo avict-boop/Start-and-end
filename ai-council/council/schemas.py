@@ -90,12 +90,92 @@ def _unwrap(data: Any, required: tuple[str, ...]) -> Any:
     return data
 
 
+# Требование к оформлению ответа (структура, таблицы, длина, язык) — его выполняет председатель в итоге; в отличие от
+# условия к самому варианту (срок, бюджет, место, обязательное свойство), оно не делает вариант непригодным.
+FORMAT_REQ = re.compile(
+    r"(\bответ(?!ствен)|формат|таблиц|\bраздел(?!ени)|структур[аеуы] ответ|на \w+ском языке|язык[еау]? ответ|"
+    r"\bслов\b|\d+\s*слов|страниц|абзац|markdown|по пунктам|\d+\s*пункт|\bкратк(?!осроч)|подробн|перечисл|"
+    r"заголов|\bотч[её]т|резюме|\bformat|\btable|\bsection|\bwords?\b|in \w+ language|\blength|\bbullet|"
+    r"\bheading|\bsummary)", re.I)
+
+
+def requirement_kind(text: str) -> str:
+    """Вид требования без подсказки модели: «format» — оформление ответа, иначе «condition» — условие к варианту."""
+    return "format" if FORMAT_REQ.search(text or "") else "condition"
+
+
+def _kind_word(k: Any, text: str) -> str:
+    k = str(k or "").strip().lower()
+    if k.startswith(("format", "формат", "present", "answer", "оформ")):
+        return "format"
+    if k.startswith(("cond", "услов", "constraint", "option", "hard", "must", "огранич")):
+        return "condition"
+    return requirement_kind(text)
+
+
+def _requirements(data: dict) -> None:
+    """requirements: строки или объекты {"text", "kind"} → тексты и виды (condition | format) с одними номерами R1…"""
+    reqs = data.get("requirements")
+    if reqs is None:
+        reqs = _pick(data, "hard_requirements", "must_have", "constraints")
+    raw = reqs if isinstance(reqs, list) else to_list(reqs)
+    given = data.get("requirement_kinds")
+    given = given if isinstance(given, list) and len(given) == len(raw) else [None] * len(raw)
+    texts, kinds = [], []
+    for x, k in zip(raw, given):
+        if isinstance(x, dict):
+            t = to_text(_pick(x, "text", "requirement", "name", "description") or x).strip()
+            k = _pick(x, "kind", "type") or k
+        else:
+            t = to_text(x).strip()
+        if t:
+            texts.append(t)
+            kinds.append(_kind_word(k, t))
+    data["requirements"] = texts[:40]  # предел — max_requirements в оркестраторе
+    data["requirement_kinds"] = kinds[:40]
+
+
+COND_FAIL = re.compile(r"^\W*(no\b|нет\b|fail|false|violat|break|не\s+(соответств|выполн|удовлетвор)|наруш)", re.I)
+COND_PASS = re.compile(r"^\W*(yes\b|да\b|pass|ok\b|true|meets|satisf|соответств|выполн|удовлетвор)", re.I)
+COND_UNCLEAR = re.compile(r"^\W*(unclear|unknown|n/?a\b|\?|неясн|не\s*ясн|неизвест|нет\s+данных|не\s+указ|"
+                          r"cannot|can't|not\s+(stated|specified|mentioned)|спорн)", re.I)
+QUOTE_RE = re.compile(r"[«“\"„]([^»”\"]{2,})[»”\"]")
+
+
+def condition_mark(m: Any) -> dict[str, str] | None:
+    """Отметка голосующего по одному условию → {"status": pass|fail|unclear, "quote": цитата из варианта, "note"}."""
+    if isinstance(m, dict):
+        text = to_text(_pick(m, "status", "verdict", "value", "result") or "")
+        quote = to_text(_pick(m, "quote", "evidence") or "").strip()
+        note = to_text(_pick(m, "note", "reason", "why") or "").strip()
+    elif isinstance(m, bool):
+        text, quote, note = ("yes" if m else "no"), "", ""
+    else:
+        text, quote, note = to_text(m), "", ""
+    text = text.strip()
+    if not text:
+        return None
+    hit = next(((st, x) for st, rx in (("unclear", COND_UNCLEAR), ("fail", COND_FAIL), ("pass", COND_PASS))
+                if (x := rx.match(text))), None)
+    if hit is None:
+        return None
+    status, found = hit
+    rest = re.sub(r"^\w*", "", text[found.end():]).strip(" :—–-,.;\t\n")
+    if not quote:
+        q = QUOTE_RE.search(rest)
+        quote = q.group(1).strip() if q else ""
+    if not note:
+        note = "" if rest.strip("«»“”\"„ ") == quote else rest
+    return {"status": status, "quote": quote[:300], "note": note[:300]}
+
+
 class Framing(BaseModel):
     """Шаг 0: председатель уточняет вопрос и формирует критерии."""
 
     refined_question: str
     criteria: list[str] = Field(min_length=1, max_length=7)
     requirements: list[str] = Field(default_factory=list)  # жёсткие требования запроса пользователя
+    requirement_kinds: list[str] = Field(default_factory=list)  # по каждому: condition (к варианту) | format (к ответу)
     input_gaps: list[str] = Field(default_factory=list)    # что во входе обрезано или недоступно (по мнению председателя)
 
     @model_validator(mode="before")
@@ -115,10 +195,28 @@ class Framing(BaseModel):
                 crit = [to_text(c.get("name") if isinstance(c, dict) and c.get("name") else c) for c in crit][:7]
             data["criteria"] = crit
             data["refined_question"] = to_text(data["refined_question"])
-            reqs = data.get("requirements")
-            if reqs is None:
-                reqs = _pick(data, "hard_requirements", "must_have", "constraints")
-            data["requirements"] = [r for r in to_list(reqs) if r.strip()][:40]  # предел — max_requirements в оркестраторе
+            _requirements(data)
+            data["input_gaps"] = [g for g in to_list(data.get("input_gaps")) if g.strip()][:10]
+        return data
+
+
+class RequirementList(BaseModel):
+    """Обязательные требования запроса, когда критерии заданы вручную и постановки задачи нет (аудит 13.12, №06:
+    без неё список условий был пуст, и ничто не мешало выбрать вариант, нарушающий срок из вопроса)."""
+
+    requirements: list[str] = Field(default_factory=list)
+    requirement_kinds: list[str] = Field(default_factory=list)
+    input_gaps: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shape(cls, data: Any) -> Any:
+        data = _unwrap(data, ("requirements",))
+        if isinstance(data, list):
+            data = {"requirements": data}
+        if isinstance(data, dict):
+            data = dict(data)
+            _requirements(data)
             data["input_gaps"] = [g for g in to_list(data.get("input_gaps")) if g.strip()][:10]
         return data
 
@@ -314,6 +412,33 @@ class Ballot(BaseModel):
     ranking: list[str]
     rationale: str = ""
     keep_from_others: list[dict[str, str]] = Field(default_factory=list)  # «Быстрый ответ»: ценное из других вариантов
+    # обязательные условия по каждому варианту: {"A": {"R2": {"status": "pass|fail|unclear", "quote": "…"}}}
+    conditions: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
+
+    @field_validator("conditions", mode="before")
+    @classmethod
+    def _conditions(cls, v: Any) -> dict[str, dict[str, dict[str, str]]]:
+        """Терпимо к форме: {"A": {"R2": "no: «цитата»"}}, {"A": [{"id": "R2", "status": "no"}]} или
+        [{"label": "A", "req": "R2", "status": "no", "quote": "…"}]."""
+        rows: list[tuple[Any, Any, Any]] = []
+        if isinstance(v, dict):
+            for label, marks in v.items():
+                if isinstance(marks, dict):
+                    rows += [(label, rid, m) for rid, m in marks.items()]
+                elif isinstance(marks, list):
+                    rows += [(label, _pick(m, "id", "req", "requirement", "condition") if isinstance(m, dict) else None, m)
+                             for m in marks]
+        elif isinstance(v, list):
+            rows += [(_pick(m, "label", "option", "proposal"), _pick(m, "id", "req", "requirement", "condition"), m)
+                     for m in v if isinstance(m, dict)]
+        out: dict[str, dict[str, dict[str, str]]] = {}
+        for label, rid, m in rows:
+            lab = re.sub(r"^(PROPOSAL|OPTION|ВАРИАНТ|ПРЕДЛОЖЕНИЕ)\s*", "", to_text(label).strip().upper()).strip(" .:()[]\"'")
+            num = re.search(r"\d+", to_text(rid))
+            mark = condition_mark(m)
+            if lab and num and mark:
+                out.setdefault(lab, {})[f"R{int(num.group(0))}"] = mark
+        return out
 
     @field_validator("keep_from_others", mode="before")
     @classmethod

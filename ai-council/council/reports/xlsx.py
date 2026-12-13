@@ -34,12 +34,17 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
     ws = wb.active
     ws.title = "Ранг"
     scored = [a for a in attrs if a.scorable]
-    ws.append(["№", "Объект", "Сайт", "Балл", "Первая группа", "Кто подтвердил (отсев)", "Эксперты"]
-              + [f"{a.name} (вес {a.weight:g})" for a in scored])
+    group = set(rr.get("first_group") or [r["object"] for r in rr["ranking"] if r["rank"] <= top_n])
+    elig = rr.get("eligibility") or {}
+    ws.append(["№", "Объект", "Сайт", "Балл", "Первая группа", "Обязательные условия", "Кто подтвердил (отсев)",
+               "Эксперты"] + [f"{a.name} (вес {a.weight:g})" for a in scored])
     for r in rr["ranking"]:
         o = objs.get(r["object"], {})
-        ws.append([r["rank"], names.get(r["object"]), o.get("website", ""), r["score"], "да" if r["rank"] <= top_n else "",
-                   S.agree_label(o), S.expert_votes(o)]
+        e = elig.get(r["object"]) or {}
+        gate = ("" if not e else "выполнены" if e["status"] == "pass" else
+                ("нарушено: " if e["status"] == "fail" else "не подтверждено: ") + S.gate_line(e))
+        ws.append([r["rank"], names.get(r["object"]), o.get("website", ""), r["score"],
+                   "да" if r["object"] in group else "", gate, S.agree_label(o), S.expert_votes(o)]
                   + [round(r["parts"].get(a.id, 0) * 100, 1) for a in scored])
     _style_head(ws, bold)
 

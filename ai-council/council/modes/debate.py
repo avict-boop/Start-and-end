@@ -18,6 +18,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     for r in range(rounds):
         await common.critique(c, b, f"Критика, раунд {r + 1}/{rounds}")
         await common.revise(c, b, f"Доработка, раунд {r + 1}/{rounds}")
+    common.keep_originals(c, b)
     k = await common.vote(c, b)
     facts = await common.fact_check(c, b.refined, b.proposals, k.rows)
     ideas = collect_ideas(b.critiques, exclude={k.leader})

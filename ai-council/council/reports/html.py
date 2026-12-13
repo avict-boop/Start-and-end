@@ -849,7 +849,16 @@ def _request(v: View, *, images: bool) -> str:
     if v.refined:
         parts.append(f'<p><span class="muted">Как председатель уточнил вопрос:</span> {_e(v.refined)}</p>')
     if v.requirements:
-        parts.append('<h3>Обязательные требования</h3><ol>' + "".join(f"<li>{_e(r)}</li>" for r in v.requirements) + "</ol>")
+        parts.append('<h3>Обязательные требования</h3><ol>' + "".join(f"<li>{_e(r)}</li>" for r in v.requirement_items) + "</ol>")
+    rows = v.condition_rows
+    if rows:
+        labels = list(rows[0]["cells"])
+        parts.append('<h3>Условия по вариантам</h3><p class="muted">Отметки голосующих. «Нет» — установленное нарушение '
+                     '(большинство, с цитатой из варианта): такой вариант не может победить, пока есть подходящие.</p>'
+                     '<table><thead><tr><th>Условие</th>' + "".join(f"<th>{_e(l)}</th>" for l in labels) + "</tr></thead><tbody>"
+                     + "".join(f"<tr><td>{_e(r['id'])}. {_e(r['text'])}</td>"
+                               + "".join(f"<td>{_e(r['cells'][l])}</td>" for l in labels) + "</tr>" for r in rows)
+                     + "</tbody></table>")
     if v.attachments:
         items = "".join(f"<li>{_e(v.attachment_label(m))}" + (f' <span style="color:var(--warn)">— {_e(m["warning"])}</span>'
                                                                if m.get("warning") else "") + "</li>" for m in v.attachments)

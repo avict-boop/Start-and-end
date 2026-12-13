@@ -508,9 +508,21 @@ function selTable(id) {
   };
   const top = d.top_n || (d.ranking || []).length;
   const w = st.weights;
-  $("selTableBox").innerHTML = `<div class="table-wrap"><table class="sel-table sel-wide"><thead><tr><th>№</th><th>Объект</th><th>Балл</th>${attrs.map((a) => `<th title="${esc(a.name)}">${esc(selShort(a.name))}${a.scorable_kind ? ` <span class="muted small">×${w[a.id] ?? a.weight}</span>` : ""}</th>`).join("")}</tr></thead>
-    <tbody>${(d.ranking || []).map((r) => `<tr class="${r.rank <= top ? "sel-top" : ""}"><td>${r.rank}${r.rank <= top ? " ✓" : ""}</td>
-      <td><b>${esc(names[r.object] || r.object)}</b>${(d.origin || {})[r.object] ? `<br><span class="muted small">${esc(d.origin[r.object])}</span>` : ""}</td><td>${String(r.score).replace(".", ",")}</td>${attrs.map((a) => cell(r.object, a)).join("")}</tr>`).join("")}</tbody></table></div>
+  // допуск — отдельно от баллов: нарушенное обязательное условие не пускает в первую группу и в победители (S17)
+  const elig = d.eligibility || {};
+  const group = new Set(d.first_group || (d.ranking || []).filter((r) => r.rank <= top).map((r) => r.object));
+  const GATE = { fail: ["bad", "✕ нарушено условие"], conflict: ["warn", "? условие спорно"], unknown: ["warn", "? условие не подтверждено"] };
+  const gate = (oid) => {
+    const e = elig[oid];
+    const g = e && GATE[e.status];
+    if (!g) return "";
+    const why = Object.values(e.items || {}).filter((x) => x.status !== "pass").map((x) => `${x.name}: ${x.why}`).join("; ");
+    return `<br><span class="badge ${g[0]}" title="${esc(why)}">${g[1]}</span>`;
+  };
+  const none = Object.keys(elig).length && !Object.values(elig).some((e) => e.status !== "fail");
+  $("selTableBox").innerHTML = `${none ? `<div class="alert warn">Подходящих нет: у каждого объекта нарушено обязательное условие — ранг только для сравнения.</div>` : ""}<div class="table-wrap"><table class="sel-table sel-wide"><thead><tr><th>№</th><th>Объект</th><th>Балл</th>${attrs.map((a) => `<th title="${esc(a.name)}">${esc(selShort(a.name))}${a.scorable_kind ? ` <span class="muted small">×${w[a.id] ?? a.weight}</span>` : ""}</th>`).join("")}</tr></thead>
+    <tbody>${(d.ranking || []).map((r) => `<tr class="${group.has(r.object) ? "sel-top" : ""}"><td>${r.rank}${group.has(r.object) ? " ✓" : ""}</td>
+      <td><b>${esc(names[r.object] || r.object)}</b>${(d.origin || {})[r.object] ? `<br><span class="muted small">${esc(d.origin[r.object])}</span>` : ""}${gate(r.object)}</td><td>${String(r.score).replace(".", ",")}</td>${attrs.map((a) => cell(r.object, a)).join("")}</tr>`).join("")}</tbody></table></div>
     ${(d.voi || []).length ? `<h4>Что выяснить, чтобы выбор не поменялся неожиданно</h4><ul>${d.voi.map((v) => `<li>${esc(names[v.object] || v.object)}: ${esc(v.text)}</li>`).join("")}</ul>` : ""}
     ${(d.sensitivity || []).length ? `<h4>Устойчивость ранга к весам</h4><ul>${d.sensitivity.slice(0, 8).map((x) => `<li>${esc(x.text)}</li>`).join("")}</ul>` : ""}`;
   $("selXlsx").href = `/api/sessions/${encodeURIComponent(id)}/selection.xlsx?weights=${encodeURIComponent(Object.entries(w).map(([k, v]) => `${k}:${v}`).join(","))}&trust=${st.trust === false ? 0 : 1}`;

@@ -1626,7 +1626,8 @@ function apply(s, ev) {
       break;
     case "framing":
       s.refined = ev.refined_question; s.criteria = ev.criteria; s.requirements = ev.requirements || [];
-      s.scope = [ev.scope, ev.as_of ? `актуально на ${ev.as_of}` : ""].filter(Boolean).join(" · ");
+      s.requirementKinds = ev.requirement_kinds || [];
+      s.scope =[ev.scope, ev.as_of ? `актуально на ${ev.as_of}` : ""].filter(Boolean).join(" · ");
       s.subq = ev.subquestions || []; s.lenses = ev.lenses || [];
       if (ev.lenses) s.lensOf = {};
       logAdd(s, `Критерии: ${(ev.criteria || []).join(", ")}`);
@@ -1647,6 +1648,13 @@ function apply(s, ev) {
       break;
     case "revisions":
       for (const [l, p] of Object.entries(ev.revised)) { s.proposals[l] = p; s.revised[l] = true; }
+      break;
+    case "kept_originals":  // автор сменил подход — его исходная версия идёт в голосование отдельным вариантом
+      for (const [l, p] of Object.entries(ev.proposals || {})) { s.proposals[l] = p; s.initial[l] = p; s.authors[l] = (ev.authors || {})[l] ?? null; }
+      s.kept = ev.source || {};
+      break;
+    case "conditions":  // обязательные условия по вариантам: да / нет / неизвестно / спорно
+      s.conditions = { items: ev.items || [], options: ev.options || {} };
       break;
     case "tally":
       s.tally = ev.rows;
@@ -1984,7 +1992,20 @@ function renderFraming(s) {
       + (m ? `<div class="lens-text">${esc(m[2])}</div>` : "") + "</li>";
   }).join("");
   $("fReqRow").hidden = !reqs.length;
-  $("fReqs").innerHTML = reqs.map((r, i) => `<li><span class="rq">R${i + 1}</span><span>${esc(r)}</span></li>`).join("");
+  const kinds = s.requirementKinds || [];
+  const opts = (s.conditions || {}).options || {};
+  $("fReqs").innerHTML = reqs.map((r, i) => {
+    const id = `R${i + 1}`;
+    const tag = kinds[i] === "format" ? "оформление ответа" : kinds[i] === "condition" ? "условие к варианту" : "";
+    const marks = Object.keys(opts).sort().filter((l) => (opts[l].items || {})[id]).map((l) => {
+      const x = opts[l].items[id];
+      const [k, t] = COND_BADGE[x.status] || COND_BADGE.unknown;
+      const hint = (x.quotes || [])[0] ? `«${x.quotes[0]}»` : (x.notes || [])[0] || "";
+      return `<span class="badge ${k}" title="${esc(hint)}">${esc(l)}: ${t}</span>`;
+    }).join(" ");
+    return `<li><span class="rq">${id}</span><span>${esc(r)}${tag ? ` <span class="muted small">· ${tag}</span>` : ""}`
+      + `${marks ? `<div class="small" style="margin-top:.2rem">${marks}</div>` : ""}</span></li>`;
+  }).join("");
   // пока идёт заседание — сразу под вопросом; когда есть решение — ниже решения и обоснования
   const after = s.verdict ? $("whySec") : document.querySelector("#session .s-head");
   if (after.nextElementSibling !== $("frameSec")) after.after($("frameSec"));
@@ -2323,17 +2344,33 @@ function renderVerdict(s) {
     $("vSub").textContent = [`лидер сравнения — вариант ${v.winner}${p && p.title ? ` «${p.title}»` : ""}, но он не рекомендован`, firsts].filter(Boolean).join(" · ");
   } else $("vSub").textContent = [`Вариант ${v.winner}`, s.authors[v.winner] != null ? (authorOf(s, v.winner) === "автор скрыт" ? "автор скрыт" : `предложил ${authorOf(s, v.winner)}`) : "ваш вариант", firsts].filter(Boolean).join(" · ");
 
-  const lead = s.tally && s.tally[0] && s.tally[0].label;
-  const tie = (s.coLeaders || []).length > 1;
+  // обязательные условия: вариант с установленным «нет» победить не может — «лидер» — лучший по голосам из подходящих
+  const copts = (s.conditions || {}).options || {};
+  const excl = (s.tally || []).map((r) => r.label).filter((l) => (copts[l] || {}).status === "fail");
+  const voteLead = s.tally && s.tally[0] && s.tally[0].label;
+  const okLead = ((s.tally || []).find((r) => !excl.includes(r.label)) || {}).label;
+  const lead = okLead || voteLead;
+  const coLead = (s.coLeaders || []).filter((l) => !excl.includes(l));
+  const tie = coLead.length > 1;
   // председатель не ответил: итог не окончательный, «выбор председателя» не выдумывается (аудит 13.12, №01, №02)
   const unfinished = s.mode !== "selection" && (!!v.unfinished || String(v.why || "").startsWith("Председатель не ответил"));
-  const deviated = lead && v.winner && v.winner !== lead && !(s.coLeaders || []).includes(v.winner);
+  const deviated = lead && v.winner && v.winner !== lead && !coLead.includes(v.winner) && v.acceptable !== false;
+  const wc = copts[v.winner];
+  const conditional = !!wc && (wc.status === "unknown" || wc.status === "conflict") && v.acceptable !== false;
+  const condIssues = (e) => Object.entries((e || {}).items || {}).filter(([, x]) => x.status !== "pass")
+    .map(([id, x]) => `${id} — ${(COND_BADGE[x.status] || COND_BADGE.unknown)[2]}${(x.quotes || [])[0] ? `: «${x.quotes[0]}»` : ""}`).join("; ");
+  const plainMode = !["research", "selection", "creative"].includes(s.mode);
+  const facts = s.facts || {};
+  const wf = plainMode && Object.keys(facts).length && v.winner ? facts[v.winner] : null;
+  const wfRefuted = wf && wf.after_verdict ? (wf.claims || []).filter((c) => c.status === "refuted").map((c) => c.claim) : [];
+  const wfMissing = plainMode && Object.keys(facts).length && v.winner && !facts[v.winner];
   const badges = [];
   if (s.agreement) { const [k, t] = AGREE_BADGE[s.agreement.level]; badges.push(`<span class="badge ${k}" title="${esc(AGREE_HINT[s.agreement.level])}">${t}</span>`); }
   if (unfinished) badges.push(`<span class="badge bad">Итог не завершён</span>`);
   if (tie) badges.push(`<span class="badge warn">Ничья за первое место</span>`);
   if (v.acceptable === false) badges.push(`<span class="badge bad" title="${esc((v.decisive_defects || []).join("; "))}">Ни один вариант не подходит</span>`);
   if (deviated) badges.push(`<span class="badge bad">Председатель выбрал не лидера</span>`);
+  if (conditional) badges.push(`<span class="badge bad" title="${esc(condIssues(wc))}">Выбор условный</span>`);
   if (s.facts && Object.values(s.facts).some((r) => (r.claims || []).some((c) => c.status === "refuted"))) badges.push(`<span class="badge bad">Есть опровергнутые факты</span>`);
   const basis = basisBadge(s);
   if (basis) badges.unshift(basis);
@@ -2344,7 +2381,11 @@ function renderVerdict(s) {
   if (s.agreement && s.agreement.level === "low") warns.push(`Мнения совета разошлись (τ = ${s.agreement.tau.toFixed(2)}): ${AGREE_HINT.low}.`);
   if (deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
   if (unfinished) warns.push(`Председатель не ответил — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
-  if (tie) warns.push(`Варианты ${s.coLeaders.join(", ")} набрали одинаково — по голосам их не различить${s.coLeaders.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
+  if (tie) warns.push(`Варианты ${coLead.join(", ")} набрали одинаково — по голосам их не различить${coLead.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
+  if (excl.includes(voteLead) && okLead && v.acceptable !== false) warns.push(`Лидер голосования ${voteLead} нарушает обязательное условие (${condIssues(copts[voteLead])}) — решение выбирается из подходящих; лучший из них по голосам — ${okLead}.`);
+  if (conditional) warns.push(`Выбор условный: у варианта ${v.winner} не подтверждено ${condIssues(wc)}. Прежде чем действовать, проверьте это.`);
+  if (wfRefuted.length) warns.push(`Вариант ${v.winner} проверен уже после итога (председатель выбрал его не из проверенных лидеров), и проверка опровергла: ${wfRefuted.slice(0, 3).join("; ")}. Председатель этого не видел.`);
+  else if (wfMissing) warns.push(`Проверялись факты лидеров голосования (${Object.keys(facts).join(", ")}); у выбранного варианта ${v.winner} факты не проверены.`);
   $("vAgreeWarn").hidden = !warns.length;
   $("vAgreeWarn").innerHTML = warns.map(esc).join("<br>");
   const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"
@@ -2390,6 +2431,9 @@ const POSITION_NAME = { kept: "позиция сохранена", improved: "д
 const FLAG_NAME = { against: "порядок почти обратный общему мнению",
   leader_last: "ставит на последнее место вариант, который остальные считают лучшим" };
 const FACT_ICON = { confirmed: "✅", refuted: "❌", unclear: "❔", user_doc: "📄" };
+// статус обязательного условия у варианта: [класс значка, коротко, словами]
+var COND_BADGE = { pass: ["ok", "да", "выполнено"], fail: ["bad", "нет", "нарушено"], unknown: ["warn", "?", "неизвестно"],
+  conflict: ["warn", "спорно", "спорно"] };
 const FACT_NAME = { confirmed: "подтверждено", refuted: "опровергнуто", unclear: "не удалось проверить", user_doc: "из документов пользователя" };
 
 function coverageHtml(s) {

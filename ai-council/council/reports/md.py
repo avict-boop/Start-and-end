@@ -236,7 +236,16 @@ def _request(v: View, summary: bool) -> list[str]:
     if v.refined:
         out += [f"*Как председатель уточнил вопрос:* {v.refined}", ""]
     if v.requirements:
-        out += ["### Обязательные требования", "", *[f"{i}. {r}" for i, r in enumerate(v.requirements, 1)], ""]
+        out += ["### Обязательные требования", "", *[f"{i}. {r}" for i, r in enumerate(v.requirement_items, 1)], ""]
+    rows = v.condition_rows
+    if rows:
+        labels = list(rows[0]["cells"])
+        out += ["### Условия по вариантам", "",
+                "Отметки голосующих. «Нет» — установленное нарушение (большинство, с цитатой из варианта): такой "
+                "вариант не может победить, пока есть подходящие.", "",
+                "| Условие | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels),
+                *[f"| {r['id']}. {_cell(r['text'])} | " + " | ".join(_cell(r["cells"][l]) for l in labels) + " |"
+                  for r in rows], ""]
     if v.attachments:
         out += ["### Вложения", ""]
         for m in v.attachments:

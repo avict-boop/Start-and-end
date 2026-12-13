@@ -31,7 +31,8 @@ def cfg():
 def test_requirements_flow_through_all_stages():
     client = Recorder()
     res = asyncio.run(Council(cfg(), client, seed=1).run("Дай отчёт с таблицей"))
-    assert res.requirements == ["Ответ на русском языке", "Привести таблицу с цифрами"]
+    assert res.requirements[:2] == ["Ответ на русском языке", "Привести таблицу с цифрами"]
+    assert res.requirement_kinds[:2] == ["format", "format"]
     by = {}
     for stage, text in client.msgs:
         by.setdefault(stage, text)

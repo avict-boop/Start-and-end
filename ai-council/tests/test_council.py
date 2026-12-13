@@ -93,7 +93,9 @@ def test_quick_mode_skips_critique():
     client = MockClient(delay=0)
     res = run(Council(make_cfg(), client).run("Q", mode="quick", criteria=["x", "y"]))
     stages = {c["meta"]["stage"] for c in client.calls}
-    assert stages == {"proposal", "vote", "verdict"}
+    # постановки нет, но обязательные условия запроса извлекаются отдельным коротким вызовом (этап Г1)
+    assert stages == {"framing", "proposal", "vote", "verdict"}
+    assert [c["meta"]["stage"] for c in client.calls].count("framing") == 1
     assert res.criteria == ["x", "y"] and not res.critiques
 
 
