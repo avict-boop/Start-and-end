@@ -327,9 +327,14 @@ class RunState:
         self._changed.set()
         self._changed = asyncio.Event()
 
-    async def wait(self, timeout: float) -> bool:
+    def signal(self) -> asyncio.Event:
+        """Сигнал «что-то изменилось» на текущий момент. Брать ДО проверки событий и статуса и потом ждать именно
+        его: иначе изменение, случившееся между проверкой и ожиданием, теряется, и поток стоит до «сердцебиения»."""
+        return self._changed
+
+    async def wait(self, timeout: float, signal: asyncio.Event | None = None) -> bool:
         try:
-            await asyncio.wait_for(self._changed.wait(), timeout)
+            await asyncio.wait_for((signal or self._changed).wait(), timeout)
             return True
         except asyncio.TimeoutError:
             return False
@@ -2062,6 +2067,8 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                 return
             i = start
             while True:
+                # сигнал — до проверок: событие или конец заседания во время отправки или проверки связи не теряются
+                changed = st.signal()
                 while i < len(st.events):
                     yield fmt(i, st.events[i])
                     i += 1
@@ -2069,7 +2076,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                     return
                 if await request.is_disconnected():
                     return
-                if not await st.wait(10):
+                if not await st.wait(10, changed):
                     # «сердцебиение» без id: страница видит, что связь есть, даже пока модели молча думают
                     yield f"data: {json.dumps({'type': 'ping', 'server_time': time.time()})}\n\n"
 

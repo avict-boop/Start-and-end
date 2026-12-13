@@ -942,3 +942,21 @@ def test_selection_dossier_list_and_finalists_debate(client):
     assert client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": ["nope"]}).status_code == 400
     pv = client.post(f"/api/sessions/{sid}/selection/debate", json={"ids": [], "preview": True}).json()
     assert pv["count"] == len(d["groups"]["fit"]) and "id" not in pv
+
+
+def test_events_stream_does_not_lose_finish_between_check_and_wait():
+    """Конец заседания между проверкой статуса и ожиданием не теряется: поток не стоит до «сердцебиения»
+    и кончается событием done, а не ping (CI 13.12)."""
+    import asyncio
+
+    from council.web.app import RunState
+
+    async def go():
+        st = RunState("x", "q")
+        sig = st.signal()            # взят до проверок, как в потоке событий
+        st.push({"type": "done"})    # изменения во время отправки или проверки связи
+        st.finish("done")
+        assert await st.wait(0.05, sig) is True
+        assert await st.wait(0.05) is False  # ожидание без сигнала его пропустило бы
+
+    asyncio.run(go())
