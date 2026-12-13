@@ -1031,7 +1031,7 @@ JSON format:
  "unknown": [{{"gap": "...", "reason": "unverified_memory|no_public_data|not_checked", "how_to_check": "..."}}],
  "coverage_audit": [{{"subquestion_id": "Q1", "status": "covered|partial|unknown", "note": "where"}}],
  "what_would_change": ["..."], "next_questions": ["..."], "dissent": ["..."], "risks": ["..."], "deviation": "",
- "ideas": [{{"id": "I1", "decision": "included|rejected", "reason": "..."}}]}}"""
+ "ideas": [{{"id": "I1", "decision": "included|rejected|deferred", "reason": "where it is used / why not / what is needed"}}]}}"""
 
 
 # ---------------------------------------------------------------- утверждения и реестр

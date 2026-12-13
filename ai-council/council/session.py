@@ -109,6 +109,7 @@ class SessionResult:
     ideas: list[dict[str, Any]] = field(default_factory=list)         # идеи «стоит сохранить» и решение по ним
     research: dict[str, Any] = field(default_factory=dict)           # режим «Исследование»: рамки, реестр, подвопросы
     selection: dict[str, Any] = field(default_factory=dict)          # режим «Отбор»: признаки, таблица, ранг
+    creative: dict[str, Any] = field(default_factory=dict)           # режим «Креатив»: пул идей и охват
 
     @property
     def total_cost(self) -> float:
@@ -154,6 +155,7 @@ class SessionResult:
             "ideas": self.ideas,
             "research": self.research,
             "selection": self.selection,
+            "creative": self.creative,
             "transcript": self.transcript,
         }
 
@@ -1222,11 +1224,12 @@ def _unclosed(text: str) -> bool:
     return depth > 0 or in_str
 
 
-def check_substance(p: Proposal, *, previous: Proposal | None = None, compact: bool = False) -> Proposal:
+def check_substance(p: Proposal, *, previous: Proposal | None = None, compact: bool = False,
+                    need: int | None = None) -> Proposal:
     """Отсеивает «пустышки»: модель вернула заглушку из образца формата («...», «complete Markdown answer»)
     или посторонние поля вместо ответа. Такой ответ возвращается модели с объяснением, а не принимается.
     Доработка, потерявшая почти весь текст, тоже не принимается — иначе она затрёт хороший вариант."""
-    need = MIN_LETTERS_COMPACT if compact else MIN_LETTERS
+    need = need or (MIN_LETTERS_COMPACT if compact else MIN_LETTERS)
     if not has_answer(p.summary, need):
         raise ValueError('"summary" is empty or a placeholder copied from the format example ("...") — write your '
                          "complete answer in it")
@@ -1277,26 +1280,58 @@ def _idea_key(text: str) -> str:
     return re.sub(r"\W+", " ", text.lower()).strip()
 
 
+def _spread_ideas(per_label: dict[str, list[dict[str, Any]]], *, per_cap: int = IDEAS_PER_LABEL,
+                  total: int = IDEAS_MAX) -> list[dict[str, Any]]:
+    """Места в перечне для председателя (аудит 13.12, №07/08): сначала по одной идее от каждого варианта, затем вторые —
+    раньше варианты шли по алфавиту по три, и последним (G, H) мест не оставалось. Внутри варианта — по поддержке
+    (сколько критиков или голосующих назвали), затем по порядку. Всё, что сверх предела, тоже в списке — с отметкой
+    "listed": False (председателю не показывается, в отчёте — «не рассмотрена: сверх предела перечня»)."""
+    queues = {lb: sorted(items, key=lambda i: -len(i["by"])) for lb, items in sorted(per_label.items())}
+    listed: list[dict[str, Any]] = []
+    depth = 0
+    while len(listed) < total and depth < per_cap:
+        round_ = [q[depth] for q in queues.values() if depth < len(q)]
+        if not round_:
+            break
+        round_.sort(key=lambda i: -len(i["by"]))  # неполный круг — сначала идеи с большей поддержкой
+        listed += round_[:total - len(listed)]
+        depth += 1
+    seen = {id(i) for i in listed}
+    over = [i for q in queues.values() for i in q if id(i) not in seen]
+    out = [{**i, "listed": True} for i in listed] + [{**i, "listed": False} for i in over]
+    return [{"id": f"I{n}", **{k: v for k, v in i.items() if k != "id"}} for n, i in enumerate(out, 1)]
+
+
+def listed_ideas(ideas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Идеи, по которым решает председатель (старые архивы — без отметки: все)."""
+    return [i for i in ideas if i.get("listed", True)]
+
+
 def ideas_from_ballots(ballots: dict[str, Ballot], exclude: set[str], valid: set[str]) -> list[dict[str, Any]]:
-    """«Быстрый ответ»: критики нет — ценное из вариантов не на первом месте называют голосующие."""
-    picked: dict[str, dict[str, Any]] = {}
+    """«Быстрый ответ»: критики нет — ценное из вариантов не на первом месте называют голосующие. Места — по кругу
+    между вариантами, а не по порядку голосующих (№07/08)."""
+    per_label: dict[str, dict[str, dict[str, Any]]] = {}
     for voter, b in sorted(ballots.items()):
         for k in b.keep_from_others:
             label = k.get("label") or ""
             if label in exclude or (label and label not in valid):
                 continue
             key = _idea_key(k["idea"])
-            if key in picked:
-                picked[key]["by"].append(voter)
-            elif len(picked) < IDEAS_MAX:
-                picked[key] = {"label": label or "?", "idea": k["idea"], "by": [voter]}
-    out = list(picked.values())
-    return [{"id": f"I{n}", **i} for n, i in enumerate(out, 1)]
+            if not key:
+                continue
+            d = per_label.setdefault(label or "?", {})
+            if key in d:
+                if voter not in d[key]["by"]:
+                    d[key]["by"].append(voter)
+            else:
+                d[key] = {"label": label or "?", "idea": k["idea"], "by": [voter]}
+    return _spread_ideas({lb: list(d.values()) for lb, d in per_label.items()}, per_cap=IDEAS_MAX)
 
 
 def collect_ideas(critiques: dict[str, CritiqueSet], exclude: set[str] = frozenset()) -> list[dict[str, Any]]:
-    """Идеи «стоит сохранить» из критики: по каждому варианту (кроме лидера) — до трёх, поровну от разных критиков,
-    без повторов. Возвращает [{"id": "I1", "label": "B", "idea": "…", "by": [критики]}]."""
+    """Идеи «стоит сохранить» из критики: по каждому варианту (кроме лидера), поровну от разных критиков (первая идея
+    каждого критика, потом вторые…), без повторов; места в перечне — по кругу между вариантами (_spread_ideas).
+    Возвращает [{"id": "I1", "label": "B", "idea": "…", "by": [критики], "listed": True}]."""
     per_label: dict[str, list[tuple[str, list[str]]]] = {}
     for critic, cs in sorted(critiques.items()):
         for r in cs.reviews:
@@ -1305,56 +1340,83 @@ def collect_ideas(critiques: dict[str, CritiqueSet], exclude: set[str] = frozens
             items = [k.strip() for k in r.keep if k and k.strip()]
             if items:
                 per_label.setdefault(r.label, []).append((critic, items))
-    out: list[dict[str, Any]] = []
-    for label in sorted(per_label):
+    picked_by_label: dict[str, list[dict[str, Any]]] = {}
+    for label, lists in per_label.items():
         picked: dict[str, dict[str, Any]] = {}
-        lists = per_label[label]
         for depth in range(max(len(x[1]) for x in lists)):  # по кругу: первая идея каждого критика, потом вторая…
             for critic, items in lists:
                 if depth >= len(items):
                     continue
                 key = _idea_key(items[depth])
+                if not key:
+                    continue
                 if key in picked:
-                    picked[key]["by"].append(critic)
-                elif len(picked) < IDEAS_PER_LABEL:
+                    if critic not in picked[key]["by"]:
+                        picked[key]["by"].append(critic)
+                else:
                     picked[key] = {"label": label, "idea": items[depth], "by": [critic]}
-        out += list(picked.values())
-    out = out[:IDEAS_MAX]
-    for n, i in enumerate(out, 1):
-        i["id"] = f"I{n}"
-    return [{"id": i["id"], **{k: v for k, v in i.items() if k != "id"}} for i in out]
+        picked_by_label[label] = list(picked.values())
+    return _spread_ideas(picked_by_label)
 
 
 DECISION_WORDS = {"included": "included", "include": "included", "accepted": "included", "used": "included",
                   "yes": "included", "включена": "included", "включено": "included", "взята": "included",
                   "rejected": "rejected", "reject": "rejected", "not included": "rejected", "no": "rejected",
-                  "отклонена": "rejected", "отклонено": "rejected"}
+                  "отклонена": "rejected", "отклонено": "rejected",
+                  "deferred": "deferred", "defer": "deferred", "postponed": "deferred", "later": "deferred",
+                  "отложена": "deferred", "отложено": "deferred", "на потом": "deferred",
+                  "not_addressed": "not_addressed", "not addressed": "not_addressed"}
+_IDEA_INC = re.compile(r"^\W*(includ|accept|used|adopt|partial|integrat|включ|взят|учт[её]н|использ|частичн)", re.I)
+_IDEA_REJ = re.compile(r"^\W*(reject|declin|discard|not\s+(?:includ|used|adopt)|отклон|отброш|не\s+(?:включ|взят|использ))",
+                       re.I)
+_IDEA_DEF = re.compile(r"^\W*(defer|postpon|later|pending|hold|отлож|на\s+потом|позже|потом)", re.I)
+
+
+def idea_word(raw: str) -> str:
+    """Решение председателя по идее — только известные: включена, отклонена, отложена (и явное «не рассмотрена»).
+    Остальное («unsure», пусто, «maybe») — не решено: раньше оно становилось «включена», а «не рассмотрена» с
+    причиной — «отклонена» (аудит 13.12, №07/08)."""
+    t = str(raw or "").strip().lower()
+    if t in DECISION_WORDS:
+        return DECISION_WORDS[t]
+    for word, rx in (("rejected", _IDEA_REJ), ("deferred", _IDEA_DEF), ("included", _IDEA_INC)):
+        if rx.search(t):
+            return word
+    return ""
 
 
 def normalize_ideas(decisions: list, ids: list[str], *, strict: bool) -> list:
-    """Решение по каждой идее; strict — пропущенные идеи считаются ошибкой ответа (председатель ответит заново),
-    иначе (последняя попытка) отмечаются как «не рассмотрена», чтобы не потерять всё решение."""
+    """Решение по каждой идее; strict — пропущенные идеи, неизвестное решение, «отклонена» без причины и «включена»
+    без указания, где использована, — ошибка ответа (председатель ответит заново); иначе (последняя попытка) не
+    решённое отмечается «не рассмотрена», чтобы не потерять всё решение."""
     from .schemas import IdeaDecision
     if not ids:
         return []
     got: dict[str, IdeaDecision] = {}
+    unknown: list[str] = []
     for d in decisions:
         m = re.search(r"\d+", d.id or "")
         key = f"I{m.group(0)}" if m else ""
         if key not in ids or key in got:
             continue
-        word = DECISION_WORDS.get(d.decision.strip().lower(), "")
-        if not word:
-            word = "rejected" if re.search(r"reject|not|отклон|не ", d.decision, re.I) else "included"
+        word = idea_word(d.decision)
+        if not word or word == "not_addressed":
+            unknown.append(key)
+            word = "not_addressed"
         got[key] = d.model_copy(update={"id": key, "decision": word, "reason": d.reason.strip()})
     missing = [i for i in ids if i not in got]
     no_reason = [k for k, d in got.items() if d.decision == "rejected" and not d.reason]
-    if strict and (missing or no_reason):
+    no_place = [k for k, d in got.items() if d.decision == "included" and not d.reason]
+    if strict and (missing or no_reason or unknown or no_place):
         parts = []
         if missing:
             parts.append(f'"ideas" must contain a decision for every idea; missing: {", ".join(missing)}')
+        if unknown:
+            parts.append(f'"decision" must be "included", "rejected" or "deferred": {", ".join(unknown)}')
         if no_reason:
             parts.append(f'rejected ideas need a specific "reason": {", ".join(no_reason)}')
+        if no_place:
+            parts.append(f'included ideas need a "reason" saying where in the answer they are used: {", ".join(no_place)}')
         raise ValueError("; ".join(parts))
     return [got.get(i) or IdeaDecision(id=i, decision="not_addressed") for i in ids]
 

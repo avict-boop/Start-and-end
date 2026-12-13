@@ -514,7 +514,7 @@ def _ideas(v: View) -> str:
     rows = []
     for i in ideas:
         st = i["decision"]
-        color = {"included": "var(--ok)", "rejected": "var(--bad)"}.get(st, "var(--muted)")
+        color = {"included": "var(--ok)", "rejected": "var(--bad)", "deferred": "var(--warn)"}.get(st, "var(--muted)")
         by = ", ".join(i.get("by") or [])
         reason = i.get("reason") or ("председатель не ответил по этой идее" if st == "not_addressed" else "")
         rows.append(f'<tr><td style="color:{color}"><b>{v.IDEA_SIGN[st]} {v.IDEA_WORD[st]}</b></td>'
@@ -524,6 +524,17 @@ def _ideas(v: View) -> str:
             f'Итого — {_e(v.ideas_line)}.</p>'
             '<table><thead><tr><th style="width:17%">Решение</th><th style="width:43%">Идея</th>'
             '<th>Как использована или почему отклонена</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table></section>")
+
+
+def _pool(v: View) -> str:
+    groups = v.creative_pool
+    if not groups:
+        return ""
+    return (f'<section id="pool"><h2>Все идеи совета</h2><p class="muted small">{_e(v.POOL_INTRO)} '
+            f'Итого — {_e(v.creative_pool_line)}.</p><ul>'
+            + "".join(f"<li><b>{_e(d)}:</b> {_e(' · '.join(items))}</li>" for d, items in groups) + "</ul>"
+            + (f'<p class="muted small">Ссылки, на которые сослались авторы (программа их не открывала): {_e(" · ".join(v.creative_sources))}</p>'
+               if v.creative_sources else "") + "</section>")
 
 
 # ------------------------------------------------------------------ режим «Исследование»
@@ -920,6 +931,8 @@ def _toc(v: View) -> str:
             items.insert(2, ("scope", "Рамки и подвопросы", ""))
     if v.ideas:
         items.append(("ideas", "Что взято из других вариантов", ""))
+    if v.creative_pool:
+        items.append(("pool", "Все идеи совета", ""))
     if v.is_research and v.evidence:
         items.append(("sources", "Источники", ""))
     if v.is_research and v.checked_claims:
@@ -964,7 +977,7 @@ def render_html(view: View, *, toolbar: str = "", summary: bool = False, decisio
              _keyfacts(v, full=not summary)]
     if not summary:
         parts.append(_toc(v))
-    parts += [_decision(v), _kcu(v), _scope(v), _rationale(v), _ideas(v), _sources(v)]
+    parts += [_decision(v), _kcu(v), _scope(v), _rationale(v), _ideas(v), _pool(v), _sources(v)]
     if not summary:
         parts.append(_claims_check(v))
     parts.append(_facts(v))

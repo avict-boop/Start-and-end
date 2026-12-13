@@ -1520,6 +1520,13 @@ function apply(s, ev) {
         + (ev.conflict_scope && ev.conflict_scope.claims ? ` · на противоречия сравнено ${ev.conflict_scope.compared} из ${ev.conflict_scope.claims} утверждений всех частей${ev.conflict_scope.batches > 1 ? ` (${ev.conflict_scope.batches} запроса, группами по предмету)` : ""}` : ""),
         ev.conflict_scope && (ev.conflict_scope.left || ev.conflict_scope.failed) ? "k-warn" : "k-ok");
       break;
+    case "creative_pool": {
+      const c = ev.coverage || {};
+      logAdd(s, `Пул идей: названо ${c.raw || 0}, разных ${c.unique || 0}, направлений ${c.directions || 0}, смелых ${c.bold || 0}`
+        + ((c.copies || []).length ? ` · одинаковые варианты: ${c.copies.map((g) => g.join(" = ")).join("; ")}` : ""),
+        (c.unique || 0) < 5 || (c.copies || []).length ? "k-warn" : "k-ok");
+      break;
+    }
     case "objects":
       logAdd(s, `В задании ${ev.count} ${plural(ev.count, "объект", "объекта", "объектов")}: ${ev.coverage ? `у каждого автора должны быть факты о каждом (по ${ev.facts}), ` : ""}на проверку — ${ev.checks} утв., у автора до ${ev.max_claims}`);
       break;
@@ -2316,7 +2323,7 @@ $("thoughtChips").addEventListener("click", (e) => {
   pollThoughts();
 });
 
-const IDEA_BADGE = { included: ["ok", "Включена"], rejected: ["bad", "Отклонена"], not_addressed: ["plain", "Не рассмотрена"] };
+const IDEA_BADGE = { included: ["ok", "Включена"], rejected: ["bad", "Отклонена"], deferred: ["warn", "Отложена"], not_addressed: ["plain", "Не рассмотрена"] };
 // согласие моделей — не подтверждение фактов: нейтральная метка, основания вывода — отдельной
 const AGREE_BADGE = {
   high: ["plain", "Модели согласны с выбором"],
@@ -2346,7 +2353,7 @@ function renderDecision(s) {
     const pr = e.pair, [a, b] = e.pair_labels || [];
     if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}: ${pr.a}–${pr.b}`
       : `${a} и ${b} напрямую никто не сравнил`);
-  } else if (d.kind === "dossier") { if (d.head) ev.push(d.head.toLowerCase()); }
+  } else if (d.kind === "dossier" || d.kind === "creative") { if (d.head) ev.push(d.head.toLowerCase()); }
   else if (e.objects) ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
   if (d.scope) ev.push(d.scope);
   const cov = (d.coverage || {}).lines || [];
@@ -2362,10 +2369,14 @@ function renderDecision(s) {
     + ((d.reasons || []).length ? `<ul>${d.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
     + (ev.length ? `<div class="dscr-ev muted small">${esc(ev.join(" · ").replace(/^./, (c) => c.toUpperCase()))}</div>` : "")
     + (cov.length ? `<div class="dscr-cov"><b>Охват:</b> ${esc(cov.join(" "))}</div>` : "")
-    + `<div class="dscr-h">${d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"}</div>`
+    + `<div class="dscr-h">${esc(d.changes_title || (d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"))}</div>`
     + (changes.length ? `<ul>${changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>`
       : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают."
-        : d.status === "list" ? "Ничего существенного: направления поиска выполнены, все найденные получили досье." : "—"}</div>`)
+        : d.status === "list" ? esc(d.quiet || "Ничего существенного: направления поиска выполнены, все найденные получили досье.") : "—"}</div>`)
+    + ((d.ideas || []).length ? `<details class="dscr-rows"><summary>Все идеи совета <span class="muted small">· ${d.ideas.length}</span></summary><ol>`
+      + d.ideas.map((u) => `<li><b>${esc(u.text)}</b>${u.bold ? ` <span class="badge warn">смело</span>` : ""}`
+        + `<div class="why">${esc([u.direction, `${(u.labels || []).length > 1 ? "варианты" : "вариант"} ${(u.labels || []).join(", ")}`].filter(Boolean).join(" · "))}</div></li>`).join("")
+      + `</ol></details>` : "")
     + (rows.length ? `<details class="dscr-rows"><summary>Допуск вариантов <span class="muted small">· ${esc(sum)}</span></summary><ol>`
       + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
         + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">— решение</span>` : ""}`
@@ -2470,9 +2481,9 @@ function renderVerdict(s) {
   $("vIdeasBox").hidden = !ideas.length;
   if (ideas.length) {
     const cnt = (k) => ideas.filter((i) => i.decision === k).length;
-    const na = cnt("not_addressed");
+    const na = cnt("not_addressed"), df = cnt("deferred");
     $("vIdeasSum").textContent = `Критики отметили, что стоит сохранить из вариантов, не ставших основой решения. `
-      + `Председатель решил по каждой идее: включено ${cnt("included")}, отклонено ${cnt("rejected")}${na ? `, не рассмотрено ${na}` : ""}.`;
+      + `Председатель решил по каждой идее: включено ${cnt("included")}, отклонено ${cnt("rejected")}${df ? `, отложено ${df}` : ""}${na ? `, не рассмотрено ${na}` : ""}.`;
     $("vIdeas").innerHTML = ideas.map((i) => {
       const [k, t] = IDEA_BADGE[i.decision] || IDEA_BADGE.not_addressed;
       const reason = i.reason || (i.decision === "not_addressed" ? "председатель не ответил по этой идее" : "");

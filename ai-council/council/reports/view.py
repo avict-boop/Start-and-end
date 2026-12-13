@@ -279,8 +279,8 @@ class View:
             return f"Без этих бюллетеней лидером был бы вариант {alt} — победа зависит от спорных голосов."
         return "Без этих бюллетеней лидер тот же — результат устойчив."
 
-    IDEA_WORD = {"included": "Включена", "rejected": "Отклонена", "not_addressed": "Не рассмотрена"}
-    IDEA_SIGN = {"included": "✓", "rejected": "✗", "not_addressed": "—"}
+    IDEA_WORD = {"included": "Включена", "rejected": "Отклонена", "deferred": "Отложена", "not_addressed": "Не рассмотрена"}
+    IDEA_SIGN = {"included": "✓", "rejected": "✗", "deferred": "⏸", "not_addressed": "—"}
 
     @property
     def ideas(self) -> list[dict]:
@@ -300,11 +300,45 @@ class View:
             return ""
         c = {k: sum(i["decision"] == k for i in ideas) for k in self.IDEA_WORD}
         parts = [f"включено {c['included']}", f"отклонено {c['rejected']}"]
+        if c["deferred"]:
+            parts.append(f"отложено {c['deferred']}")
         if c["not_addressed"]:
             parts.append(f"не рассмотрено {c['not_addressed']}")
         n = len(ideas)
         word = "идея" if n % 10 == 1 and n % 100 != 11 else ("идеи" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "идей")
         return f"{n} {word}: " + ", ".join(parts)
+
+    POOL_INTRO = ("Программа разобрала варианты авторов на отдельные идеи и склеила одинаковые: в скобках — варианты, "
+                  "в которых идея встретилась. Шорт-лист председателя собран из этого списка.")
+
+    @property
+    def creative_pool(self) -> list[tuple[str, list[str]]]:
+        """«Креатив»: все разные идеи совета по направлениям — «идея (варианты)», смелые помечены (этап Д3)."""
+        from ..creative import idea_key
+        groups: dict[str, tuple[str, list[str]]] = {}
+        for u in ((self.d.get("creative") or {}).get("ideas")) or []:
+            d = u.get("direction") or "Без направления"
+            groups.setdefault(idea_key(d), (d, []))[1].append(
+                f"{u.get('text', '')} ({', '.join(u.get('labels') or [])})" + (" — смело" if u.get("bold") else ""))
+        return list(groups.values())
+
+    @property
+    def creative_sources(self) -> list[str]:
+        """Ссылки, на которые сослались авторы «Креатива»: «адрес (A, C)» — сохранены, но не проверены."""
+        by: dict[str, list[str]] = {}
+        for label, urls in ((self.d.get("creative") or {}).get("sources") or {}).items():
+            for u in urls:
+                by.setdefault(u, []).append(label)
+        return [f"{u} ({', '.join(ls)})" for u, ls in by.items()][:40]
+
+    @property
+    def creative_pool_line(self) -> str:
+        """«20 разных идей из 45 названных, 5 направлений, смелых 4»."""
+        c = (self.d.get("creative") or {}).get("coverage") or {}
+        if not c.get("unique"):
+            return ""
+        return (f"{c['unique']} {_plural(c['unique'], 'разная идея', 'разные идеи', 'разных идей')} из {c.get('raw', 0)} "
+                f"названных, направлений {c.get('directions', 0)}, смелых {c.get('bold', 0)}")
 
     # ------------------------------------------------------------ режим «Исследование»
     CLAIM_WORD = {"confirmed": "Подтверждено", "refuted": "Опровергнуто", "contested_in_sources": "Спорно в источниках",
@@ -470,7 +504,7 @@ class View:
                           f"{pr['a']}–{pr['b']}" if pr["n"] else f"{ab[0]} и {ab[1]} напрямую никто не сравнил")
         elif e.get("objects") and d.get("kind") == "selection":
             ev.append(f"в ранге {e['objects']} {_plural(e['objects'], 'объект', 'объекта', 'объектов')}")
-        elif d.get("head") and d.get("kind") == "dossier":
+        elif d.get("head") and d.get("kind") in ("dossier", "creative"):
             ev.append(d["head"].lower())
         if d.get("scope"):
             ev.append(d["scope"])
@@ -497,18 +531,20 @@ class View:
         if not out and d.get("status") == "final":
             out = ["Ничего существенного: условия у решения подтверждены, голоса его различают."]
         if not out and d.get("status") == "list":
-            out = ["Ничего существенного: направления поиска выполнены, все найденные получили досье."]
+            out = [d.get("quiet") or "Ничего существенного: направления поиска выполнены, все найденные получили досье."]
         return out
 
     @property
     def decision_changes_title(self) -> str:
         """У «Отбора» по досье решения нет — меняться может список для «Дебатов»."""
-        return "Что может изменить список" if (self.decision_screen or {}).get("kind") == "dossier" else \
-            "Что может изменить выбор"
+        d = self.decision_screen or {}
+        return d.get("changes_title") or ("Что может изменить список" if d.get("kind") == "dossier" else
+                                          "Что может изменить выбор")
 
     @property
     def decision_coverage(self) -> list[str]:
-        """Охват «Отбора»: сколько найдено, сколько дошло до сравнения, какие направления не выполнены (этап Д1)."""
+        """Охват «Отбора»: сколько найдено, сколько дошло до сравнения, какие направления не выполнены (этап Д1);
+        у «Креатива» — сколько идей названо и сколько из них разных (этап Д3)."""
         return list(((self.decision_screen or {}).get("coverage") or {}).get("lines") or [])
 
     @property

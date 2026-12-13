@@ -223,7 +223,7 @@ class RequirementList(BaseModel):
 
 TEXT_ALIASES = ("answer", "content", "text", "proposal", "response", "solution", "body", "details", "description",
                 "option", "result", "report")
-KNOWN_PROPOSAL = {"title", "summary", "reasoning", "pros", "risks", "confidence",
+KNOWN_PROPOSAL = {"title", "summary", "reasoning", "pros", "risks", "confidence", "sources",
                   "changes", "comparison", "borrowed", "position", "not_accepted",
                   "claims", "coverage", "unknowns", "what_would_change", "new_after_ledger",  # + режим «Исследование»
                   "edits", "insert_after", "delete_blocks", "omitted_for_length"}  # доработка правками
@@ -238,6 +238,7 @@ class Proposal(BaseModel):
     pros: list[str] = Field(default_factory=list)
     risks: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.5, ge=0, le=1)
+    sources: list[str] = Field(default_factory=list)  # ссылки, на которые сослался автор (поиск в «Креативе»)
 
     @model_validator(mode="before")
     @classmethod
@@ -283,6 +284,13 @@ class Proposal(BaseModel):
     @classmethod
     def _list(cls, v: Any) -> list[str]:
         return to_list(v)
+
+    @field_validator("sources", mode="before")
+    @classmethod
+    def _src(cls, v: Any) -> list[str]:
+        if isinstance(v, list):  # [{"url": …, "title": …}] -> «url»
+            v = [(_pick(x, "url", "link", "href", "source") or to_text(x)) if isinstance(x, dict) else x for x in v]
+        return to_list(v)[:20]
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -517,7 +525,7 @@ class IdeaDecision(BaseModel):
     """Решение председателя по идее, которую критики советовали сохранить: включена в ответ или отклонена."""
 
     id: str
-    decision: str = "included"  # included | rejected | not_addressed (нормализуется в session)
+    decision: str = ""  # included | rejected | deferred | not_addressed (нормализуется в session; пусто — не решено)
     reason: str = ""
 
     @model_validator(mode="before")
@@ -530,7 +538,7 @@ class IdeaDecision(BaseModel):
             if data.get("reason") in (None, ""):
                 data["reason"] = _pick(data, "why", "note", "comment", "explanation") or ""
             if data.get("decision") in (None, ""):
-                data["decision"] = _pick(data, "status", "verdict", "action") or "included"
+                data["decision"] = _pick(data, "status", "verdict", "action") or ""
         return data
 
     @field_validator("id", "decision", "reason", mode="before")

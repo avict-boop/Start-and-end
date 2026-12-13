@@ -133,6 +133,8 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                "coverage": d.get("coverage"), "sections": (d.get("research") or {}).get("sections") or {}})
     if (d.get("conditions") or {}).get("items"):
         ev.append({"type": "conditions", **d["conditions"]})
+    if (d.get("creative") or {}).get("coverage"):  # «Креатив»: пул идей (этап Д3)
+        ev.append({"type": "creative_pool", "coverage": d["creative"]["coverage"]})
     if d.get("fact_check"):
         ev.append({"type": "stage", "stage": "factcheck", "title": "Проверка фактов"})
         ev.append({"type": "factcheck", "results": d["fact_check"], "model": d.get("fact_checker", "")})

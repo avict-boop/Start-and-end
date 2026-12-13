@@ -13,6 +13,31 @@ def _h(*parts: str) -> int:
     return int(hashlib.sha256("|".join(parts).encode()).hexdigest(), 16)
 
 
+_CREATIVE = {
+    "Технологичное": ["Нейросвет", "Лампа Мысли", "Свет-ИИ", "Умный луч"],
+    "Природное": ["Лесной луч", "Светлячок", "Рассветник", "Тихая заря"],
+    "Игра слов": ["Свет-на-связи", "Ламповый", "Светлое дело", "Включи голову"],
+    "Смелое": ["Тьма отменяется", "Солнце в кармане", "Ночь, до свидания", "Фотон и сыновья"],
+    "Домашнее": ["Тёплый угол", "Свет дома", "Уютник", "Вечерний"],
+}
+
+
+def _creative_ideas(who: str, revised: bool) -> str:
+    """Демо «Креатива»: 3 идеи в каждом из 4 направлений; первые идеи направлений общие у всех авторов."""
+    dirs = list(_CREATIVE)
+    start = _h(who, "dirs") % len(dirs)
+    parts = []
+    for d in (dirs[(start + i) % len(dirs)] for i in range(4)):
+        pool = _CREATIVE[d]
+        pick = [pool[0]] + [pool[1 + (_h(who, d, str(i)) % (len(pool) - 1))] for i in range(2)]
+        lines = [f"- **{x}** — {'смелая подача, ' if d == 'Смелое' else ''}запоминается (демо)"
+                 + (" **[смело]**" if d == "Смелое" else "") for x in dict.fromkeys(pick)]
+        parts.append(f"### {d}\n" + "\n".join(lines))
+    top = "## Мой топ-3\n1. **" + _CREATIVE[dirs[start]][0] + "**"
+    return ("## Идеи" + (" (доработаны)" if revised else "") + "\n\n" + "\n\n".join(parts)
+            + "\n\n## Клише, которых избегаю\n- «Свет+», «ЛампаПро»\n\n" + top)
+
+
 class MockClient:
     def __init__(self, *, fail_models: set[str] | None = None, delay: float = 0.05) -> None:
         self.fail_models = fail_models or set()
@@ -88,6 +113,9 @@ class MockClient:
                 out["borrowed"] = ["лендинг для проверки спроса (из другого варианта)"]
                 out["not_accepted"] = ["отказаться от MVP — без MVP не проверить спрос (демо)"]
                 out["position"] = ["kept", "improved", "switched"][_h(who) % 3]
+            if meta.get("creative"):  # демо «Креатива»: список идей по направлениям, часть идей — у нескольких авторов
+                out["summary"] = _creative_ideas(str(who), stage == "revision")
+                out["sources"] = ["https://example.com/market-names"]
         elif stage == "critique":
             crit = meta["criteria"]
             out = {

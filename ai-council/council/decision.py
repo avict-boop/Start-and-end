@@ -40,6 +40,9 @@ def summarize(d: dict[str, Any]) -> dict[str, Any]:
     try:
         if mode == "selection":
             return _selection(d)
+        if mode == "creative":  # решения нет — список идей и его охват (аудит 13.12, №13)
+            from .creative import coverage_screen
+            return coverage_screen(d)
         if mode not in COUNCIL_MODES or not d.get("verdict"):
             return {}
         return _council(d)

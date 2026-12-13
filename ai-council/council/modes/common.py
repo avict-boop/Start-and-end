@@ -29,6 +29,7 @@ from ..schemas import (
 )
 from ..session import (
     FACT_CHECKER,
+    IDEAS_MAX,
     BudgetExceeded,
     CouncilError,
     InvalidResponse,
@@ -38,6 +39,7 @@ from ..session import (
     has_answer,
     _normalize_revision,
     check_substance,
+    listed_ideas,
     normalize_ideas,
     normalize_status,
 )
@@ -82,6 +84,13 @@ class Board:
     conds: list[dict[str, str]] = field(default_factory=list)  # условия к варианту (R-номера — по списку требований)
     kept: dict[str, str] = field(default_factory=dict)         # исходная версия, сохранённая отдельным вариантом → чья
     switched: set[str] = field(default_factory=set)            # авторы, сменившие подход при доработке
+    meta: dict[str, Any] = field(default_factory=dict)         # добавка к meta запросов предложения и доработки
+    extra_check: Any = None                                   # своя проверка варианта режима (после общей)
+    min_letters: int | None = None                            # короче — заглушка (в «Креативе» название — ответ)
+
+    def checked(self, p: Any, c: Any = None) -> Any:
+        """Проверка режима; к ответу из журнала (уже оплаченному) — нет: дозаявка к нему не запрашивается."""
+        return self.extra_check(p) if self.extra_check and not getattr(c, "_replaying", False) else p
 
     @property
     def label_of(self) -> dict[str, str]:
@@ -155,8 +164,8 @@ async def propose(c: Council, b: Board) -> None:
         {m.name: c._ask(m, "proposal", prompts.proposal(b.refined, b.criteria, b.context, b.question, c.compact, req=b.req)
                         + b.note("proposal", m.name) + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else ""),
                         Proposal,
-                        check=lambda p: check_substance(p, compact=bool(c.compact)),
-                        web_search=m.web_search and b.web)
+                        check=lambda p: b.checked(check_substance(p, compact=bool(c.compact), need=b.min_letters), c),
+                        web_search=m.web_search and b.web, meta=dict(b.meta) or None)
          for m in proposers},
     )
     need = c._quorum(len(proposers), b.mode)
@@ -223,9 +232,9 @@ async def revise(c: Council, b: Board, title: str) -> None:
             + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else ""),
             Revision,
             web_search=m.web_search and b.web,
-            check=lambda r, prev=b.proposals[own]: check_substance(_normalize_revision(r), previous=prev,
-                                                                   compact=bool(c.compact)),
-            meta={"label": own},
+            check=lambda r, prev=b.proposals[own]: b.checked(check_substance(_normalize_revision(r), previous=prev,
+                                                                             compact=bool(c.compact), need=b.min_letters), c),
+            meta={"label": own, **b.meta},
         )
     revised = await c._parallel("revision", jobs)
     for name, rev in revised.items():
@@ -456,8 +465,8 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
     leader = k.ok_leader
     tied = k.ok_tied
     follow = c.cfg.chair_follows_vote
-    ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in ideas)
-    idea_ids = [i["id"] for i in ideas]
+    ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in listed_ideas(ideas))
+    idea_ids = [i["id"] for i in listed_ideas(ideas)]
     checks = [0]
     cond_text = "\n".join(x for x in (C.block(b.conds, k.elig), C.rule(k.elig, [r.label for r in k.rows])) if x)
     if leader != k.leader:
@@ -577,11 +586,19 @@ FALLBACK_WHY = "Председатель не ответил"
 
 def decide_ideas(c: Council, v: Any, ideas: list[dict[str, Any]]) -> None:
     """Решение председателя по каждой идее «стоит сохранить» — в список идей; событие «verdict»."""
-    by_id = {d.id: d for d in v.ideas}
+    apply_idea_decisions(v, ideas)
+    c._emit("verdict", verdict=v, ideas=ideas)
+
+
+def apply_idea_decisions(v: Any, ideas: list[dict[str, Any]]) -> None:
+    """Решения председателя — в список идей; идеи сверх предела перечня председатель не видел (№07/08)."""
+    by_id = {d.id: d for d in getattr(v, "ideas", None) or []}
     for i in ideas:
         d = by_id.get(i["id"])
-        i["decision"], i["reason"] = (d.decision, d.reason) if d else ("not_addressed", "")
-    c._emit("verdict", verdict=v, ideas=ideas)
+        if not i.get("listed", True):
+            i["decision"], i["reason"] = "not_addressed", f"сверх предела перечня для председателя ({IDEAS_MAX})"
+        else:
+            i["decision"], i["reason"] = (d.decision, d.reason) if d else ("not_addressed", "")
 
 
 def result(c: Council, b: Board, k: Count, v: Any, ideas: list[dict[str, Any]], *, facts: dict[str, dict],

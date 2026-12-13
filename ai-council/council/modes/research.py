@@ -29,6 +29,7 @@ from ..session import (
     _normalize_revision,
     check_substance,
     collect_ideas,
+    listed_ideas,
     normalize_ideas,
 )
 from ..voting import (
@@ -360,8 +361,8 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     leader = rows[0].label if rows else next(iter(proposals))
     valid = list(proposals)
     ideas = collect_ideas(critiques, exclude={leader})
-    ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in ideas)
-    idea_ids = [i["id"] for i in ideas]
+    ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in listed_ideas(ideas))
+    idea_ids = [i["id"] for i in listed_ideas(ideas)]
     checks = [0]
     follow = sess.cfg.chair_follows_vote
 
@@ -431,10 +432,8 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
         sess.stats[chair.name].failures.append(f"verdict: {e}")
         sess._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
         verdict = R.fallback_verdict(leader, proposals, ledger, subq)
-    by_id = {d.id: d for d in verdict.ideas}
-    for i in ideas:
-        d = by_id.get(i["id"])
-        i["decision"], i["reason"] = (d.decision, d.reason) if d else ("not_addressed", "")
+    from .common import apply_idea_decisions
+    apply_idea_decisions(verdict, ideas)
     sess._emit("verdict", verdict=verdict, ideas=ideas)
     semantic = await semantic_audit(sess, R, chair, verdict, ledger, rc, rmeta)
     return SessionResult(

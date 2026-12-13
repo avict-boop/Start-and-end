@@ -159,9 +159,12 @@ def test_ideas_worth_keeping_are_collected_and_decided():
     crit = {"kimi": cs(("A", ["лендинг", "пилот", "чек-лист", "четвёртая"]), ("B", ["идея лидера"])),
             "gemini": cs(("A", ["Лендинг!", "скидка"]), ("B", []))}
     ideas = collect_ideas(crit, exclude={"B"})
-    assert [i["idea"] for i in ideas] == ["Лендинг!", "скидка", "пилот"]  # по кругу от критиков, без повторов, до 3
-    assert ideas[0]["by"] == ["gemini", "kimi"] and [i["id"] for i in ideas] == ["I1", "I2", "I3"]
-    ids = [i["id"] for i in ideas]
+    listed = [i for i in ideas if i["listed"]]
+    assert [i["idea"] for i in listed] == ["Лендинг!", "скидка", "пилот"]  # по кругу от критиков, без повторов, до 3
+    assert ideas[0]["by"] == ["gemini", "kimi"] and [i["id"] for i in listed] == ["I1", "I2", "I3"]
+    # сверх предела не отбрасываются: в списке с отметкой — председателю не показываются (аудит 13.12, №07/08)
+    assert [(i["idea"], i["listed"]) for i in ideas[3:]] == [("чек-лист", False), ("четвёртая", False)]
+    ids = [i["id"] for i in listed]
     with pytest.raises(ValueError, match="I3"):
         normalize_ideas([IdeaDecision(id="I1"), IdeaDecision(id="2", decision="rejected", reason="дорого")], ids, strict=True)
     with pytest.raises(ValueError, match="reason"):

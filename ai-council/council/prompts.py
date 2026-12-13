@@ -435,6 +435,8 @@ Decide on EVERY idea above, in "ideas" (one entry per id):
   "reason": where and how it was used. If the winner already contains it, say so.
 - "rejected": not used; "reason": the specific reason (contradicts the chosen approach, refuted by the fact-check,
   out of scope, violates a requirement, not supported…). "Not important" without an argument is not a reason.
+- "deferred": worth keeping but cannot be decided now (needs data, the user's choice or a later step); "reason": what
+  is needed to decide. Use only these three words.
 """
 
 

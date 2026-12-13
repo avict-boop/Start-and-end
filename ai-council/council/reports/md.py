@@ -156,6 +156,15 @@ def _ideas(v: View) -> list[str]:
     return out + [""]
 
 
+def _pool(v: View) -> list[str]:
+    groups = v.creative_pool
+    if not groups:
+        return []
+    return ["## Все идеи совета", "", f"*{v.POOL_INTRO} Итого — {v.creative_pool_line}.*", "",
+            *[f"- **{d}:** " + " · ".join(items) for d, items in groups], "",
+            *([f"*Ссылки, на которые сослались авторы (программа их не открывала):* " + " · ".join(v.creative_sources), ""] if v.creative_sources else [])]
+
+
 def _erefs(v: View, ids: list[str]) -> str:
     by = v.evidence_by_id
     return " ".join("DOC" if i == "DOC" else f"[{i}](<{by[i]['url']}>)" for i in ids if i == "DOC" or i in by)
@@ -340,7 +349,7 @@ def render_md(view: View, summary: bool = False, decision: bool = False) -> str:
     out += [f"## {'Итог исследования' if v.is_research else 'Итог отбора' if v.is_selection else 'Решение совета'}", "",
             *_status(v), *_callouts(v), *_card(v),
             demote(v.verdict.get("final_answer", ""), 3), "", *_admission(v)]
-    out += _kcu(v) + _rationale(v) + _ideas(v) + _sources(v, full=not summary) + _facts(v)
+    out += _kcu(v) + _rationale(v) + _ideas(v) + _pool(v) + _sources(v, full=not summary) + _facts(v)
     if summary:
         out += _request(v, True)
         out += ["---", "*Это краткая версия: решение и его обоснование. Полный отчёт с вариантами всех моделей, "

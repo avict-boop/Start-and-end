@@ -853,6 +853,8 @@ class _Report:
             entries.append(("Обоснование", "why", 1))
         if v.ideas:
             entries.append(("Что взято из других вариантов", "ideas", 1))
+        if v.creative_pool:
+            entries.append(("Все идеи совета", "pool", 1))
         if v.is_research and v.evidence:
             entries.append(("Источники", "sources", 1))
         if v.is_research and v.checked_claims:
@@ -1065,7 +1067,7 @@ class _Report:
         for n, i in enumerate(ideas, 1):
             st = i["decision"]
             _cell_text(t.cell(n, 0), f"{v.IDEA_SIGN[st]} {v.IDEA_WORD[st]}", bold=True,
-                       color={"included": OK, "rejected": BAD}.get(st, MUTED))
+                       color={"included": OK, "rejected": BAD, "deferred": WARN}.get(st, MUTED))
             cc = t.cell(n, 1)
             inline_markdown(cc.paragraphs[0], i["idea"])
             by = ", ".join(i.get("by") or [])
@@ -1073,6 +1075,20 @@ class _Report:
             reason = i.get("reason") or ("председатель не ответил по этой идее" if st == "not_addressed" else "")
             inline_markdown(t.cell(n, 2).paragraphs[0], reason)
         self.doc.add_paragraph().paragraph_format.space_after = Pt(0)
+
+    def pool(self) -> None:
+        v = self.v
+        groups = v.creative_pool
+        if not groups:
+            return
+        self.h("Все идеи совета", 1, "pool")
+        self.meta(f"{v.POOL_INTRO} Итого — {v.creative_pool_line}.")
+        for d, items in groups:
+            par = self.doc.add_paragraph(style="List Bullet")
+            par.add_run(f"{d}: ").bold = True
+            par.add_run(" · ".join(items))
+        if v.creative_sources:
+            self.meta("Ссылки, на которые сослались авторы (программа их не открывала): " + " · ".join(v.creative_sources))
 
     def facts(self) -> None:
         v = self.v
@@ -1494,6 +1510,7 @@ def render_docx(view: View, summary: bool = False, decision: bool = False) -> by
     rep.kcu()
     rep.rationale()
     rep.ideas()
+    rep.pool()
     rep.sources(full=not summary)
     rep.facts()
     if summary:

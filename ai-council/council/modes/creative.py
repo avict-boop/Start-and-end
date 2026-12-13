@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..creative import check_variety, idea_pool, pool_note
 from ..session import SessionResult, collect_ideas
 from . import common
 
@@ -123,10 +124,19 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     b.notes = {"proposal": PROPOSAL_NOTE, "critique": CRITIQUE_NOTE, "revision": REVISION_NOTE,
                "vote": VOTE_NOTE, "verdict": VERDICT_NOTE}
     b.persona = {n: {"role": r, "focus": f} for n, (r, f) in roles.items()}
+    # идеи — отдельные единицы (аудит 13.12, №13): вариант с малым числом разных идей получает одну дозаявку, а
+    # председатель собирает шорт-лист из пула уникальных идей всех вариантов, а не из списка победителя
+    b.meta = {"creative": True}
+    b.extra_check = check_variety
+    b.min_letters = 2  # «Нейросвет» — короткий, но ответ: его дополнит дозаявка, а не отклонит проверка на заглушку
     await common.propose(c, b)
     await common.critique(c, b, "Критика: сильные идеи, риски, как усилить")
     await common.revise(c, b, "Ремикс: лучшее своё и чужое, новые идеи")
     k = await common.vote(c, b)
     ideas = collect_ideas(b.critiques, exclude={k.leader})
+    pool = idea_pool(b.proposals, b.authors, b.initial)
+    c._emit("creative_pool", coverage=pool["coverage"])
+    b.notes["verdict"] = VERDICT_NOTE + pool_note(pool)
     v = await common.verdict(c, b, k, {}, ideas)
-    return common.result(c, b, k, v, ideas, facts={}, started=started, t0=t0, followup_of=followup_of)
+    return common.result(c, b, k, v, ideas, facts={}, started=started, t0=t0, followup_of=followup_of,
+                         creative=pool)
