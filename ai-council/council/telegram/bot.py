@@ -1204,7 +1204,8 @@ class CouncilBot:
             c = council_ref.get("c")
             save_failed(self.runs_dir, stem, question=sp["question"], status=status, error=error, events=events,
                         transcript=c.transcript if c else [], stats=c.stats if c else {},
-                        request={"mode": mode, "members": [m.name for m in cfg.active_members], "chair": cfg.chair})
+                        request={"mode": mode, "members": [m.name for m in cfg.active_members], "chair": cfg.chair},
+                        run=c.run_log(stopped=True) if c else None)
 
         self.running[chat_id] = Running(task=asyncio.create_task(execute()), progress=progress,
                                         message_id=msg["message_id"], checkpoint=cp)

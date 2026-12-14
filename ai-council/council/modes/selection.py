@@ -33,6 +33,46 @@ log = logging.getLogger("council.selection")
 META = {"selection": True}
 
 
+def recorded(c: Council, name: str, stage: str, fetch: Any) -> Any:
+    """Получение отдельно от обработки (этап З): внешние данные заседания — реестр рынка, находки прежних заседаний,
+    выбор моделей по ценам каталога — берутся один раз и записываются в журнал. При продолжении и возврате к этапу
+    (например, поправить веса) используются те же: иначе тексты запросов расходятся с сохранёнными и поиск
+    оплачивается заново. «Этап заново» (stage) получает их снова. fetch() должен вернуть данные в виде JSON."""
+    j = getattr(c, "journal", None)
+    if j is None or not hasattr(j, "memo_get"):
+        return fetch()
+    got = j.memo_get(name)
+    if got is not None:
+        return got
+    val = fetch()
+    j.memo_put(name, val, stage)
+    return val
+
+
+def registry_sites(c: Council, market: str, entities: list[dict[str, Any]], name: str, stage: str) -> int:
+    """Сайты карточек без своего сайта — из реестра рынка, один раз на заседание (см. recorded): при повторе тех же
+    карточек — те же сайты, даже если реестр с тех пор пополнился (в том числе этим же заседанием)."""
+    from .. import registry as R
+    j = getattr(c, "journal", None)
+    memo = dict((j.memo_get(name) if j is not None and hasattr(j, "memo_get") else None) or {})
+    fresh = [e for e in entities if S.norm_name(e["name"]) not in memo]
+    if fresh:
+        probe = [{"name": e["name"], "names": list(e.get("names") or []), "website": e.get("website") or ""}
+                 for e in fresh]
+        R.fill_sites(c.cfg.runs_dir, market, probe)
+        for e, x in zip(fresh, probe):
+            memo[S.norm_name(e["name"])] = x["website"] if x["website"] != (e.get("website") or "") else ""
+        if j is not None and hasattr(j, "memo_put"):
+            j.memo_put(name, memo, stage)
+    n = 0
+    for e in entities:
+        site = memo.get(S.norm_name(e["name"])) or ""
+        if site and not own_site(e):
+            e["website"] = site
+            n += 1
+    return n
+
+
 def _soft(e: BaseException) -> bool:
     """Сбой одного запроса (не деньги и не бюджет) — этап идёт дальше без него."""
     return isinstance(e, (ProviderError, InvalidResponse)) and not isinstance(e, OutOfCredits)
@@ -170,8 +210,9 @@ def prior_finds(c: Council) -> list[tuple[str, S.Candidate]]:
     j = getattr(c, "journal", None)
     if j is None:
         return []
-    entries = list(getattr(j, "prior_finds", []) or []) + [e for e in j.transcript
-                                                           if e.get("stage") in ("discover", "list_read")]
+    # только записи на тех же входных данных: изменилось задание — находки прежних запусков не подмешиваются (этап З)
+    mine = j.reusable() if hasattr(j, "reusable") else j.transcript
+    entries = list(getattr(j, "prior_finds", []) or []) + [e for e in mine if e.get("stage") in ("discover", "list_read")]
     out: list[tuple[str, S.Candidate]] = []
     for e in entries:
         for it in (e.get("parsed") or {}).get("items") or []:
@@ -287,9 +328,14 @@ def discover_hunters(c: Council) -> list[MemberConfig]:
     if sc.discover_by == "scouts":
         from ..scouts import PROVIDERS, model_title, perplexity_pair, pick_scouts, scout_name
         catalog = getattr(c, "catalog", None)
-        auto = pick_scouts(catalog, tuple(p for p in PROVIDERS if p not in sc.scouts_skip))
-        ids = list(dict.fromkeys(perplexity_pair(base[0].model, catalog) + (list(sc.scouts) or list(auto.values()))))
-        ids = [i for i in ids if i != base[0].model]
+
+        def choose() -> list[str]:
+            auto = pick_scouts(catalog, tuple(p for p in PROVIDERS if p not in sc.scouts_skip))
+            got = list(dict.fromkeys(perplexity_pair(base[0].model, catalog) + (list(sc.scouts) or list(auto.values()))))
+            return [i for i in got if i != base[0].model]
+        # цены каталога меняются: при продолжении — те же разведчики, иначе их оплаченные ответы не подставятся
+        ids = recorded(c, f"scouts:{base[0].model}:{','.join(sc.scouts)}:{','.join(sc.scouts_skip)}", "discover",
+                       choose) if catalog else choose()
         eff = None if sc.search_reasoning == "default" else sc.search_reasoning
         scouts, labels = [], {}
         for mid in ids:
@@ -339,11 +385,16 @@ def pick_fillers(c: Council) -> list[MemberConfig]:
         p = c.pricing.get(m.model)
         return (p.prompt * 4 + p.completion) if p else 1e9
 
-    pool.sort(key=lambda m: (price(m), members.index(m)))
-    out = (named + pool)[:2]
-    if len(out) < 2 and members:
-        out = (out + [m for m in members if m not in out])[:2]
-    return out
+    def choose() -> list[str]:
+        pool.sort(key=lambda m: (price(m), members.index(m)))
+        got = (named + pool)[:2]
+        if len(got) < 2 and members:
+            got = (got + [m for m in members if m not in got])[:2]
+        return [m.name for m in got]
+    # самые дешёвые — по ценам каталога: при продолжении те же, что в первый раз (иначе заполнение оплатится заново)
+    names = recorded(c, "fillers:" + ",".join(m.name for m in members), "", choose) if c.pricing else choose()
+    out = [m for n in names for m in members if m.name == n]
+    return out if len(out) == len(names) else [m for n in choose() for m in members if m.name == n]
 
 
 def pick_judges(c: Council, fillers: list[MemberConfig]) -> list[MemberConfig]:
@@ -828,7 +879,7 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
         # сначала сайт, потом склейка: у кого нет своего сайта — ищем его (Sonar, пачками); карточки с одним сайтом —
         # одна компания. Так дубли, разошедшиеся по названиям, сходятся до отсева (и отсев не платит за каждый)
         from .. import registry as R
-        known = R.fill_sites(c.cfg.runs_dir, R.market_of(question), entities)  # сайт уже известен — не ищем
+        known = registry_sites(c, R.market_of(question), entities, "sites:screen", "discover")  # сайт известен — не ищем
         if known:
             log.info("%sотбор: сайты %d кандидатов взяты из реестра рынка", c._tag, known)
         lost = sorted([e for e in entities if not own_site(e) and not e.get("_sites_tried")],
@@ -1290,14 +1341,19 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
         prog = {"done": 0, "total": len(plan), "round": rnd + 1}
         taken = {(a, m.name) for a, m in plan}
         before = len(S.merge_candidates(found)) if rnd else 0
+        # находки — в ячейку своего пункта плана, в общий список — по порядку плана после всех поисков: иначе
+        # порядок зависел от того, кто ответил первым, и при продолжении (ответы из журнала приходят сразу) склейка
+        # названий и тексты следующих запросов отличались от сохранённых — поиск оплачивался заново (этап З)
+        slots: list[list[tuple[str, S.Candidate]]] = [[] for _ in plan]
 
         def progress() -> None:
+            now = len(S.merge_candidates(found + [x for sl in slots for x in sl]))
             c._emit("progress", stage="discover", unit="поисков", **prog, by=by,
-                    found=len(S.merge_candidates(found)), new=len(S.merge_candidates(found)) - before if rnd else None)
+                    found=now, new=now - before if rnd else None)
 
         progress()
 
-        async def hunt(a: str, m: MemberConfig) -> Any:
+        async def hunt(i: int, a: str, m: MemberConfig) -> Any:
             gate = gates.setdefault(m.name, asyncio.Semaphore(2))  # у модели не больше двух поисков сразу: успеем
             m_use = m                                              # заметить, что она сбоит, до остальных запросов
             try:
@@ -1314,13 +1370,13 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
                                      meta={**META, "angle": a}, web_search=True)
                     strikes[m_use.name] = 0
                     if m_use is not m:
-                        found.extend((f"{a}{S.BY}{m_use.name}", x) for x in r.items)
+                        slots[i].extend((f"{a}{S.BY}{m_use.name}", x) for x in r.items)
                         if m_use.name in by:
                             by[m_use.name]["found"] += len(r.items)
                         c._emit("candidates_found", angle=a, by=m_use.name, count=len(r.items))
                         return S.Candidates()
                 # источник находки — пара «направление · модель»: полнота считается по независимым находкам
-                found.extend((f"{a}{S.BY}{m.name}", x) for x in r.items)
+                slots[i].extend((f"{a}{S.BY}{m.name}", x) for x in r.items)
                 by[m.name]["found"] += len(r.items)
                 c._emit("candidates_found", angle=a, by=m.name, count=len(r.items))
                 return r
@@ -1339,7 +1395,9 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
                 if not left[m.name]:
                     c._emit("member_done", stage="discover", member=m.name)
 
-        got = await asyncio.gather(*(hunt(a, m) for a, m in plan), return_exceptions=True)
+        got = await asyncio.gather(*(hunt(i, a, m) for i, (a, m) in enumerate(plan)), return_exceptions=True)
+        for sl in slots:
+            found.extend(sl)
         ok_n = 0
         for (a, m), r in zip(plan, got):
             if isinstance(r, (BudgetExceeded, OutOfCredits)):
@@ -1383,23 +1441,40 @@ async def discover(c: Council, frame: S.SelectionFrame, seeds: list[str]) -> tup
     old = prior_finds(c)
     if sc.reuse_sessions:
         q0 = getattr(c, "_question", "") or frame.refined_question
-        old += prior_sessions(c, q0)
-        # и реестр рынка: компании прежних заседаний с тем же заданием, с их известными сайтами
-        from .. import registry as R
-        old += R.finds_for(c.cfg.runs_dir, R.market_of(q0), _task_keys(q0))
+
+        def outside() -> list[list[Any]]:
+            # и реестр рынка: компании прежних заседаний с тем же заданием, с их известными сайтами
+            from .. import registry as R
+            got = prior_sessions(c, q0) + R.finds_for(c.cfg.runs_dir, R.market_of(q0), _task_keys(q0))
+            return [[a, cd.model_dump()] for a, cd in got]
+        # один снимок на заседание: реестр пополняется (и этим же заседанием) — повтор не должен видеть другое
+        for a, d in recorded(c, "discover:outside", "discover", outside):
+            try:
+                old.append((a, S.Candidate.model_validate(d)))
+            except ValueError:
+                continue
+    # свои ответы этого запуска (при продолжении они же — из журнала) — не «прежние находки»: иначе при повторе
+    # у компании появлялись другие названия, чем в первый раз, и запросы расходились с сохранёнными (этап З)
+    def ident(cd: S.Candidate) -> tuple:
+        return (cd.name, cd.local_name, tuple(cd.aliases), cd.website)
+    now = {ident(cd) for _, cd in found}
+    old = [(a, cd) for a, cd in old if ident(cd) not in now]
     prior = [(a, cd) for a, cd in old if not (keys(cd) & have)]
     # найдена снова — к нынешней находке добавляем прежние названия и источник (ссылку с цитатой)
-    old_by: dict[str, S.Candidate] = {}
+    # названия — от ВСЕХ совпавших прежних находок, а не от первой: при продолжении первыми идут свои находки этого
+    # заседания, и от порядка не должно зависеть, какие названия у компании (иначе запросы расходились с сохранёнными)
+    old_by: dict[str, list[S.Candidate]] = {}
     for _, cd in old:
         for k in keys(cd):
-            old_by.setdefault(k, cd)
+            old_by.setdefault(k, []).append(cd)
     for i, (a, cd) in enumerate(found):
-        was = next((old_by[k] for k in keys(cd) if k in old_by), None)
-        if was is None:
+        wases = list({id(w): w for k in sorted(keys(cd)) for w in old_by.get(k, [])}.values())
+        if not wases:
             continue
-        upd: dict[str, Any] = {"aliases": list(dict.fromkeys([*cd.aliases, *[x for x in [was.name, was.local_name, *was.aliases]
-                                                                          if x and x not in (cd.name, cd.local_name)]]))[:12]}
-        if not cd.url and was.url:
+        extra = [x for w in wases for x in [w.name, w.local_name, *w.aliases] if x and x not in (cd.name, cd.local_name)]
+        upd: dict[str, Any] = {"aliases": list(dict.fromkeys([*cd.aliases, *extra]))[:12]}
+        was = next((w for w in wases if w.url), None)
+        if not cd.url and was is not None:
             upd.update(url=was.url, quote=cd.quote or was.quote)
         found[i] = (a, cd.model_copy(update=upd))
     # найдена снова, но без сайта, а прежде сайт был — берём прежний (17.11 у IVC/艾兰得 сайт пропал после
@@ -2619,7 +2694,7 @@ async def run_dossier(c: Council, question: str, frame: S.SelectionFrame, start:
     attrs = frame.attributes
     from .. import registry as R
     market = R.market_of(question)
-    known = R.fill_sites(c.cfg.runs_dir, market, entities)  # сайт уже известен — досье ищет точнее
+    known = registry_sites(c, market, entities, "sites:dossier", "discover")  # сайт уже известен — досье ищет точнее
     if known:
         log.info("%sотбор: сайты %d кандидатов взяты из реестра рынка", c._tag, known)
     R.history(c.cfg.runs_dir, market, entities, getattr(c, "session_id", "") or "")

@@ -111,6 +111,7 @@ class SessionResult:
     selection: dict[str, Any] = field(default_factory=dict)          # режим «Отбор»: признаки, таблица, ранг
     creative: dict[str, Any] = field(default_factory=dict)           # режим «Креатив»: пул идей и охват
     user_conditions: list[str] = field(default_factory=list)        # обязательные условия из поля формы (этап Е)
+    run: dict[str, Any] = field(default_factory=dict)                # журнал прогона: версия, настройки, входы (этап З)
 
     @property
     def total_cost(self) -> float:
@@ -158,6 +159,7 @@ class SessionResult:
             "selection": self.selection,
             "creative": self.creative,
             "user_conditions": self.user_conditions,
+            "run": self.run,
             "transcript": self.transcript,
         }
 
@@ -225,6 +227,11 @@ class Council:
         self._key_spent = 0.0
         self._requests_done = 0
         self._fresh_stage = ""   # первый этап, где ответ пришлось получать от модели (не из журнала)
+        # журнал прогона (этап З): отпечаток входов, что в них изменилось с прошлого запуска, текущий этап, остановка
+        self.inputs: dict[str, Any] = {}
+        self.input_changes: list[str] = []
+        self.stage_now = ""
+        self.last_stop: dict[str, Any] | None = None
         self.link_checker = link_checker  # проверка ссылок реестра (в демо и тестах — нет)
         self.page_cache: dict[str, str] = {}
         # сводное заседание серии: реестры частей [(номер части, реестр)] — входят в общий реестр как проверенные
@@ -321,6 +328,8 @@ class Council:
             log.debug("%s%s: %s", self._tag, event, _short(data))
 
     def _emit(self, event: str, **data: Any) -> None:
+        if event == "stage":
+            self.stage_now = str(data.get("stage") or self.stage_now)
         if event == "stage" and self.pause_at_stage:
             self.pause_at_stage = False
             raise StagePause("остановлено после этапа, чтобы повторить не ответивших")
@@ -510,7 +519,7 @@ class Council:
             self._fresh_stage = stage
         try:
             obj = await self._ask_model(member, stage, schema, base_messages, messages, meta, check, web_search, n,
-                                        max_tokens, web_fetch)
+                                        max_tokens, web_fetch, call_id=key[:16])
         except (InvalidResponse, ProviderError) as e:
             if not isinstance(e, OutOfCredits):
                 self.journal.fail(key, str(e), stage)
@@ -520,7 +529,9 @@ class Council:
 
     async def _ask_model(self, member: MemberConfig, stage: str, schema: type[T], base_messages: list, messages: list,
                          meta: dict[str, Any], check: Callable[[T], T] | None, web_search: bool = False,
-                         call_n: int = 0, max_tokens_override: int | None = None, web_fetch: int = 0) -> T:
+                         call_n: int = 0, max_tokens_override: int | None = None, web_fetch: int = 0,
+                         call_id: str = "") -> T:
+        """call_id — отпечаток запроса (первые 16 знаков ключа журнала): в стенограмму, «хеш входа» обращения."""
         max_tokens = max_tokens_override or member.max_tokens or self.cfg.max_tokens
         if stage in ("proposal", "revision", "verdict") and not member.max_tokens:
             max_tokens = self.learned_limit(member, stage, max_tokens)
@@ -561,6 +572,7 @@ class Council:
         continuations = 0    # продолжения длинного ответа, упёршегося в лимит (попытками не считаются)
         acc = ""             # уже полученная часть ответа, который продолжается
         while attempt <= self.cfg.json_retries:
+            sent = time.monotonic()  # длительность попытки: от отправки до ответа (в стенограмму)
             if self.total_cost >= self.budget:
                 log.warning("%sбюджет $%g исчерпан (потрачено $%.4f) — пауза", self._tag, self.budget, self.total_cost)
                 raise BudgetExceeded(
@@ -636,6 +648,7 @@ class Council:
                         self._reserved += cost_est
                         if self.shared:
                             self.shared.set(self._reserved)
+                        sent = time.monotonic()
                         try:
                             comp = await self._complete(member, messages, temperature, max_tokens, effort, meta, progress,
                                                         extra)
@@ -655,7 +668,9 @@ class Council:
                                                 "cost": e.spent.cost,
                                                 "tokens": [e.spent.prompt_tokens, e.spent.completion_tokens],
                                                 "cached": e.spent.cached_tokens,
-                                                "http_attempts": max(1, e.spent.attempts)})
+                                                "http_attempts": max(1, e.spent.attempts),
+                                                "duration_s": round(time.monotonic() - sent, 2),
+                                                **({"input": call_id} if call_id else {})})
                 self._call(name, stage, "failed", started, detail=str(e)[:300])
                 self._thought(name, stage, call_n, None)
                 if isinstance(e, RetryBudgetStop):  # не хватило лимита на повтор — пауза, как у любого запроса
@@ -691,6 +706,8 @@ class Council:
                 **({"http_attempts": comp.attempts, "retry_cost": comp.retry_cost}
                    if getattr(comp, "attempts", 1) > 1 else {}),
                 **({"cost_unknown": comp.cost_unknown} if getattr(comp, "cost_unknown", 0) else {}),
+                "duration_s": round(time.monotonic() - sent, 2),  # сколько шёл этот запрос
+                **({"input": call_id} if call_id else {}),     # отпечаток запроса (ключ журнала)
             }
             if acc:
                 entry["continuation"] = continuations
@@ -733,7 +750,7 @@ class Council:
                     addon = await self._ask_model(
                         member, stage, e.schema, base_messages,
                         list(base_messages) + [{"role": "user", "content": e.supplement_prompt}], meta, None,
-                        web_search, call_n, min(max_tokens, 16000), web_fetch)
+                        web_search, call_n, min(max_tokens, 16000), web_fetch, call_id=call_id)
                     obj = e.merge(addon)
                 except (InvalidResponse, ProviderError, BudgetExceeded) as e2:
                     # дозаявка не удалась (в том числе кончились деньги или бюджет) — принимаем оплаченный ответ как
@@ -1081,9 +1098,81 @@ class Council:
         conditions: list[str] | None = None,
         search_area: str = "",
     ) -> SessionResult:
+        """Заседание целиком (см. _run). Любая остановка — пауза, бюджет, сбой, ручная — записывается в журнал
+        прогона с причиной и этапом; итог получает журнал прогона (версия, настройки без ключей, входы, этапы)."""
+        try:
+            res = await self._run(question, criteria=criteria, options=options, context=context, mode=mode,
+                                  rounds=rounds, attachments=attachments, history=history, followup_of=followup_of,
+                                  conditions=conditions, search_area=search_area)
+        except BaseException as e:
+            self._note_stop(e)
+            raise
+        res.run = self.run_log()
+        return res
+
+    def _note_stop(self, exc: BaseException) -> None:
+        from . import runlog
+        try:
+            reason, message = runlog.stop_of(exc)
+            self.last_stop = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reason": reason,
+                              "text": runlog.stop_text(reason), "message": str(message or "")[:500],
+                              "stage": self.stage_now, "spent": round(self.total_cost, 6)}
+            self.journal.stop(self.last_stop)
+        except Exception:  # noqa: BLE001 — журнал прогона не должен заменять настоящую причину остановки
+            log.exception("%sпричина остановки не записана", self._tag)
+
+    def run_log(self, stopped: bool = False) -> dict[str, Any]:
+        """Журнал прогона: для итога (stopped=False) или для записи прерванного заседания (последняя остановка)."""
+        from . import runlog
+        fin = None
+        if stopped and self.last_stop:
+            fin = {k: self.last_stop.get(k) for k in ("at", "reason", "text", "message", "stage")}
+        return runlog.build(cfg=self.cfg, inputs_now=self.inputs, journal=self.journal, transcript=self.transcript,
+                            replayed=self.replayed, input_changes=self.input_changes, finish=fin)
+
+    def _check_inputs(self, fp: dict[str, Any]) -> None:
+        """Совместимость с прошлым запуском: входные данные изменились — прежние ответы по номеру обращения не
+        подставляются (годится только точно совпавший запрос). Запуск — в журнал прогона."""
+        from . import runlog
+        self.inputs = fp
+        prev = self.journal.prior_inputs()
+        self.input_changes = runlog.changes(prev, fp)
+        if self.input_changes:
+            self.journal.drop_loose()
+            text = "; ".join(self.input_changes)
+            log.warning("%sвходные данные изменились с прошлого запуска (%s) — прежние ответы подставляются только "
+                        "при точном совпадении запроса", self._tag, text)
+            self._emit("warning", stage="inputs", member="",
+                       text=f"входные данные изменились с прошлого запуска: {text} — прежние ответы не подставляются, "
+                            "кроме точно совпавших запросов")
+        snap = runlog.settings(self.cfg)
+        self.journal.start({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            "program": runlog.program(), "settings_hash": runlog._h(snap), "settings": snap,
+                            "inputs": fp, "input_changes": self.input_changes,
+                            "replayable": self.journal.replayable + len(self.journal.loose)})
+
+    async def _run(
+        self,
+        question: str,
+        *,
+        criteria: list[str] | None = None,
+        options: list[str] | None = None,
+        context: str | None = None,
+        mode: Mode | None = None,
+        rounds: int | None = None,
+        attachments: list[Attachment] | None = None,
+        history: list[dict[str, Any]] | None = None,
+        followup_of: str = "",
+        conditions: list[str] | None = None,
+        search_area: str = "",
+    ) -> SessionResult:
         """history — предыдущие вопросы и решения (для уточняющего вопроса), от старых к новым; conditions —
         обязательные условия из отдельного поля формы (этап Е): входят в требования первыми и дословно;
         search_area — где искать (страны, источники, площадки): идёт в контекст задания, «Отбору» — в каждый поиск."""
+        from . import runlog
+        self._check_inputs(runlog.inputs(question, criteria=criteria, options=options, context=context,
+                                         conditions=conditions, search_area=search_area, history=history,
+                                         attachments=attachments))
         self.user_conditions = clean_conditions(conditions)
         self.search_area = " ".join((search_area or "").split())[:MAX_AREA]
         if self.search_area:

@@ -1025,7 +1025,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             save_failed(runs_dir(cfg), sid, question=sp["question"], status=status, error=error, events=st.events,
                         transcript=council.transcript if council else [], stats=council.stats if council else {},
                         request={"mode": sp.get("mode"), "members": [m.name for m in cfg.active_members],
-                                 "chair": cfg.chair})
+                                 "chair": cfg.chair}, run=council.run_log(stopped=True) if council else None)
 
         async def execute() -> None:
             nonlocal council

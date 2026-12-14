@@ -129,15 +129,17 @@ def save_events(runs_dir: str | Path, stem: str, events: list[dict[str, Any]]) -
 
 def save_failed(runs_dir: str | Path, stem: str, *, question: str, status: str, error: str,
                 events: list[dict[str, Any]] | None = None, transcript: list[dict[str, Any]] | None = None,
-                stats: dict[str, Any] | None = None, request: dict[str, Any] | None = None) -> Path | None:
-    """Сохраняет заседание, которое не дошло до конца (ошибка или остановка), для разбора."""
+                stats: dict[str, Any] | None = None, request: dict[str, Any] | None = None,
+                run: dict[str, Any] | None = None) -> Path | None:
+    """Сохраняет заседание, которое не дошло до конца (ошибка или остановка), для разбора; run — журнал прогона
+    (версия, настройки без ключей, входы, этапы, причина остановки)."""
     d = Path(runs_dir) / FAILED_DIR
     try:
         d.mkdir(parents=True, exist_ok=True)
         data = {"id": stem, "question": question, "status": status, "error": redact(error or ""),
                 "saved_at": datetime.now().isoformat(timespec="seconds"), "request": request or {},
-                "stats": _jsonable(stats or {}), "transcript": _jsonable(transcript or []),
-                "events": _jsonable(events or [])}
+                "stats": _jsonable(stats or {}), "run": _jsonable(run or {}),
+                "transcript": _jsonable(transcript or []), "events": _jsonable(events or [])}
         path = d / f"{stem}.json"
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         for old in sorted(d.glob("*.json"))[:-MAX_FAILED]:
@@ -225,7 +227,9 @@ README = """Пакет для разбора ошибок «Совета ней�
   session/…              — выбранное заседание:
       events.txt         — журнал событий: время, модель, этап, что произошло (повторы, сбои, продолжения)
       events.jsonl       — то же в машинном виде
-      transcript.json    — стенограмма: каждый запрос к модели, сырой ответ, ошибка разбора, стоимость
+      transcript.json    — стенограмма: каждый запрос к модели, сырой ответ, ошибка разбора, стоимость, длительность
+      run.txt            — журнал прогона: версия программы, отпечатки настроек и входных данных, запуски,
+                           остановки с причинами, по этапам — модели, ошибки, оплаченные попытки, длительность
       failed.json        — если заседание прервалось
 
 Ключи OpenRouter и токены Telegram в журналах скрываются автоматически.
@@ -288,4 +292,33 @@ def bundle(runs_dir: str | Path, config_path: str | Path | None = None, *, stem:
                                                             ensure_ascii=False, indent=1))
             if events:
                 z.writestr("session/events.txt", events_text(events))
+            z.writestr("session/run.txt", redact(run_text(runs, stem)))
     return buf.getvalue()
+
+
+def run_text(runs_dir: str | Path, stem: str) -> str:
+    """Журнал прогона заседания по-человечески: из архива, из записи прерванного или из журнала паузы (этап З)."""
+    from . import runlog
+    runs = Path(runs_dir)
+    for p in (runs / f"{stem}.json", runs / FAILED_DIR / f"{stem}.json"):
+        try:
+            run = json.loads(p.read_text(encoding="utf-8")).get("run") if p.is_file() else None
+        except (OSError, ValueError):
+            run = None
+        if run:
+            return runlog.text(run)
+    jr = runs / "paused" / stem / "journal.jsonl"
+    if jr.is_file():  # заседание на паузе: запуски, остановки и этапы — из его журнала
+        from .checkpoint import Journal
+        j = Journal(jr)
+        last = (j.runs[-1] if j.runs else {}) or {}
+        run = runlog.build(cfg=None, inputs_now=last.get("inputs") or {}, journal=j, transcript=j.transcript,
+                           input_changes=last.get("input_changes"),
+                           finish={k: (j.stops[-1] if j.stops else {}).get(k) for k in ("at", "reason", "text", "message",
+                                                                                     "stage")}
+                           if j.stops else {"reason": "running", "text": "заседание идёт или прервано без записи"})
+        run["settings"] = last.get("settings") or {}
+        run["settings_hash"] = last.get("settings_hash") or ""
+        run["program"] = last.get("program") or run["program"]
+        return runlog.text(run)
+    return runlog.text(None)

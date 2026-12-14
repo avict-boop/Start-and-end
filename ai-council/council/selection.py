@@ -2564,7 +2564,9 @@ def dossier_prompt(frame: SelectionFrame, objs: list[dict[str, Any]]) -> str:
         return " ".join(bits)
     knock = [a for a in frame.attributes if a.screen]
     conds = "\n".join(f"- {a.name}" + (f" (does NOT fit if: {a.knockout})" if a.knockout else "") for a in knock)
-    keys = ", ".join(a.name for a in frame.attributes if a.weight > 0)[:600]
+    # все признаки рамки, без весов: вес влияет на ранг, а не на то, что искать, — смена веса на остановке не должна
+    # менять запрос досье и оплачивать поиск заново (этап З; вес 0 — «для сведения», сведения тоже нужны)
+    keys = ", ".join(a.name for a in frame.attributes)[:600]
     return f"""Build a short dossier on each company below for a selection study. SEARCH THE WEB for EACH company
 separately (its own name, local-language name, official site) — do not answer from memory when a search can answer.
 Use your own knowledge only if the search finds nothing about the company, and then set "memory": true.

@@ -73,11 +73,20 @@ class Journal:
         # повторного поиска пропали)
         self.prior_finds: list[dict[str, Any]] = []
         self._key_stage: dict[str, str] = {}
+        # журнал прогона (этап З): запуски (версия программы, настройки без ключей, отпечаток входов) и остановки
+        self.runs: list[dict[str, Any]] = []
+        self.stops: list[dict[str, Any]] = []
+        # записи стенограммы, полученные на других входных данных (до сброса): для подстановки не годятся
+        self._stale: set[int] = set()
+        self._was_reset = False
+        # внешние данные заседания (реестр рынка, прежние заседания, выбор моделей по каталогу): получены один раз —
+        # при продолжении и возврате к этапу те же, иначе запросы расходятся с сохранёнными и оплачиваются заново
+        self.memos: dict[str, dict[str, Any]] = {}
         if path is not None and path.is_file():
             self._load()
             self._close_tail()
         loose = (path.parent / "archive_transcript.json") if path is not None else None
-        if loose is not None and loose.is_file():
+        if loose is not None and loose.is_file() and not self._was_reset:  # сброс: архив — на других входных данных
             try:  # стенограмма архива — раньше любого возврата: этапы, к которым возвращались, из неё не берём
                 self.load_transcript([e for e in json.loads(loose.read_text(encoding="utf-8"))
                                       if not (isinstance(e, dict) and e.get("stage") in self._cutoff)])
@@ -87,8 +96,8 @@ class Journal:
         # после обновления программы тексты запросов меняются, и без этого продолжение начиналось бы заново.
         # Ответы этапа, полученные ДО возврата к нему, — не подставляем (вход мог измениться), после — да.
         if self.transcript:
-            self.load_transcript([e for i, e in enumerate(self.transcript)
-                                  if i >= self._cutoff.get(e.get("stage", "") if isinstance(e, dict) else "", 0)])
+            self.load_transcript([e for i, e in enumerate(self.transcript) if id(e) not in self._stale
+                                  and i >= self._cutoff.get(e.get("stage", "") if isinstance(e, dict) else "", 0)])
 
     def _close_tail(self) -> None:
         """После аварийной остановки последняя строка журнала может быть недописана (без перевода строки). Тогда
@@ -140,6 +149,18 @@ class Journal:
             if kind == "rewind":
                 self._apply_rewind(r)
                 continue
+            if kind == "run":
+                self.runs.append(r)
+                continue
+            if kind == "stop":
+                self.stops.append(r)
+                continue
+            if kind == "reset":
+                self._reset()
+                continue
+            if kind == "memo":
+                self.memos[str(r.get("name"))] = {"stage": r.get("stage", ""), "value": r.get("value")}
+                continue
             if r.get("key") and r.get("stage"):
                 self._key_stage[r["key"]] = r["stage"]
             if kind == "ok":
@@ -182,6 +203,8 @@ class Journal:
             self.prior_finds += [e for e in self.transcript if e.get("stage") in forget
                                  and e.get("stage") in ("discover", "list_read") and e.get("parsed")]
             self.transcript = [e for e in self.transcript if e.get("stage") not in forget]
+        for k in [k for k, m in self.memos.items() if m.get("stage") in forget]:  # «поиск заново» — и данные заново
+            del self.memos[k]
         stages = forget | set(r.get("strict") or [])
         # ответы этих этапов, полученные до возврата, по номеру обращения больше не подставляются
         for st in stages:
@@ -215,6 +238,55 @@ class Journal:
 
     def entry(self, entry: dict[str, Any]) -> None:
         self._write({"t": "entry", "entry": entry})
+
+    # ---------------------------------------------------------------- журнал прогона и совместимость (этап З)
+    def start(self, rec: dict[str, Any]) -> None:
+        """Запуск (или продолжение): версия программы, настройки без ключей, отпечаток входных данных."""
+        rec = {"t": "run", **rec}
+        self.runs.append(rec)
+        self._write(rec)
+
+    def stop(self, rec: dict[str, Any]) -> None:
+        """Остановка: причина, этап, сколько потрачено к этому моменту."""
+        rec = {"t": "stop", **rec}
+        self.stops.append(rec)
+        self._write(rec)
+
+    def prior_inputs(self) -> dict[str, Any] | None:
+        """Отпечаток входных данных прошлого запуска (или архивной записи для «Доделать»)."""
+        for r in reversed(self.runs):
+            if isinstance(r.get("inputs"), dict) and r["inputs"]:
+                return r["inputs"]
+        return None
+
+    def drop_loose(self) -> None:
+        """Входные данные изменились: ответы прежних запусков по номеру обращения не подставляются, находки прежних
+        поисков не подмешиваются, внешние данные получаются заново. Точно совпавший запрос (тот же текст, те же
+        данные) по-прежнему из сохранённого. Сброс записывается: при следующем продолжении он тоже действует."""
+        self._reset()
+        self._write({"t": "reset"})
+
+    def _reset(self) -> None:
+        self.loose.clear()
+        self.loose_model.clear()
+        self.loose_objects.clear()
+        self.prior_finds = []
+        self.memos.clear()
+        self._stale |= {id(e) for e in self.transcript}
+        self._was_reset = True
+
+    def reusable(self) -> list[dict[str, Any]]:
+        """Записи стенограммы журнала, полученные на тех же входных данных, что сейчас."""
+        return [e for e in self.transcript if id(e) not in self._stale]
+
+    def memo_get(self, name: str) -> Any:
+        m = self.memos.get(name)
+        return None if m is None else m.get("value")
+
+    def memo_put(self, name: str, value: Any, stage: str = "") -> None:
+        """Запомнить внешние данные заседания (stage — этап, с «заново» которого они получаются снова)."""
+        self.memos[name] = {"stage": stage, "value": value}
+        self._write({"t": "memo", "name": name, "stage": stage, "value": value})
 
     @property
     def spent(self) -> float:
@@ -297,6 +369,15 @@ class Checkpoint:
         transcript = data.get("transcript") or []
         (cp.dir / "archive_transcript.json").write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
         j = Journal(cp.journal_path)
+        from . import runlog
+        run = data.get("run") if isinstance(data.get("run"), dict) else {}
+        j.start({"at": data.get("started_at") or "", "from": "archive", "program": run.get("program") or {},
+                 "settings_hash": run.get("settings_hash") or "", "settings": run.get("settings") or None,
+                 # старая запись (до этапа З): сверяем хотя бы файлы — по именам и размерам
+                 "inputs": run.get("inputs") or runlog.inputs_from_meta(data.get("attachments"))})
+        for s in run.get("stops") or []:  # остановки до архивной записи — в журнал прогона
+            if isinstance(s, dict):
+                j.stop(s)
         for name, st in (data.get("stats") or {}).items():  # уже потраченное остаётся в счёте заседания
             j.cost(name, int(st.get("calls") or 0), int(st.get("prompt_tokens") or 0), int(st.get("completion_tokens") or 0),
                    int(st.get("cached_tokens") or 0), float(st.get("cost") or 0))
