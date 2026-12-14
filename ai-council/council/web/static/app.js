@@ -1305,7 +1305,7 @@ async function loadArchive() {
       .filter(Boolean).map(esc).join(" · ");
     const status = done ? "" : `<span class="arc-status ${esc(it.status)}">${STATUS_TEXT[it.status] || esc(it.status)}</span> `;
     const del = it.status === "running" ? "" : `<button type="button" class="icon-btn" data-arc-del="${esc(it.id)}" aria-label="Удалить" title="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>`;
-    const dl = done ? `<div class="menu-wrap"><button type="button" class="btn small" aria-haspopup="true" aria-expanded="false" data-menu="m-${esc(it.key || it.id)}"><svg class="ic" aria-hidden="true"><use href="#i-dl"/></svg>Скачать</button>
+    const dl = done ? `<div class="menu-wrap"><button type="button" class="icon-btn" aria-haspopup="true" aria-expanded="false" data-menu="m-${esc(it.key || it.id)}" aria-label="Скачать отчёт" title="Скачать отчёт"><svg class="ic" aria-hidden="true"><use href="#i-dl"/></svg></button>
       <div class="menu" id="m-${esc(it.key || it.id)}" hidden>${downloadLinks(it.id)}</div></div>` : "";
     return `<article class="arc-item">
       <div class="arc-q" data-open="${esc(it.id)}" tabindex="0" role="link" title="${esc(shortTitle(it.question, 300))}">${status}${esc(shortTitle(it.question))}</div>
@@ -2474,9 +2474,14 @@ const DEC_KIND = { final: "ok", preliminary: "warn", none_fit: "bad", unfinished
 const DEC_ROW = { eligible: "ok", pending: "warn", excluded: "bad", open: "plain" };
 function renderDecision(s) {
   const box = $("vDecision");
+  const stamp = $("vStamp");
   const d = s.decision && s.decision.status ? s.decision : null;
   box.hidden = !d;
-  if (!d) { box.innerHTML = ""; return null; }
+  stamp.hidden = !d;
+  if (!d) { box.innerHTML = ""; stamp.textContent = ""; return null; }
+  // статус итога — «печатью» над заголовком; в поле ниже — причины и что может изменить выбор
+  stamp.className = `stamp ${DEC_KIND[d.status] || "warn"}`;
+  stamp.textContent = d.title;
   const e = d.evidence || {};
   const ev = [];
   if (d.kind === "council") {
@@ -2497,15 +2502,18 @@ function renderDecision(s) {
     : "обязательных условий нет — допущены все";
   const changes = d.changes || [];
   const name = (r) => d.kind === "council" ? `${r.label}${r.title ? ` «${r.title}»` : ""}` : (r.title || r.label);
-  box.className = `dscr ${DEC_KIND[d.status] || "warn"}`;
+  box.className = `dscr stamped ${DEC_KIND[d.status] || "warn"}`;
   box.innerHTML = `<div class="dscr-label">${esc(d.title)}</div>`
     + ((d.reasons || []).length ? `<ul>${d.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
     + (ev.length ? `<div class="dscr-ev muted small">${esc(ev.join(" · ").replace(/^./, (c) => c.toUpperCase()))}</div>` : "")
     + (cov.length ? `<div class="dscr-cov"><b>Охват:</b> ${esc(cov.join(" "))}</div>` : "")
-    + `<div class="dscr-h">${esc(d.changes_title || (d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"))}</div>`
+    // «что может изменить выбор» — свёрнуто: причины статуса видны сразу, а текст итога не уезжает на второй экран
+    + `<details class="dscr-rows dscr-more"><summary>${esc(d.changes_title || (d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"))}`
+    + ` <span class="muted small">· ${changes.length ? changes.length : "ничего существенного"}</span></summary>`
     + (changes.length ? `<ul>${changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>`
       : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают."
         : d.status === "list" ? esc(d.quiet || "Ничего существенного: направления поиска выполнены, все найденные получили досье.") : "—"}</div>`)
+    + `</details>`
     + ((d.ideas || []).length ? `<details class="dscr-rows"><summary>Все идеи совета <span class="muted small">· ${d.ideas.length}</span></summary><ol>`
       + d.ideas.map((u) => `<li><b>${esc(u.text)}</b>${u.bold ? ` <span class="badge warn">смело</span>` : ""}`
         + `<div class="why">${esc([u.direction, `${(u.labels || []).length > 1 ? "варианты" : "вариант"} ${(u.labels || []).join(", ")}`].filter(Boolean).join(" · "))}</div></li>`).join("")
@@ -3450,7 +3458,7 @@ function route() {
   }
   await loadHistory();
   loadPaused();
-  if (!location.hash) showView("empty");
+  if (!location.hash || /^#\/?$/.test(location.hash)) showView("empty");  // и по адресу «#/» — «Новый» подсвечен в меню
   route();
   window.addEventListener("hashchange", route);
   window.addEventListener("popstate", route);

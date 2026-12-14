@@ -956,15 +956,22 @@ function renderUpgrades() {
 
 /* ------------------------------------------------------------ программа: версия, обновление, перезапуск */
 
-// карта идей (этап К1, проба) — на этом устройстве, без сохранения настроек сервера и без перезапуска
+// тема и «Путь к решению» (этап К1, проба) — на этом устройстве, без сохранения настроек сервера и без перезапуска
 function viewPrefRender() {
   const box = $("viewPref");
-  if (!box || !window.DecisionPath) return;
-  box.innerHTML = `<h2 class="sub-h">Вид результата</h2>
+  if (!box) return;
+  const T = window.Theme;
+  const theme = T ? `<h2 class="sub-h">Оформление</h2>
+    <div class="seg" role="radiogroup" aria-label="Тема оформления">${["auto", "light", "dark"].map((v) =>
+      `<label><input type="radio" name="themeOpt" value="${v}" ${T.get() === v ? "checked" : ""}><span>${T.NAMES[v]}</span></label>`).join("")}</div>
+    <p class="hint">«Как в системе» — как настроено на телефоне или компьютере. Выбор действует на этом устройстве; тему можно сменить и значком в шапке.</p>` : "";
+  const path = window.DecisionPath ? `<h2 class="sub-h">Вид результата</h2>
     <label class="switch"><input type="checkbox" id="pathPref" ${window.DecisionPath.flagOn() ? "checked" : ""}><span class="sw" aria-hidden="true"></span>
       <span><b>Путь к решению (проба)</b><small>Под итогом «Дебатов» — что решили и почему: варианты по местам голосования,
       условия, главное замечание к каждому и какие мысли из других вариантов вошли в ответ. Текст итога и отчёты не меняются.
-      Действует на этом устройстве.</small></span></label>`;
+      Действует на этом устройстве.</small></span></label>` : "";
+  box.innerHTML = theme + path;
+  if (!path) return;
   $("pathPref").addEventListener("change", (e) => {
     window.DecisionPath.setFlag(e.target.checked);
     toast(e.target.checked ? "«Путь к решению» включён — он появится под итогом «Дебатов»" : "«Путь к решению» выключен");
