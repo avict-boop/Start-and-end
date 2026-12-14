@@ -417,7 +417,7 @@ function renderSettings() {
       <button type="button" class="secondary" id="bRebuild">Пересобрать отчёты архива</button>
       <span class="muted small" id="bRebuildState"></span>`;
   } else if (src === "system") {
-    html = `<div id="mapPref" class="pwa-box"></div><div id="pwaBox" class="pwa-box"></div><div id="sysBox"><div class="muted">Загрузка…</div></div>`;
+    html = `<div id="viewPref" class="pwa-box"></div><div id="pwaBox" class="pwa-box"></div><div id="sysBox"><div class="muted">Загрузка…</div></div>`;
   }
   parts.push([src, html]);
   }
@@ -426,7 +426,7 @@ function renderSettings() {
   bindSettings();
   setMarks();
   requestAnimationFrame(() => markAllScroll($("setBody")));
-  if (SET.tab === "system" && !SET.query) { mapPrefRender(); renderSystem(true); if (typeof pwaRender === "function") pwaRender(); }
+  if (SET.tab === "system" && !SET.query) { viewPrefRender(); renderSystem(true); if (typeof pwaRender === "function") pwaRender(); }
   if (SET.tab === "members" && !SET.query && SET.upgrades) renderUpgrades();
 }
 
@@ -954,16 +954,17 @@ function renderUpgrades() {
 /* ------------------------------------------------------------ программа: версия, обновление, перезапуск */
 
 // карта идей (этап К1, проба) — на этом устройстве, без сохранения настроек сервера и без перезапуска
-function mapPrefRender() {
-  const box = $("mapPref");
-  if (!box || !window.IdeaMap) return;
+function viewPrefRender() {
+  const box = $("viewPref");
+  if (!box || !window.DecisionPath) return;
   box.innerHTML = `<h2 class="sub-h">Вид результата</h2>
-    <label class="switch"><input type="checkbox" id="ideaMapPref" ${window.IdeaMap.flagOn() ? "checked" : ""}><span class="sw" aria-hidden="true"></span>
-      <span><b>Карта идей (проба)</b><small>Под итогом «Дебатов» — карта: варианты, возражения и путь к итогу. Текст итога и отчёты не меняются.
-      Действует на этом устройстве; выключите, если карта показывает что-то не так.</small></span></label>`;
-  $("ideaMapPref").addEventListener("change", (e) => {
-    window.IdeaMap.setFlag(e.target.checked);
-    toast(e.target.checked ? "Карта идей включена — она появится под итогом «Дебатов»" : "Карта идей выключена");
+    <label class="switch"><input type="checkbox" id="pathPref" ${window.DecisionPath.flagOn() ? "checked" : ""}><span class="sw" aria-hidden="true"></span>
+      <span><b>Путь к решению (проба)</b><small>Под итогом «Дебатов» — что решили и почему: варианты по местам голосования,
+      условия, главное замечание к каждому и какие мысли из других вариантов вошли в ответ. Текст итога и отчёты не меняются.
+      Действует на этом устройстве.</small></span></label>`;
+  $("pathPref").addEventListener("change", (e) => {
+    window.DecisionPath.setFlag(e.target.checked);
+    toast(e.target.checked ? "«Путь к решению» включён — он появится под итогом «Дебатов»" : "«Путь к решению» выключен");
   });
 }
 

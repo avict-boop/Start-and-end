@@ -1146,7 +1146,7 @@ function showView(name) {
   closeMenus();
   if (name !== "session") {
     document.title = BASE_TITLE;
-    if (window.IdeaMap) window.IdeaMap.dispose();  // ушли с заседания — карта освобождает наблюдатель и кадры
+    if (window.DecisionPath) window.DecisionPath.dispose();  // ушли с заседания — блок «Путь к решению» очищается
   }
 }
 
@@ -1957,7 +1957,7 @@ function render(s) {
   renderTally(s);
   renderProposals(s);
   renderMatrix(s);
-  syncIdeaMap(s);
+  syncPath(s);
 
   $("failSec").hidden = !s.failures.length;
   $("redoBox").hidden = !(s.done && s.failures.length);
@@ -2762,27 +2762,26 @@ $("proposals").addEventListener("click", (e) => {
 });
 
 // карта идей (этап К1, проба): под итогом «Дебатов», если включена на устройстве; сбой карты не трогает остальной экран
-function syncIdeaMap(s) {
-  const box = $("ideaMapSec");
+function syncPath(s) {
+  const box = $("pathSec");
   if (!box) return;
-  const IM = window.IdeaMap;
+  const DP = window.DecisionPath;
   try {
-    if (!IM || document.documentElement.dataset.ideaMap !== "on" || s !== current || view !== "session") {
+    if (!DP || document.documentElement.dataset.decisionPath !== "on" || s !== current || view !== "session") {
       box.hidden = true;
-      if (IM) IM.dispose();
+      if (DP) DP.dispose();
       return;
     }
     const active = () => s === current && view === "session";
-    box.hidden = !IM.update(s, {
+    box.hidden = !DP.update(s, {
       active,
-      title: (q) => shortTitle(q, 120),
       proposal: (l) => active() && openProposal(s, l),
       review: (m, l) => active() && openReviewer(s, m, l),
       answer: () => active() && $("vAnswer").scrollIntoView({ block: "start", behavior: "smooth" }),
     });
   } catch (e) {
     box.hidden = true;
-    console.warn("Карта идей недоступна", e);
+    console.warn("«Путь к решению» недоступен", e);
   }
 }
 
