@@ -1144,7 +1144,10 @@ function showView(name) {
     if (b.id === navOf[name]) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
   closeMenus();
-  if (name !== "session") document.title = BASE_TITLE;
+  if (name !== "session") {
+    document.title = BASE_TITLE;
+    if (window.IdeaMap) window.IdeaMap.dispose();  // ушли с заседания — карта освобождает наблюдатель и кадры
+  }
 }
 
 // переход по разделам — новым шагом в истории браузера, чтобы работала кнопка «Назад» (и жест «назад» на телефоне)
@@ -1954,6 +1957,7 @@ function render(s) {
   renderTally(s);
   renderProposals(s);
   renderMatrix(s);
+  syncIdeaMap(s);
 
   $("failSec").hidden = !s.failures.length;
   $("redoBox").hidden = !(s.done && s.failures.length);
@@ -2756,6 +2760,31 @@ $("proposals").addEventListener("click", (e) => {
   const b = e.target.closest("[data-full]");
   if (b && current) openProposal(current, b.dataset.full);
 });
+
+// карта идей (этап К1, проба): под итогом «Дебатов», если включена на устройстве; сбой карты не трогает остальной экран
+function syncIdeaMap(s) {
+  const box = $("ideaMapSec");
+  if (!box) return;
+  const IM = window.IdeaMap;
+  try {
+    if (!IM || document.documentElement.dataset.ideaMap !== "on" || s !== current || view !== "session") {
+      box.hidden = true;
+      if (IM) IM.dispose();
+      return;
+    }
+    const active = () => s === current && view === "session";
+    box.hidden = !IM.update(s, {
+      active,
+      title: (q) => shortTitle(q, 120),
+      proposal: (l) => active() && openProposal(s, l),
+      review: (m, l) => active() && openReviewer(s, m, l),
+      answer: () => active() && $("vAnswer").scrollIntoView({ block: "start", behavior: "smooth" }),
+    });
+  } catch (e) {
+    box.hidden = true;
+    console.warn("Карта идей недоступна", e);
+  }
+}
 
 function renderMatrix(s) {
   const reviewers = Object.keys(s.critiques);

@@ -440,6 +440,12 @@
         </div>
       </section>
 
+      <!-- карта идей (этап К1, проба): включается в «Настройки → Программа»; выключена — блок скрыт -->
+      <details id="ideaMapSec" class="card fold" open hidden>
+        <summary><span><b>Карта идей</b><small>проба · варианты, возражения и путь к итогу</small></span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></summary>
+        <div id="ideaMapBody" class="im-body"></div>
+      </details>
+
       <details id="pilotSec" class="card fold" hidden>
         <summary><span><b>Пилот: окупается ли совет</b><small id="pilotSum">сравнить с одной моделью, переиграть проверку</small></span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></summary>
         <div class="fold-body" id="pilotBody"></div>
@@ -579,6 +585,7 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="/static/selection.js"></script>
+<script src="/static/idea-map.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/pwa.js"></script>
 <script src="/static/settings.js"></script>
