@@ -21,7 +21,8 @@ from urllib.parse import parse_qs
 Scope = dict[str, Any]
 ASGIApp = Callable[[Scope, Callable, Callable], Awaitable[None]]
 
-OPEN_PATHS = {"/healthz", "/manifest.webmanifest"}  # описание приложения браузер читает без пароля
+# описание приложения браузер читает без пароля; открытую часть ключа сервера — тоже (её можно показывать всем)
+OPEN_PATHS = {"/healthz", "/manifest.webmanifest", "/deploy-key.pub"}
 OPEN_PREFIXES = ("/static/icons/", "/static/brand/")  # значки — тоже
 # Ключ «только чтение» (READ_TOKEN в .env): для разбора заседаний снаружи — список, ход, журнал, отчёты, диагностика.
 # Только GET и только эти адреса: запустить заседание, поменять настройки или потратить деньги с ним нельзя.

@@ -6,3 +6,6 @@ tests/
 *.egg-info/
 .pytest_cache/
 .git
+.deploy/
+control/
+backups/

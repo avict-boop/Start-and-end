@@ -754,6 +754,7 @@ body.modal-open { overflow: hidden; }
 .sys-btns { display: flex; gap: .5rem; flex-wrap: wrap; }
 .sys-status { margin: .6rem 0; }
 .sys-log { max-height: 280px; overflow: auto; background: var(--surface-2); padding: .7rem; border-radius: var(--radius-sm); font-size: .8rem; white-space: pre-wrap; }
+.key-text { overflow-wrap: anywhere; word-break: break-all; }  /* ключ и отпечаток — длинные строки без пробелов */
 .commits { margin: .4rem 0 0; padding-left: 1.1rem; font-weight: 400; }
 .backups { margin: .3rem 0; padding-left: 1.1rem; }
 .savebar { position: sticky; bottom: 0; z-index: 10; display: flex; justify-content: flex-end; align-items: center; gap: 1rem; padding: .8rem 0;

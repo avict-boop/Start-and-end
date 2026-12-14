@@ -29,6 +29,11 @@ LOG="$CONTROL/update.log"
 BACKUPS="$APP_DIR/backups"     # резервные копии: ключи, настройки, логотип, архив заседаний, проекты
 BACKUP_LOG="$CONTROL/backup.log"
 GH_TOKEN_FILE="$CONTROL/github-token"   # ключ доступа к закрытому репозиторию (сохраняет сайт)
+DEPLOY_DIR="$APP_DIR/.deploy"           # ключ сервера для GitHub (только чтение): закрытая часть — только у root
+DEPLOY_KEY="$DEPLOY_DIR/id_ed25519"
+REMOTE_JSON="$CONTROL/remote.json"      # есть ли новая проверенная версия — для сайта, когда репозиторий закрыт
+CHECK_LOG="$CONTROL/check.log"
+GIT_VIA=""                              # как удалось достучаться до GitHub: https, token или ssh
 HISTORY="$CONTROL/history"     # установленные раньше версии: «коммит дата» по строке, последняя — предыдущая
 
 compose() {
@@ -70,10 +75,8 @@ github_token() {  # ключ доступа к закрытому репозит
   return 0
 }
 
-git_remote() {  # git для обращений к GitHub: ключ — в заголовке (не в адресе и не в .git/config)
-  local t h; t="$(github_token)"
-  if [[ -z "$t" ]]; then GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" "$@"; return; fi
-  h="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$t" | base64 | tr -d '\n')"
+git_token() {  # git_token ключ команда… — по HTTPS с ключом доступа: он в заголовке (не в адресе и не в .git/config)
+  local h; h="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$1" | base64 | tr -d '\n')"; shift
   if [[ "$(printf '2.31\n%s\n' "$(git --version | awk '{print $3}')" | sort -V | head -n1)" == 2.31 ]]; then
     # git 2.31+: настройка через окружение — ключа не видно в списке процессов
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$h" \
@@ -81,6 +84,48 @@ git_remote() {  # git для обращений к GitHub: ключ — в за�
   else
     GIT_TERMINAL_PROMPT=0 git -c "http.https://github.com/.extraheader=$h" -C "$REPO_DIR" "$@"
   fi
+}
+
+github_known_hosts() {  # ключи GitHub (сверены с отпечатками на docs.github.com): чужой сервер не подставить
+  local k f="$DEPLOY_DIR/known_hosts"
+  : >"$f"
+  for k in "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=" \
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk="; do
+    printf 'github.com %s\n[ssh.github.com]:443 %s\n' "$k" "$k" >>"$f"
+  done
+}
+
+ensure_deploy_key() {  # свой ключ сервера для GitHub: создаётся один раз; открытая часть — сайту (её можно показывать)
+  if [[ ! -f "$DEPLOY_KEY" ]]; then
+    command -v ssh-keygen >/dev/null 2>&1 || { echo "!! Нет ssh-keygen — ключ сервера для GitHub не создан"; return 1; }
+    mkdir -p "$DEPLOY_DIR"; chmod 700 "$DEPLOY_DIR"
+    ssh-keygen -q -t ed25519 -N "" -C "ai-council-server" -f "$DEPLOY_KEY" </dev/null || { echo "!! Не удалось создать ключ сервера"; return 1; }
+    echo "== Создан ключ сервера для GitHub (только чтение): $(ssh-keygen -lf "$DEPLOY_KEY.pub" | awk '{print $2}')"
+  fi
+  chmod 700 "$DEPLOY_DIR"; chmod 600 "$DEPLOY_KEY"
+  github_known_hosts
+  mkdir -p "$CONTROL"
+  cmp -s "$DEPLOY_KEY.pub" "$CONTROL/deploy-key.pub" || cp -f "$DEPLOY_KEY.pub" "$CONTROL/deploy-key.pub"
+  chmod 644 "$CONTROL/deploy-key.pub" 2>/dev/null || true
+}
+
+git_ssh() {  # по SSH через порт 443 (ssh.github.com) с ключом сервера — так открывается и закрытый репозиторий
+  [[ -f "$DEPLOY_KEY" && -f "$DEPLOY_DIR/known_hosts" ]] || return 128
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -i '$DEPLOY_KEY' -o IdentitiesOnly=yes -o BatchMode=yes \
+-o StrictHostKeyChecking=yes -o UserKnownHostsFile='$DEPLOY_DIR/known_hosts' -o ConnectTimeout=20" \
+    git -c "url.ssh://git@ssh.github.com:443/.insteadOf=https://github.com/" -C "$REPO_DIR" "$@"
+}
+
+git_remote() {  # git для обращений к GitHub: открыто или с ключом доступа, а не вышло — с ключом сервера по SSH
+  local t rc=0; t="$(github_token)"
+  if [[ -n "$t" ]]; then
+    git_token "$t" "$@" 2>/dev/null && { GIT_VIA=token; return 0; } || rc=$?
+  else
+    GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" "$@" 2>/dev/null && { GIT_VIA=https; return 0; } || rc=$?
+  fi
+  [[ $rc == 2 ]] && return 2                    # ls-remote --exit-code: GitHub ответил, такой ветки нет
+  git_ssh "$@" 2>/dev/null && { GIT_VIA=ssh; return 0; } || return $?
 }
 
 update_source() {  # откуда обновляться: проверенная ветка stable, если она есть, иначе своя ветка
@@ -170,8 +215,10 @@ do_update() {
     cp "$cfg_backup" "$APP_DIR/config.yaml"; rm -f "$cfg_backup"
     if [[ -n "$(github_token)" ]]; then
       echo "!! Не удалось скачать обновление: нет связи с GitHub, или ключ доступа истёк либо не даёт доступа к репозиторию."
+    elif [[ -f "$DEPLOY_KEY" ]]; then
+      echo "!! Не удалось скачать обновление: нет связи с GitHub, или репозиторий закрыт, а ключ сервера не подключён к нему на GitHub (Settings → Deploy keys; «Настройки → Программа → Доступ к закрытому репозиторию»)."
     else
-      echo "!! Не удалось скачать обновление: нет связи с GitHub, или репозиторий закрыт, а ключа доступа нет («Настройки → Программа → Доступ к закрытому репозиторию»)."
+      echo "!! Не удалось скачать обновление: нет связи с GitHub, или репозиторий закрыт, а ключа нет («Настройки → Программа → Доступ к закрытому репозиторию»)."
     fi
     return 1
   fi
@@ -243,6 +290,7 @@ do_backup() {
   fi
   cp "$APP_DIR/.env" "$APP_DIR/config.yaml" "$tmp/" 2>/dev/null || true
   if [[ -d "$APP_DIR/branding" ]]; then cp -r "$APP_DIR/branding" "$tmp/branding"; fi
+  if [[ -d "$DEPLOY_DIR" ]]; then cp -a "$DEPLOY_DIR" "$tmp/.deploy"; fi   # ключ сервера для GitHub — тоже
   need="$(du -sm "$tmp" | cut -f1)"; free="$(df -Pm "$BACKUPS" | awk 'NR==2 {print $4}')"
   if ((free < need + 500)); then
     echo "!! Мало места на диске (свободно ${free} МБ, нужно ~${need} МБ) — копия не сделана"; rm -rf "$tmp"; return 1
@@ -275,6 +323,9 @@ do_restore() {  # do_restore ФАЙЛ — восстановление пове�
   if [[ -f "$tmp/.env" ]]; then cp "$tmp/.env" "$APP_DIR/.env"; chmod 600 "$APP_DIR/.env"; fi
   if [[ -f "$tmp/config.yaml" ]]; then cp "$tmp/config.yaml" "$APP_DIR/config.yaml"; fi
   if [[ -d "$tmp/branding" ]]; then mkdir -p "$APP_DIR/branding"; cp -r "$tmp/branding/." "$APP_DIR/branding/"; fi
+  if [[ -f "$tmp/.deploy/id_ed25519" ]]; then
+    mkdir -p "$DEPLOY_DIR"; cp -a "$tmp/.deploy/." "$DEPLOY_DIR/"; chmod 700 "$DEPLOY_DIR"; chmod 600 "$DEPLOY_KEY"
+  fi
   fix_permissions
   compose up -d web >/dev/null
   if [[ -d "$tmp/runs" ]]; then
@@ -306,6 +357,42 @@ do_restart() {
   compose up -d --force-recreate --remove-orphans && echo "== Готово"
 }
 
+do_check() {  # есть ли новая проверенная версия — для сайта, когда GitHub не пускает его самого (репозиторий закрыт)
+  local branch head behind commits ok=true err="" sha=""
+  ensure_deploy_key || true
+  head="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+  branch="$(update_source)"
+  if git_remote fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"; then
+    sha="$(git -C "$REPO_DIR" rev-parse "origin/$branch")"
+    behind="$(git -C "$REPO_DIR" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
+    commits="$(git -C "$REPO_DIR" log --format='%h%x09%cI%x09%s' "HEAD..origin/$branch" 2>/dev/null | head -n 30 \
+      | python3 -c 'import json,sys; print(json.dumps([dict(zip(("sha","date","title"),l.rstrip("\n").split("\t",2))) for l in sys.stdin if l.strip()], ensure_ascii=False))' \
+      2>/dev/null || echo '[]')"
+    echo "== Проверка обновлений ($GIT_VIA): новых версий — $behind"
+  else
+    ok=false; behind=0; commits="[]"
+    if [[ -f "$DEPLOY_KEY" ]]; then
+      err="GitHub не пускает сервер: если репозиторий закрыт, ключ сервера ещё не подключён к нему (Deploy keys)"
+    else
+      err="нет связи с GitHub"
+    fi
+    echo "!! Проверка обновлений: $err"
+  fi
+  printf '{"ok": %s, "head": "%s", "branch": "%s", "commit": "%s", "behind": %s, "commits": %s, "via": "%s", "error": "%s", "checked_at": %s}\n' \
+    "$ok" "$head" "$branch" "$sha" "${behind:-0}" "$commits" "$GIT_VIA" "$err" "$(date +%s)" >"$REMOTE_JSON.tmp"
+  mv -f "$REMOTE_JSON.tmp" "$REMOTE_JSON"; chmod 644 "$REMOTE_JSON" 2>/dev/null || true
+  $ok
+}
+
+cmd_check() {  # проверка — тихая: свой журнал, статус кнопок сайта не трогает
+  mkdir -p "$CONTROL"
+  local rc=0
+  do_check >>"$CHECK_LOG" 2>&1 || rc=$?
+  tail -n 100 "$CHECK_LOG" >"$CHECK_LOG.tmp" 2>/dev/null && mv -f "$CHECK_LOG.tmp" "$CHECK_LOG"
+  chmod 644 "$CHECK_LOG" 2>/dev/null || true
+  return "$rc"
+}
+
 run_action() {  # run_action update|restart  (вывод — в журнал)
   local action="$1" rc=0
   write_status running "$action" "выполняется"
@@ -331,7 +418,11 @@ cmd_run() {
   local action
   action="$(tr -cd 'a-z\n' <"$CONTROL/request" | head -n1)"
   rm -f "$CONTROL/request"
+  if [[ "$action" == check ]]; then cmd_check; return 0; fi
   run_action "${action:-update}"
+  local rc=$?
+  cmd_check >/dev/null 2>&1 || true   # после обновления или перезапуска — свежие сведения о версиях для сайта
+  return "$rc"
 }
 
 cmd_install() {
@@ -366,6 +457,7 @@ EOF
     echo "! systemd не найден: настройки из веба работают, а обновление — только командой: sudo bash $0 update-now" >&2
   fi
   install_backup_timer
+  cmd_check >/dev/null 2>&1 || true   # ключ сервера для GitHub и сведения о новых версиях
   # помощник ai-council update тоже обновляет с сохранением ваших настроек
   local helper=/usr/local/bin/ai-council
   if [[ -f "$helper" ]] && ! grep -q 'web-control.sh update-now' "$helper"; then
@@ -379,6 +471,7 @@ EOF
 cmd_backup_now() {  # ночная копия (таймер) и из терминала: свой журнал, статус кнопок сайта не трогает
   mkdir -p "$CONTROL"
   local rc=0
+  cmd_check >/dev/null 2>&1 || true   # заодно — раз в сутки свежие сведения о новых версиях
   do_backup >>"$BACKUP_LOG" 2>&1 || rc=$?
   tail -n 200 "$BACKUP_LOG" >"$BACKUP_LOG.tmp" 2>/dev/null && mv -f "$BACKUP_LOG.tmp" "$BACKUP_LOG"
   chmod 644 "$BACKUP_LOG" 2>/dev/null || true
@@ -397,6 +490,7 @@ case "${1:-}" in
   rollback)   if run_action rollback; then tail -n 3 "$LOG"; else cat "$LOG"; exit 1; fi ;;
   version)    write_version ;;
   backup-now) cmd_backup_now ;;
+  check)      cmd_check; cat "$REMOTE_JSON" 2>/dev/null ;;
   restore)    [[ -n "${2:-}" ]] || { echo "Укажите файл: restore backups/ai-council-ДАТА.tgz" >&2; exit 2; }
               do_restore "$2" ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;

@@ -62,9 +62,14 @@ def test_token_is_checked_saved_and_used_for_version_check(web, monkeypatch):
         return compare_ok(request) if request.headers.get("authorization") == f"Bearer {TOKEN}" else httpx.Response(404)
     seen = fake_github(monkeypatch, gh)
 
-    # закрытый репозиторий без ключа: понятное сообщение, где ввести ключ
+    # закрытый репозиторий без ключа: проверяет служба на сервере по своему ключу (заявку оставил запуск сайта)
     r = c.get("/api/system/check?force=1")
-    assert r.status_code == 502 and "Доступ к закрытому репозиторию" in r.json()["detail"]
+    assert r.status_code == 200 and r.json()["checking"] is True and r.json()["behind"] is None
+    assert (tmp / "control" / "request").read_text().strip() == "check"
+    # служба взяла заявку и ещё проверяет — сайт так и говорит
+    (tmp / "control" / "request").unlink()
+    r = c.get("/api/system/check?force=1")
+    assert r.status_code == 200 and r.json()["checking"] is True
     # не ключ — не сохраняется и на GitHub не уходит
     n = len(seen)
     assert c.post("/api/system/github-token", json={"token": "hello world"}).status_code == 400
@@ -194,7 +199,8 @@ def test_server_does_not_switch_to_unchecked_branch_when_github_unreachable(tmp_
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "v1")
     _git(repo, "remote", "add", "origin", str(tmp_path / "nowhere"))
-    script = f'source <(sed -n "/^github_token()/,/^}}/p;/^git_remote()/,/^}}/p;/^update_source()/,/^}}/p;/^env_get()/p" ' \
+    script = f'source <(sed -n "/^github_token()/,/^}}/p;/^git_token()/,/^}}/p;/^git_ssh()/,/^}}/p;/^git_remote()/,/^}}/p;' \
+             f'/^update_source()/,/^}}/p;/^env_get()/p" ' \
              f'{repo}/ai-council/deploy/web-control.sh); APP_DIR={repo}/ai-council; REPO_DIR={repo}; ' \
              f'GH_TOKEN_FILE=/nonexistent; update_source'
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)

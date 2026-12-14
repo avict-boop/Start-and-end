@@ -994,9 +994,13 @@ async function renderSystem(first) {
   const ch = SET.check;
   let upd = "";
   if (ch && ch.error) upd = `<div class="error">${esc(ch.error)}</div>`;
+  else if (ch && ch.behind == null && ch.checking) upd = '<div class="set-notice">⏳ Служба на сервере проверяет обновления…</div>';
   else if (ch && ch.behind === 0) upd = '<div class="set-notice ok">✓ Установлена последняя версия.</div>';
   else if (ch) upd = `<div class="set-notice warn"><b>Доступно обновление: ${ch.behind} ${plural(ch.behind, "изменение", "изменения", "изменений")}</b>
       <ul class="commits">${ch.commits.map((c) => `<li>${esc(c.title)} <span class="muted small">${esc(when(c.date))}</span></li>`).join("")}</ul></div>`;
+  if (ch && ch.via === "server" && ch.checked_at && !ch.error) {  // репозиторий закрыт — проверяла служба на сервере
+    upd += `<p class="muted small">Проверено сервером ${esc(new Date(ch.checked_at * 1000).toLocaleString("ru-RU"))}${ch.checking ? " · проверяю заново…" : ""}</p>`;
+  }
   const stText = { running: "⏳ выполняется", done: "✓ выполнено", failed: "✗ ошибка", idle: "" }[st.state] || "";
   const typed = $("ghToken") ? $("ghToken").value : "";
   box.innerHTML = `
@@ -1058,13 +1062,26 @@ function githubBlock(sys, v) {
   const g = sys.github || {};
   const m = /github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?\/?$/.exec((v && v.remote) || "");
   const repo = m ? m[1] : "репозиторий программы";
+  const k = sys.deploy_key;
+  const server = !k
+    ? `<p class="muted small">Ключ сервера появится после обновления программы: служба на сервере создаст его сама.</p>`
+    : k.via === "ssh" && k.ok !== false
+      ? `<div class="set-notice ok">✓ Сервер получает обновления по своему ключу.</div>`
+      : `<p class="muted small">Ключ сервера создан. Чтобы сервер получал обновления из закрытого репозитория, его подключают
+          на GitHub: репозиторий <b>${esc(repo)}</b> → Settings → Deploy keys → Add deploy key (без права записи).
+          Пока репозиторий открыт, это не нужно.</p>`;
   const state = g.set
     ? `<div class="set-notice ok">✓ Ключ сохранён (…${esc(g.tail)})${g.source === "env" ? " — задан в .env на сервере" : ""}.
         Сервер скачивает обновления с ним.</div>`
-    : '<p class="muted small">Ключа нет. Пока репозиторий открыт, он не нужен.</p>';
+    : "";
   return `<h2 style="margin-top:1.2rem">Доступ к закрытому репозиторию</h2>
-    <p class="muted small">Если репозиторий программы на GitHub закрыт, сервер скачивает обновления и проверяет новые версии
-      по ключу доступа. Нужен ключ только на чтение одного репозитория: github.com → Settings → Developer settings →
+    <p class="muted small">Если репозиторий программы на GitHub закрыт, сервер скачивает обновления по своему ключу —
+      служба создаёт его сама, и его можно только читать: изменить программу на GitHub с ним нельзя.</p>
+    ${server}
+    ${k ? `<details class="small"><summary>Ключ сервера</summary><p class="muted">Отпечаток: <code class="key-text">${esc(k.fingerprint)}</code>.
+      Открытая часть (её можно показывать):</p><pre class="sys-log key-text">${esc(k.public)}</pre></details>` : ""}
+    <details class="small" ${g.set ? "open" : ""}><summary>Ключ доступа GitHub вместо ключа сервера</summary>
+    <p class="muted">Нужен ключ только на чтение одного репозитория: github.com → Settings → Developer settings →
       Personal access tokens → Fine-grained tokens → Generate new token. В нём: Repository access — Only select
       repositories → <b>${esc(repo)}</b>; Permissions → Contents: Read-only. Когда срок ключа истечёт, проверка
       обновлений скажет об этом — создайте новый и сохраните здесь.</p>
@@ -1075,7 +1092,7 @@ function githubBlock(sys, v) {
       <button type="button" id="ghSave" ${!sys.control ? "disabled" : ""}>${g.set ? "Заменить ключ" : "Сохранить ключ"}</button>
       ${g.set && g.source === "site" ? '<button type="button" class="secondary" id="ghDel">Удалить ключ</button>' : ""}
     </div>
-    <p class="muted small">Ключ хранится только на вашем сервере и обратно на страницу не выводится.</p>`;
+    <p class="muted">Ключ хранится только на вашем сервере и обратно на страницу не выводится.</p></details>`;
 }
 
 async function saveGithubToken() {
@@ -1129,9 +1146,11 @@ async function backupNow() {
   } catch (e) { notice(esc(e.message), "bad"); }
 }
 
-async function checkVersion(force) {
+async function checkVersion(force, again = 0) {
   try { SET.check = await api(`/api/system/check${force ? "?force=1" : ""}`); }
   catch (e) { SET.check = { error: e.message }; }
+  // репозиторий закрыт: проверяет служба на сервере — спросим ещё раз, когда она закончит
+  if (SET.check && SET.check.checking && again < 10) setTimeout(() => checkVersion(false, again + 1), 6000);
   $("updDot").hidden = !(SET.check && SET.check.behind > 0);
   if (SET.tab === "system" && view === "settings") renderSystem(false);
 }

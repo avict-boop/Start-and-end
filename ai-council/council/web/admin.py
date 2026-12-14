@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import logging
 import io
 import json
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
@@ -30,6 +32,7 @@ from ..settings import SettingsError, editable, save
 
 GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
 CHECK_TTL = 300
+KEY_WAIT_S = 15  # как часто после запуска спрашивать, свободна ли служба на сервере (ключ сервера)
 LOGO_MAX = 2 * 1024 * 1024
 
 
@@ -112,6 +115,7 @@ def recommended(cfg: CouncilConfig) -> dict[str, Any] | None:
 
 # ключ GitHub: fine-grained (github_pat_…) или классический (ghp_…); другие символы — не ключ
 GITHUB_TOKEN_RE = re.compile(r"github_pat_[A-Za-z0-9_]{20,250}|gh[pousr]_[A-Za-z0-9]{30,250}")
+DEPLOY_KEY_RE = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{60,100}={0,2}(?: [A-Za-z0-9._@-]{1,64})?")  # открытая часть ключа сервера
 TOKEN_HELP = ("«Настройки → Программа → Доступ к закрытому репозиторию»")
 
 
@@ -629,6 +633,62 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
         except (OSError, ValueError):
             return None
 
+    def pending_action() -> str:
+        """Заявка, которая ждёт службу на сервере («update», «check»…), или пустая строка."""
+        try:
+            return (control / "request").read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def ask_check() -> bool:
+        """Попросить службу на сервере проверить обновления самой — по своему ключу (репозиторий закрыт).
+        Тихая заявка: статус кнопок не меняет, любая заявка пользователя её заменяет."""
+        if not writable(control) or (control / "request").exists():
+            return False
+        if (read_json("status.json") or {}).get("state") == "running" or time.time() - check_cache.get("asked_at", 0) < 30:
+            return False
+        try:
+            (control / "request").write_text("check\n", encoding="utf-8")
+        except OSError:
+            return False
+        check_cache["asked_at"] = time.time()
+        return True
+
+    def deploy_key() -> dict[str, Any] | None:
+        """Ключ сервера для GitHub (только чтение): служба создаёт его сама и кладёт сюда открытую часть."""
+        try:
+            pub = (control / "deploy-key.pub").read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not DEPLOY_KEY_RE.fullmatch(pub):
+            return None
+        try:
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(pub.split()[1])).digest()).decode().rstrip("=")
+        except ValueError:
+            return None
+        rj = read_json("remote.json") or {}
+        return {"public": pub, "fingerprint": fp, "via": rj.get("via") or "", "ok": rj.get("ok"),
+                "checked_at": rj.get("checked_at")}
+
+    async def ask_key_on_start() -> None:
+        """Первый запуск новой версии: пусть служба создаст ключ сервера. Сайт запускается посреди обновления,
+        пока служба занята им, — дождаться, когда она освободится (до ~20 минут)."""
+        for _ in range(80):
+            if not read_json("version.json") or (control / "deploy-key.pub").exists() or ask_check():
+                return
+            await asyncio.sleep(KEY_WAIT_S)
+
+    app.state.startup = [*getattr(app.state, "startup", []), ask_key_on_start]
+
+    @app.get("/deploy-key.pub", include_in_schema=False)
+    async def deploy_key_pub() -> PlainTextResponse:
+        """Открытая часть ключа сервера — без пароля (её можно показывать всем): по ней ключ подключают
+        к закрытому репозиторию на GitHub (Deploy keys, только чтение)."""
+        k = deploy_key()
+        if not k:
+            raise HTTPException(404, "ключа сервера ещё нет")
+        return PlainTextResponse(k["public"] + "\n")
+
     def log_tail(n: int = 40) -> str:
         try:
             return "\n".join((control / "update.log").read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
@@ -638,8 +698,8 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     @app.get("/api/system")
     async def system() -> dict[str, Any]:
         return {"version": read_json("version.json"), "status": read_json("status.json"), "log": log_tail(),
-                "control": writable(control), "pending": (control / "request").exists(),
-                "github": github_status(), "server_time": time.time()}
+                "control": writable(control), "pending": pending_action() not in ("", "check"),
+                "github": github_status(), "deploy_key": deploy_key(), "server_time": time.time()}
 
     @app.get("/api/system/check")
     async def check_updates(force: bool = False) -> dict[str, Any]:
@@ -653,6 +713,8 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
         key = f"{repo}@{branch}@{commit}@{token[-4:]}"
         if not force and check_cache.get("key") == key and time.time() - check_cache.get("at", 0) < CHECK_TTL:
             return check_cache["data"]
+        if not token and check_cache.get("closed") == key and time.time() - check_cache.get("closed_at", 0) < CHECK_TTL:
+            return server_check(force, commit)  # репозиторий закрыт — не спрашиваем GitHub зря каждый раз
         url = f"{GITHUB_API}/repos/{repo}/compare/{commit}...{branch}"
         try:
             async with httpx.AsyncClient(timeout=15, headers=gh_headers(token)) as c:
@@ -664,9 +726,9 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
         if r.status_code == 404 and token:
             raise HTTPException(502, f"Ключ доступа не открывает репозиторий {repo} (или ветку переименовали). "
                                      f"Проверьте, что при создании ключа выбран этот репозиторий: {TOKEN_HELP}")
-        if r.status_code == 404:
-            raise HTTPException(502, "GitHub не нашёл установленную версию или ветку. Если репозиторий программы "
-                                     f"закрыт — сохраните ключ доступа: {TOKEN_HELP}")
+        if r.status_code == 404:  # репозиторий закрыт: проверяет служба на сервере — по своему ключу
+            check_cache.update(closed=key, closed_at=time.time())
+            return server_check(force, commit)
         if r.status_code in (403, 429):
             raise HTTPException(502, "GitHub временно ограничил запросы — попробуйте через несколько минут")
         if r.status_code != 200:
@@ -679,6 +741,27 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
                 "status": d.get("status", ""), "checked_at": time.time()}
         check_cache.update(key=key, at=time.time(), data=data)
         return data
+
+    def server_check(force: bool, commit: str) -> dict[str, Any]:
+        """Новые версии — по сведениям службы на сервере (control/remote.json): сайт в закрытый репозиторий
+        не пускают, а служба ходит туда со своим ключом. Устарели сведения — просим службу проверить заново."""
+        rj = read_json("remote.json") or {}
+        at = float(rj.get("checked_at") or 0)
+        mine = rj.get("head") == commit  # проверено для установленной версии, а не для прошлой
+        asked = ask_check() if not mine or time.time() - at > (60 if force else CHECK_TTL) else False
+        asked_at = check_cache.get("asked_at", 0)
+        checking = asked or pending_action() == "check" or (asked_at > at and time.time() - asked_at < 90)
+        if mine and rj.get("ok") is not False:
+            return {"behind": int(rj.get("behind") or 0), "commits": (rj.get("commits") or [])[:30], "status": "",
+                    "checked_at": at, "via": "server", "checking": bool(checking)}
+        if checking:
+            return {"behind": None, "commits": [], "status": "", "checked_at": None, "via": "server", "checking": True}
+        if mine:
+            raise HTTPException(502, "Служба на сервере не смогла проверить обновления: "
+                                     f"{rj.get('error') or 'нет связи с GitHub'}.")
+        raise HTTPException(502, "GitHub не пускает сайт к репозиторию программы (он закрыт), а служба на сервере ещё "
+                                 "не проверяла обновления. Нажмите «Обновить программу» — служба обновит программу "
+                                 f"по своему ключу. Или сохраните ключ доступа: {TOKEN_HELP}")
 
     @app.post("/api/system/github-token")
     async def save_github_token(body: TokenIn) -> dict[str, Any]:
@@ -739,7 +822,7 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
             raise HTTPException(409, "обновление из веб-интерфейса ещё не включено — на сервере один раз выполните: "
                                      "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install")
         st = read_json("status.json") or {}
-        if (control / "request").exists() or st.get("state") == "running":
+        if pending_action() not in ("", "check") or st.get("state") == "running":  # тихую проверку заявка заменяет
             raise HTTPException(409, "предыдущая операция ещё выполняется")
         (control / "request").write_text(action + "\n", encoding="utf-8")
         check_cache.clear()
