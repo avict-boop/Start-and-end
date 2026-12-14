@@ -2675,31 +2675,27 @@ strongest for the council to discuss and why (from the dossiers), what is still 
 step"], "risks": ["..."]}}"""
 
 
-def _dossier_row(o: dict[str, Any]) -> str:
-    d = o.get("dossier") or {}
-    site = d.get("website") or o.get("website") or ""
-    also = [n for n in o.get("names") or [] if n not in o["name"]]
-    name = esc(o["name"]) + (f"<br>{esc(', '.join(also)[:100])}" if also else "")
-    src = ", ".join(f"[{domain(u) or 'ссылка'}](<{u}>)" for u in (d.get("sources") or [])[:3]
+def _dossier_row(r: dict[str, Any]) -> str:
+    """Строка таблицы отчёта по досье — из единой структуры итога (этап Ж): причина, оговорка «под вопросом» и вторая
+    версия склеенного досье — те же, что на карточке сайта, в Excel и в файле финалистов."""
+    d = r.get("dossier") or {}
+    name = esc(r["name"]) + (f"<br>{esc(', '.join(r.get('names') or [])[:100])}" if r.get("names") else "")
+    src = ", ".join(f"[{domain(u) or 'ссылка'}](<{u}>)" for u in (r.get("sources") or [])[:3]
                     if str(u).startswith(("http://", "https://")))
-    mark = []
-    if d.get("memory"):
-        mark.append("по памяти")
-    if o.get("link") == "dead":
-        mark.append("ссылки не открылись")
-    elif o.get("link") == "no_name":
-        mark.append("на странице нет названия")
-    if o.get("seed"):
-        mark.append("из задания")
-    return (f"| {name} | {esc(site_of(site) or '—')} | {esc(d.get('location') or o.get('location') or '—')} | "
-            f"{esc(dossier_line({**d, 'reason': '', 'location': '', 'memory': False}, 260)) or '—'} | {esc(d.get('reason') or o.get('reason') or '')[:220]}"
-            + (f" *({', '.join(mark)})*" if mark else "") + f" | {src or '—'} |")
+    why = esc(r.get("reason") or "")[:220] + (f" *({', '.join(r['marks'])})*" if r.get("marks") else "")
+    if r.get("doubt"):
+        why += f"<br>⚠ Под вопросом: {esc(r['doubt'])[:220]}"
+    for v in r.get("versions") or []:
+        why += f"<br>Другая версия досье — {esc(v)[:300]}"
+    return (f"| {name} | {esc(site_of(r.get('website') or '') or '—')} | {esc(r.get('location') or '—')} | "
+            f"{esc(dossier_line({**d, 'reason': '', 'location': '', 'memory': False}, 260)) or '—'} | {why or '—'} | "
+            f"{src or '—'} |")
 
 
 def dossier_report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str:
     """Отчёт «Отбора» по досье: вывод, три группы таблицами, не вошедшие в предел."""
-    objs = {o["id"]: o for o in sel.get("objects") or []}
-    groups = sel.get("groups") or {}
+    from .outcome import rows as outcome_rows
+    rows = outcome_rows(sel)  # число необработанных — в охвате экрана решения над этим текстом
     out = []
     if conclusion and conclusion.summary:
         out.append(conclusion.summary.strip())
@@ -2712,16 +2708,17 @@ def dossier_report_md(sel: dict[str, Any], conclusion: Conclusion | None) -> str
                  "списком.")
     head = "| Компания | Сайт | Где | Кто и что делает | Почему | Источники |\n|---|---|---|---|---|---|\n"
     for g in ("fit", "maybe", "unfit"):
-        ids = [i for i in groups.get(g) or [] if i in objs]
-        if not ids:
+        part = [r for r in rows if r["status"] == g]
+        if not part:
             continue
         note = {"fit": "", "maybe": "Часть условий не подтверждена или поиск не нашёл данных — стоит проверить.\n\n",
                 "unfit": "По найденным страницам не проходят условия задания.\n\n"}[g]
-        out.append(f"### {GROUP_RU[g]} ({len(ids)})\n\n{note}" + head + "\n".join(_dossier_row(objs[i]) for i in ids))
-    if sel.get("pending"):
-        out.append(f"### Не вошли в предел кандидатов ({len(sel['pending'])})\n\n"
-                   + "\n".join(f"- {esc(x['name'])}" + (f" — {esc(domain(x.get('website') or ''))}" if x.get("website") else "")
-                               for x in sel["pending"]))
+        out.append(f"### {GROUP_RU[g]} ({len(part)})\n\n{note}" + head + "\n".join(_dossier_row(r) for r in part))
+    pend = [r for r in rows if r["status"] == "pending"]
+    if pend:  # с причиной — как в Excel и на сайте
+        out.append(f"### Не вошли в предел кандидатов ({len(pend)})\n\n"
+                   + "\n".join(f"- {esc(r['name'])}" + (f" — {esc(domain(r.get('website') or ''))}" if r.get("website") else "")
+                               + (f": {esc(r['reason'])}" if r.get("reason") else "") for r in pend))
     if conclusion and conclusion.risks:
         out.append("### Риски\n\n" + "\n".join(f"- {r}" for r in conclusion.risks))
     return "\n\n".join(out)
@@ -2754,26 +2751,29 @@ def other_versions(o: dict[str, Any]) -> list[str]:
 
 
 def finalists_text(sel: dict[str, Any], groups: tuple[str, ...] = ("fit", "maybe"), limit: int | None = 120,
-                   line: int = 600) -> str:
-    """Список с досье для «Дебатов»: подходящие и под вопросом, с сайтами и ссылками. Сомнение и вторая версия
-    досье — тоже (аудит 13.12, S21: в файл попадала только положительная версия)."""
-    from .modes.selection import dossier_doubt
-    objs = {o["id"]: o for o in sel.get("objects") or []}
+                   line: int = 600, head: list[str] | None = None) -> str:
+    """Список с досье для «Дебатов»: подходящие и под вопросом, с сайтами и ссылками. Строки — из единой структуры
+    итога (этап Ж): статус, причина, оговорка «под вопросом» и вторая версия склеенного досье — те же, что на сайте, в
+    отчёте и Excel (аудит 13.12, S21: в файл попадала только положительная версия). head — сводка исходного отбора:
+    статус, сколько не обработано, стоимость."""
+    from .outcome import rows as outcome_rows
     out = []
+    if head:
+        out += ["## Исходный отбор", *[f"- {x}" for x in head], ""]
+    rows = outcome_rows(sel)
     for g in groups:
-        ids = [i for i in (sel.get("groups") or {}).get(g) or [] if i in objs][:limit]
-        if not ids:
+        part = [r for r in rows if r["status"] == g][:limit]
+        if not part:
             continue
-        out.append(f"## {GROUP_RU[g]} ({len(ids)})")
-        for i in ids:
-            o = objs[i]
-            d = o.get("dossier") or {}
-            site = d.get("website") or o.get("website") or ""
-            also = [n for n in o.get("names") or [] if n not in o["name"]][:2]
-            doubt = dossier_doubt(o)
-            out.append(f"- **{o['name']}**" + (f" ({'; '.join(also)})" if also else "") + (f" — {site}" if site else "")
+        out.append(f"## {GROUP_RU[g]} ({len(part)})")
+        for r in part:
+            d = r.get("dossier") or {}
+            site = r.get("website") or ""
+            also = (r.get("names") or [])[:2]
+            out.append(f"- **{r['name']}**" + (f" ({'; '.join(also)})" if also else "") + (f" — {site}" if site else "")
+                       + f"\n  Статус: {r['status_ru']}" + (f" ({', '.join(r['marks'])})" if r.get("marks") else "")
                        + f"\n  {dossier_line(d, line)}"
-                       + (f"\n  ⚠ Под вопросом: {doubt}" if doubt else "")
-                       + "".join(f"\n  Другая версия досье — {v}" for v in other_versions(o))
-                       + (f"\n  Источники: {', '.join((d.get('sources') or [])[:3])}" if d.get("sources") else ""))
+                       + (f"\n  ⚠ Под вопросом: {r['doubt']}" if r.get("doubt") else "")
+                       + "".join(f"\n  Другая версия досье — {v}" for v in r.get("versions") or [])
+                       + (f"\n  Источники: {', '.join((r.get('sources') or [])[:3])}" if r.get("sources") else ""))
     return "\n".join(out)

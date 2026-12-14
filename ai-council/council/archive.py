@@ -339,7 +339,7 @@ class Archive:
 
         d = self.load(parent)
         v = View(d, parent)
-        answer = (d.get("verdict") or {}).get("final_answer", "")
+        answer = v.final_answer  # у «Отбора» — пересобран из данных (этап Ж)
         if len(answer) > self.MAX_ANSWER_CHARS:
             answer = answer[:self.MAX_ANSWER_CHARS] + "…"
         item = {"id": parent, "title": v.title_text, "question": v.question, "answer": answer,

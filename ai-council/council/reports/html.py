@@ -400,7 +400,7 @@ def _keyfacts(v: View, *, full: bool) -> str:
         if full:
             row += (f'<tr><td><div class="k">Дата</div><div class="v">{_e(v.date)}</div></td>'
                     f'<td><div class="k">Длительность</div><div class="v">{_e(v.duration)}</div></td>'
-                    f'<td><div class="k">Стоимость</div><div class="v">${v.cost:.2f}</div></td><td></td></tr>')
+                    f'<td><div class="k">Стоимость</div><div class="v">{v.cost_text}</div></td><td></td></tr>')
         return f'<table class="keyfacts" role="presentation"><tbody>{row}</tbody></table>'
     w = v.winner
     if w:
@@ -434,7 +434,7 @@ def _keyfacts(v: View, *, full: bool) -> str:
     if full:
         rows.append(f'<tr><td><div class="k">Дата</div><div class="v">{_e(v.date)}</div></td>'
                     f'<td><div class="k">Длительность</div><div class="v">{_e(v.duration)}</div></td>'
-                    f'<td><div class="k">Стоимость</div><div class="v">${v.cost:.2f}</div></td>'
+                    f'<td><div class="k">Стоимость</div><div class="v">{v.cost_text}</div></td>'
                     f'<td><div class="k">Вариантов</div><div class="v">{len(v.proposals)}</div></td></tr>')
     return f'<table class="keyfacts" role="presentation"><tbody>{"".join(rows)}</tbody></table>'
 
@@ -480,9 +480,8 @@ def _card(v: View) -> str:
 
 
 def _decision(v: View, *, first: bool = True) -> str:
-    vd = v.verdict
     return (f'<section class="decision" id="verdict"><h2 class="{"first" if first else ""}"><span class="mark"></span>{"Итог исследования" if v.is_research else "Итог отбора" if v.is_selection else "Решение совета"}</h2>'
-            f'{_status(v)}{_callouts(v)}{_card(v)}<div class="answer md">{md_to_html(vd.get("final_answer", ""))}</div>'
+            f'{_status(v)}{_callouts(v)}{_card(v)}<div class="answer md">{md_to_html(v.final_answer)}</div>'
             f'{_admission(v)}</section>')
 
 
@@ -915,7 +914,7 @@ def _request(v: View, *, images: bool) -> str:
         kv.append(("Роли", v.chair_note))
     if v.compact_note:
         kv.append(("Варианты", v.compact_note))
-    kv += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", f"${v.cost:.4f}")]
+    kv += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", v.cost_text)]
     parts.append('<h3>Условия заседания</h3><table class="kv" role="presentation"><tbody>'
                  + "".join(f"<tr><td>{k}</td><td>{_e(x)}</td></tr>" for k, x in kv) + "</tbody></table>")
     return "".join(parts) + "</section>"
@@ -959,7 +958,7 @@ def render_decision_html(view: View, *, toolbar: str = "") -> str:
     v = view
     title = DECISION_TITLE
     parts = ['<main class="page">', _masthead(v, "decision"), f"<h1>{title}</h1>", _status(v), _callouts(v, decision=True), _card(v),
-             f'<section class="decision" id="verdict"><div class="answer md">{md_to_html(v.verdict.get("final_answer", ""))}'
+             f'<section class="decision" id="verdict"><div class="answer md">{md_to_html(v.final_answer)}'
              "</div></section>"]
     n = len(v.members)
     parts.append(f'<p class="muted small" style="margin-top:14pt">{_e(v.date)} · совет из {n} '

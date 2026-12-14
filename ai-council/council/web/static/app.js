@@ -2,6 +2,13 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// стоимость заседания — тем же форматом, что в отчётах, Excel, файле финалистов и боте (outcome.money, этап Ж)
+const costText = (x) => {
+  const c = Number(x) || 0;
+  if (!c || Math.round(c * 1e4) / 1e4 >= 1) return `$${c.toFixed(2)}`;
+  const [w, f] = c.toFixed(4).split(".");
+  return `$${w}.${f.replace(/0+$/, "").padEnd(2, "0")}`;
+};
 const money = (x) => {
   if (x == null) return "—";
   const n = Number(x), a = Math.abs(n);
@@ -1915,7 +1922,7 @@ function render(s) {
     queryToggle(finished);
   }
   // на основном экране — округлённо; точная сумма — в подсказке и в «Куда ушли деньги»
-  $("sCost").textContent = s.cost == null ? "—" : s.cost > 0 && s.cost < 0.01 ? "<$0.01" : `$${Number(s.cost).toFixed(2)}`;
+  $("sCost").textContent = s.cost == null ? "—" : costText(s.cost);
   $("sCost").title = money(s.cost);
   $("session").classList.toggle("finished", finished);
   const running = !finished;
@@ -2476,7 +2483,8 @@ function renderDecision(s) {
   if (d.scope) ev.push(d.scope);
   const cov = (d.coverage || {}).lines || [];
   const rows = d.rows || [];
-  const cnt = (k) => rows.filter((r) => r.status === k).length;
+  // счёт допуска — по всем строкам (на карточке «Отбора» — только первые), как в Excel и отчёте (этап Ж)
+  const cnt = (k) => d.counts ? (d.counts[k] || 0) : rows.filter((r) => r.status === k).length;
   const sum = d.conditions
     ? [`допущено ${cnt("eligible")}`, cnt("pending") ? `на уточнении ${cnt("pending")}` : "", cnt("excluded") ? `исключено ${cnt("excluded")}` : ""].filter(Boolean).join(" · ")
     : "обязательных условий нет — допущены все";
@@ -2499,7 +2507,7 @@ function renderDecision(s) {
       + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
         + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">— решение</span>` : ""}`
         + ((r.issues || []).length ? `<div class="why">${r.issues.map(esc).join("<br>")}</div>` : "") + `</li>`).join("")
-      + `</ol></details>` : "");
+      + `</ol>${d.more ? `<p class="muted small">…ещё ${d.more} — в таблице ранга и в Excel.</p>` : ""}</details>` : "");
   return d;
 }
 

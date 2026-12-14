@@ -28,6 +28,17 @@ class View:
     files_dir: Any = None  # папка с вложениями заседания (Path) — для картинок в отчёте
 
     @property
+    def final_answer(self) -> str:
+        """Текст итога. У «Отбора» — из сохранённых данных теми же функциями, что в конце заседания: отчёт, бот и
+        уточняющий вопрос видят то же, что Excel и карточки, и в старых заседаниях (этап Ж). Пересобирается только
+        при выводе текста — список архива и статистика его не трогают."""
+        if "_answer" not in self.__dict__:
+            from ..outcome import refresh_answer
+            refresh_answer(self.d)
+            self.__dict__["_answer"] = True
+        return str(self.verdict.get("final_answer") or "")
+
+    @property
     def followup_title(self) -> str:
         """Название заседания, к которому это уточнение (или пусто)."""
         thread = self.d.get("thread") or []
@@ -161,6 +172,12 @@ class View:
     @property
     def cost(self) -> float:
         return float(self.d.get("total_cost_usd") or sum((s or {}).get("cost", 0) for s in self.stats.values()))
+
+    @property
+    def cost_text(self) -> str:
+        """Стоимость одним форматом во всех выводах (этап Ж)."""
+        from ..outcome import money
+        return money(self.cost)
 
     @property
     def duration(self) -> str:
@@ -554,10 +571,17 @@ class View:
         if not d or not d.get("conditions"):
             return []
         council = d.get("kind") == "council"
-        return [{"place": r.get("place"), "name": (f"{r['label']} «{r['title']}»" if council and r.get("title") else
-                                                   r.get("title") or r["label"]),
-                 "status": r["status_ru"] + (" — решение" if r.get("winner") else ""),
-                 "why": "; ".join(r.get("issues") or []) or "—"} for r in d.get("rows") or []]
+        out = [{"place": r.get("place"), "name": (f"{r['label']} «{r['title']}»" if council and r.get("title") else
+                                                  r.get("title") or r["label"]),
+                "status": r["status_ru"] + (" — решение" if r.get("winner") else ""),
+                "why": "; ".join(r.get("issues") or []) or "—"} for r in d.get("rows") or []]
+        if d.get("more"):  # на карточке — первые строки; сколько ещё и где они — чтобы счёт сходился с Excel (этап Ж)
+            c = d.get("counts") or {}
+            tot = ", ".join(f"{t} {c[k]}" for k, t in (("eligible", "допущено"), ("pending", "на уточнении"),
+                                                       ("excluded", "исключено")) if c.get(k))
+            out.append({"place": "…", "name": f"ещё {d['more']}", "status": "",
+                        "why": "в таблице ранга ниже и в Excel" + (f"; всего: {tot}" if tot else "")})
+        return out
 
     # то, что экран решения (Г2) уже говорит в причинах и «что может изменить выбор», — в отчётах не повторяется
     SHOWN_BY_DECISION = {"excluded_leader": "Лидер голосования нарушает обязательное условие",

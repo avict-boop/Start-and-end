@@ -63,6 +63,8 @@ def jsonable(obj: Any) -> Any:
 
 def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any]]:
     """Восстанавливает ленту событий из сохранённого заседания (для истории)."""
+    from ..outcome import refresh_answer
+    refresh_answer(d)  # текст итога «Отбора» — из данных, как в отчёте и Excel (этап Ж)
     ev: list[dict[str, Any]] = [
         {"type": "start", "id": session_id, "question": d["question"], "mode": d["mode"],
          "members": list(d.get("stats", {})), "rounds": None,
@@ -1341,22 +1343,23 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         sel = (d or {}).get("selection") or {}
         if sel.get("method") != "dossier":
             raise HTTPException(404, "это не «Отбор» по досье")
-        objs = {o["id"]: o for o in sel.get("objects") or []}
-        keys = ("website", "location", "kind", "products", "facts", "fit", "reason", "sources", "memory")
+        from ..outcome import rows as outcome_rows
+        from ..outcome import summary
+        rows = outcome_rows(sel)
+        res = {"rows": rows, "summary": summary(d, rows)}
+        keys = ("website", "location", "kind", "products", "facts", "fit", "reason", "sources", "memory", "link", "seed",
+                "status", "status_ru", "marks", "conflict")
 
-        from .. import selection as S
-        from ..modes.selection import dossier_doubt
-
-        def card(o: dict[str, Any]) -> dict[str, Any]:
-            dd = o.get("dossier") or {}
-            return {"id": o["id"], "name": o["name"], "names": [n for n in o.get("names") or [] if n not in o["name"]][:4],
-                    **{k: dd.get(k) for k in keys}, "website": dd.get("website") or o.get("website") or "",
-                    "location": dd.get("location") or o.get("location") or "", "link": o.get("link") or "",
-                    "seed": bool(o.get("seed")),
-                    # почему «под вопросом» и вторая версия досье склеенной карточки (аудит 13.12, S21)
-                    "doubt": dossier_doubt(o), "other": S.other_versions(o)}
-        return {"groups": {g: [card(objs[i]) for i in ids if i in objs] for g, ids in (sel.get("groups") or {}).items()},
-                "stats": sel.get("dossier_stats") or {}, "pending": len(sel.get("pending") or [])}
+        def card(r: dict[str, Any]) -> dict[str, Any]:
+            # из единой структуры итога (этап Ж): статус, причина, почему «под вопросом» и вторая версия досье
+            # склеенной карточки — те же, что в отчёте, Excel и файле финалистов (аудит 13.12, S21)
+            return {"id": r["id"], "name": r["name"], "names": r["names"], **{k: r.get(k) for k in keys},
+                    "doubt": r["doubt"], "other": r["versions"]}
+        sm = res["summary"]
+        return {"groups": {g: [card(r) for r in res["rows"] if r["status"] == g] for g in ("fit", "maybe", "unfit")},
+                "stats": sel.get("dossier_stats") or {}, "pending": sm["counts"]["pending"],
+                "summary": {k: sm[k] for k in ("status", "title", "cost", "cost_text", "unprocessed", "unprocessed_line",
+                                               "counts")}}
 
     # что «Обсудить финалистов» берёт из заседания «Отбора»: условия задачи, поиск и проверку, лимит денег, объём итога
     # (аудит 13.12, S10: контекст, критерии, поиск, проверка фактов и лимит терялись — лимит 0,25 $ становился 2 $)
@@ -1384,8 +1387,12 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         if not ids:
             raise HTTPException(400, "не выбрано ни одной компании")
         pick = {**sel, "groups": {g: [i for i in groups.get(g) or [] if i in ids] for g in ("fit", "maybe", "unfit")}}
-        # все выбранные, без обрезки: API принимает до 300 (раньше файл молча обрезался до 120 на группу)
-        text = S.finalists_text(pick, ("fit", "maybe", "unfit"), limit=None, line=600 if len(ids) <= 80 else 350)
+        # все выбранные, без обрезки: API принимает до 300 (раньше файл молча обрезался до 120 на группу); сверху —
+        # сводка исходного отбора из той же структуры, что Excel и отчёт: статус, необработанные, стоимость (этап Ж)
+        from ..outcome import summary, summary_lines
+        head = [f"Выбрано для обсуждения: {len(ids)} из {len(known)}.", *summary_lines(summary(d))]
+        text = S.finalists_text(pick, ("fit", "maybe", "unfit"), limit=None, line=600 if len(ids) <= 80 else 350,
+                                head=head)
         docs = S.split_md(f"# Финалисты отбора: {d.get('refined_question') or d.get('question', '')}", text, 55_000)
         atts = [load_attachment(doc.encode("utf-8"), "finalisty.md" if k == 1 else f"finalisty-{k}.md")
                 for k, doc in enumerate(docs, 1)]

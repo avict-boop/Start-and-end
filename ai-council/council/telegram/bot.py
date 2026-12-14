@@ -28,6 +28,7 @@ from ..attachments import (MAX_FILE_BYTES, MAX_FILES, Attachment, AttachmentErro
 from ..report import make_stem, save
 from ..reports.brand import set_brand
 from ..links import check_links
+from ..outcome import money
 from ..checkpoint import Checkpoint, Journal, classify
 from ..session import Council, CouncilError, SessionResult
 from .api import TelegramAPI, TelegramError
@@ -278,7 +279,7 @@ class Progress:
         if self.failures:
             lines += ["", "<b>Сбои:</b>"] + [f"❌ {esc(f)}" for f in self.failures[-3:]]
         secs = int(time.monotonic() - self.started)
-        lines += ["", f"💰 ${self.cost:.2f} · ⏱ {_fmt_secs(secs)}"]
+        lines += ["", f"💰 {money(self.cost)} · ⏱ {_fmt_secs(secs)}"]
         return "\n".join(lines)
 
 
@@ -296,8 +297,9 @@ def _status_lines(v: Any, limit: int = 3) -> list[str]:
     out = [f"{icon} <b>{esc(title)}</b>" + (f" · <i>{esc(ev)}</i>" if ev else "")]
     out += [f"{esc(r[:300])}" for r in v.decision_reasons[:2]]
     cov = v.decision_coverage
-    if cov:  # охват «Отбора» (этап Д1): сколько найдено и дошло до сравнения
-        out.append(f"🔎 <i>{esc(' '.join(cov[:3])[:400])}</i>")
+    if cov:  # охват «Отбора» (этап Д1): сколько найдено и дошло до сравнения; число необработанных — всегда (этап Ж)
+        left = [x for x in cov[3:] if x.startswith("Не обработано")]
+        out.append(f"🔎 <i>{esc(' '.join(cov[:3])[:400])}</i>" + (f"\n<i>{esc(left[0][:300])}</i>" if left else ""))
     ch = v.decision_changes
     if ch:
         out += [f"<b>{esc(v.decision_changes_title)}:</b>", *[f"• {esc(x[:300])}" for x in ch[:limit]]]
@@ -1387,7 +1389,7 @@ class CouncilBot:
                 lines = [f"📋 <b>Отбор: {esc(f['first'])}</b>", f"<i>кандидатов {esc(f['objects'])} · досье {esc(f['cells'])}</i>",
                          *_status_lines(v, 2), f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Подходят:</b>", *(fit or ["—"]),
                          "", "<i>Досье всех компаний и кнопка «Обсудить финалистов советом» — на сайте; Excel и отчёт — там же.</i>",
-                         "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
+                         "", f"💰 {v.cost_text} · ⏱ {v.duration}"]
             else:
                 elig = sel.get("eligibility") or {}
                 gmark = {"fail": " ✕ нарушено условие", "conflict": " ? условие не подтверждено",
@@ -1398,7 +1400,7 @@ class CouncilBot:
                 lines = [f"🏆 <b>Итог по таблице: {esc(f['first'])}</b>", f"<i>объектов {esc(f['objects'])} · {esc(f['cells'])}</i>",
                          *_status_lines(v), f"❓ <i>{esc(v.title_text)}</i>", "", md_to_tg(short), "", "<b>Первая группа:</b>", *top,
                          "", "<i>Таблица с цитатами и ползунками весов — на сайте; Excel и отчёт — там же.</i>",
-                         "", f"💰 ${v.cost:.2f} · ⏱ {v.duration}"]
+                         "", f"💰 {v.cost_text} · ⏱ {v.duration}"]
             key = key_of(stem)
             fmt = available_formats()[0]
             kb = {"inline_keyboard": [  # голосования у «Отбора» нет — без кнопки «Голоса»
@@ -1407,7 +1409,7 @@ class CouncilBot:
             await self.send(chat_id, "\n".join(lines), reply_markup=kb)
             return
         w = v.winner
-        short, cut = self._short_answer(vd.get("final_answer", ""))
+        short, cut = self._short_answer(v.final_answer)
         head = f"🏆 <b>Решение: {esc(v.title(w))}</b>" if w else "🏆 <b>Решение совета</b>"
         row = next((r for r in v.tally if r.get("label") == w), None) if w else None
         sub = [f"вариант {w}" if w else "", f"предложил {esc(v.author(w))}" if w else "",
@@ -1451,17 +1453,17 @@ class CouncilBot:
             lines.append(f"🔎 {esc(text[:400])}")
         if v.ballot_flags:
             lines.append(f"⚠️ Бюллетеней против общего мнения: {len(v.ballot_flags)}. {esc(v.robust_note)}")
-        lines += ["", f"💰 ${v.cost:.2f} · ⏱ {v.duration} · вариантов: {len(v.proposals)}"]
+        lines += ["", f"💰 {v.cost_text} · ⏱ {v.duration} · вариантов: {len(v.proposals)}"]
         await self.send(chat_id, "\n".join(lines), reply_markup=self._result_buttons(stem))
 
     async def send_details(self, chat_id: int, stem: str) -> None:
         v = await asyncio.to_thread(self.archive.view, stem)
         vd, w = v.verdict, v.winner
         if v.is_selection:  # «Отбор»: итог целиком — вывод, ранг, что выяснить, карточки с цитатами
-            await self.send(chat_id, f"🏆 <b>Итог отбора: первым — {esc(w)}</b>\n\n" + md_to_tg(vd.get("final_answer", "")))
+            await self.send(chat_id, f"🏆 <b>Итог отбора: первым — {esc(w)}</b>\n\n" + md_to_tg(v.final_answer))
             return
         parts = [f"🏆 <b>Решение совета: вариант {w} — {esc(v.title(w))}</b> ({esc(v.author(w))})", "",
-                 md_to_tg(vd.get("final_answer", "")), "", f"<b>Почему:</b> {md_to_tg(vd.get('why', ''))}"]
+                 md_to_tg(v.final_answer), "", f"<b>Почему:</b> {md_to_tg(vd.get('why', ''))}"]
         if vd.get("dissent"):
             parts += ["", "<b>Особые мнения:</b>"] + [f"• {md_to_tg(x)}" for x in vd["dissent"]]
         if vd.get("risks"):

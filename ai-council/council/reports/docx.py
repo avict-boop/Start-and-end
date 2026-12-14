@@ -807,7 +807,7 @@ class _Report:
             if full:
                 cell(t.cell(1, 0), "ДАТА", v.date)
                 cell(t.cell(1, 1), "ДЛИТЕЛЬНОСТЬ", v.duration)
-                cell(t.cell(1, 2), "СТОИМОСТЬ", f"${v.cost:.2f}")
+                cell(t.cell(1, 2), "СТОИМОСТЬ", v.cost_text)
             self.doc.add_paragraph().paragraph_format.space_after = Pt(2)
             return
         if w:
@@ -837,7 +837,7 @@ class _Report:
         if full:
             cell(t.cell(1, 0), "ДАТА", v.date)
             cell(t.cell(1, 1), "ДЛИТЕЛЬНОСТЬ", v.duration)
-            cell(t.cell(1, 2), "СТОИМОСТЬ", f"${v.cost:.2f}")
+            cell(t.cell(1, 2), "СТОИМОСТЬ", v.cost_text)
             cell(t.cell(1, 3), "ВАРИАНТОВ", str(len(v.proposals)))
         self.doc.add_paragraph().paragraph_format.space_after = Pt(2)
 
@@ -916,7 +916,7 @@ class _Report:
                 if c.get(k):
                     parts.append(f"{t}: " + "; ".join(c[k]))
             self.callout("Карточка решения", "\n".join(p for p in parts if p))
-        add_markdown(self.doc, v.verdict.get("final_answer", ""), heading_shift=2)
+        add_markdown(self.doc, v.final_answer, heading_shift=2)
         self.admission()
 
     def rationale(self) -> None:
@@ -1411,7 +1411,7 @@ class _Report:
             kv.append(("Роли", v.chair_note))
         if v.compact_note:
             kv.append(("Варианты", v.compact_note))
-        kv += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", f"${v.cost:.4f}")]
+        kv += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", v.cost_text)]
         t = _table(self.doc, len(kv), 2, header=False, widths=[4, 13])
         _no_borders(t)
         for i, (k, val) in enumerate(kv):
@@ -1489,7 +1489,7 @@ def render_decision_docx(view: View) -> bytes:
     rep.masthead()
     rep.status()
     rep.callouts(decision=True)
-    add_markdown(rep.doc, v.verdict.get("final_answer", ""), heading_shift=2)
+    add_markdown(rep.doc, v.final_answer, heading_shift=2)
     n = len(v.members)
     rep.meta(f"{v.date} · совет из {n} {_plural(n, 'модели', 'моделей', 'моделей')}: {', '.join(v.members)}")
     return rep.save()

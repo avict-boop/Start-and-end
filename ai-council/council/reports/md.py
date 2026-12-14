@@ -295,7 +295,7 @@ def _request(v: View, summary: bool) -> list[str]:
         rows.append(("Роли", v.chair_note))
     if v.compact_note:
         rows.append(("Варианты", v.compact_note))
-    rows += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", f"${v.cost:.4f}")]
+    rows += [("Дата", v.date), ("Длительность", v.duration), ("Стоимость", v.cost_text)]
     out += ["### Условия заседания", "", "| | |", "|---|---|", *[f"| {k} | {_cell(x)} |" for k, x in rows], ""]
     return out
 
@@ -334,7 +334,7 @@ def render_decision_md(view: View) -> str:
     v = view
     out = [f"# {KIND['decision']}", "", f"*{v.date} · {brand.current().title}*", "", *_status(v),
            *_callouts(v, decision=True), *_card(v),
-           demote(v.verdict.get("final_answer", ""), 2), "",
+           demote(v.final_answer, 2), "",
            "---", f"*{v.date} · участники: {', '.join(v.members)}*"]
     return "\n".join(out).rstrip() + "\n"
 
@@ -348,7 +348,7 @@ def render_md(view: View, summary: bool = False, decision: bool = False) -> str:
     out = _head(v, "summary" if summary else "full") + _keyfacts(v)
     out += [f"## {'Итог исследования' if v.is_research else 'Итог отбора' if v.is_selection else 'Решение совета'}", "",
             *_status(v), *_callouts(v), *_card(v),
-            demote(v.verdict.get("final_answer", ""), 3), "", *_admission(v)]
+            demote(v.final_answer, 3), "", *_admission(v)]
     out += _kcu(v) + _rationale(v) + _ideas(v) + _pool(v) + _sources(v, full=not summary) + _facts(v)
     if summary:
         out += _request(v, True)

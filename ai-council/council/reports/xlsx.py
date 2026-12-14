@@ -1,4 +1,7 @@
-"""Выгрузка «Отбора» в Excel: ранг, полная таблица со статусами, источники и цитаты по ячейкам, исключённые."""
+"""Выгрузка «Отбора» в Excel: сводка итога, ранг, полная таблица со статусами, источники и цитаты по ячейкам, исключённые.
+
+Статус кандидата, причина, оговорка, конфликт, число необработанных и стоимость — из единой структуры итога
+(council/outcome.py, этап Ж): те же, что на сайте, в отчёте и в файле финалистов."""
 from __future__ import annotations
 
 import io
@@ -16,9 +19,10 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
 
     from ..modes.selection import rerank
 
+    from ..outcome import rows as outcome_rows
     sel = d["selection"]
     if sel.get("method") == "dossier":
-        return dossier_xlsx(sel)
+        return dossier_xlsx(sel, d)
     attrs = [S.Attribute.model_validate(a) for a in sel["attributes"]]
     if weights:
         attrs = [a.model_copy(update={"weight": weights.get(a.id, a.weight)}) for a in attrs]
@@ -36,14 +40,19 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
     scored = [a for a in attrs if a.scorable]
     group = set(rr.get("first_group") or [r["object"] for r in rr["ranking"] if r["rank"] <= top_n])
     elig = rr.get("eligibility") or {}
-    ws.append(["№", "Объект", "Сайт", "Балл", "Первая группа", "Обязательные условия", "Кто подтвердил (отсев)",
+    rows = outcome_rows(sel)
+    status = {r["id"]: r for r in rows}
+    ws.append(["№", "Объект", "Статус", "Сайт", "Балл", "Первая группа", "Обязательные условия", "Кто подтвердил (отсев)",
                "Эксперты"] + [f"{a.name} (вес {a.weight:g})" for a in scored])
     for r in rr["ranking"]:
         o = objs.get(r["object"], {})
         e = elig.get(r["object"]) or {}
         gate = ("" if not e else "выполнены" if e["status"] == "pass" else
                 ("нарушено: " if e["status"] == "fail" else "не подтверждено: ") + S.gate_line(e))
-        ws.append([r["rank"], names.get(r["object"]), o.get("website", ""), r["score"],
+        row = status.get(r["object"]) or {}
+        ws.append([r["rank"], names.get(r["object"]),
+                   (row.get("status_ru") or "") + (" — решение заседания" if row.get("winner") else ""),
+                   o.get("website", ""), r["score"],
                    "да" if r["object"] in group else "", gate, S.agree_label(o), S.expert_votes(o)]
                   + [round(r["parts"].get(a.id, 0) * 100, 1) for a in scored])
     _style_head(ws, bold)
@@ -85,25 +94,34 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
         for v in rr.get("voi") or []:
             ws4.append([names.get(v["object"]), v["text"], v["rank"], v["best"], v["worst"]])
         _style_head(ws4, bold)
-    if sel.get("pending"):
+    pend = [r for r in rows if r["status"] == "pending"]
+    if pend:
         wp = wb.create_sheet("Требуют проверки")
-        wp.append(["Объект", "Другие названия", "Сайт", "Где найдена", "Подтверждено", "Не выяснено", "Причина"])
-        for x in sel["pending"]:
-            wp.append([x["name"], ", ".join(n for n in x.get("names") or [] if n != x["name"]), x.get("website", ""),
+        wp.append(["Объект", "Статус", "Другие названия", "Сайт", "Где найдена", "Подтверждено", "Не выяснено", "Причина"])
+        for x in pend:
+            wp.append([x["name"], x["status_ru"], ", ".join(x.get("names") or []), x.get("website", ""),
                        "; ".join(x.get("found_by") or []), ", ".join(x.get("confirmed") or []),
                        ", ".join(x.get("open") or []), x.get("reason", "")])
         _style_head(wp, bold)
+    unch = [r for r in rows if r["status"] == "unchecked"]
+    if unch:  # раньше в Excel их не было вовсе — только в отчёте
+        wu = wb.create_sheet("Не удалось проверить")
+        wu.append(["Объект", "Статус", "Причина"])
+        for x in unch:
+            wu.append([x["name"], x["status_ru"], x["reason"]])
+        _style_head(wu, bold)
     if sel.get("experts"):
         we = wb.create_sheet("Эксперты")
         we.append(["Эксперт", "Модель", "«Да»", "Подтвердила проверка", "«Нет»", "Не знает"])
         for x in sel["experts"]:
             we.append([x["name"], x["model"], x["yes"], x["confirmed"], x["no"], x["unknown"]])
         _style_head(we, bold)
-    if sel.get("excluded"):
+    excl = [r for r in rows if r["status"] == "excluded"]
+    if excl:
         ws5 = wb.create_sheet("Исключены")
-        ws5.append(["Объект", "Причина"])
-        for x in sel["excluded"]:
-            ws5.append([x["name"], x["reason"]])
+        ws5.append(["Объект", "Статус", "Причина"])
+        for x in excl:
+            ws5.append([x["name"], x["status_ru"], x["reason"]])
         _style_head(ws5, bold)
     if sel.get("sources"):
         ws6 = wb.create_sheet("Страницы")
@@ -113,6 +131,8 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
                         x.get("status", ""), x.get("cells", 0), x.get("copy", "")])
         _style_head(ws6, bold)
 
+    _summary_sheet(wb, d, rows, bold, wrap, note="Ранг на листе «Ранг» пересчитан с вашими весами; статус итога и решение — "
+                                            "по весам заседания." if weights else "")
     for sh in wb.worksheets:
         for i, col in enumerate(sh.columns, 1):
             width = max((len(str(c.value or "")) for c in col), default=8)
@@ -121,6 +141,34 @@ def selection_xlsx(d: dict[str, Any], weights: dict[str, float] | None = None, u
     _as_text(wb)
     wb.save(buf)
     return buf.getvalue()
+
+
+def _summary_sheet(wb: Any, d: dict[str, Any], rows: list[dict[str, Any]], bold: Any, wrap: Any, note: str = "") -> None:
+    """Первый лист «Сводка»: статус итога, решение, счёт по статусам, необработанные и почему, охват, стоимость —
+    та же сводка, что в файле финалистов и на экране решения."""
+    from ..outcome import GROUP_ORDER, GROUP_TITLE, summary
+    sm = summary(d, rows)
+    ws = wb.create_sheet("Сводка", 0)
+    ws.append(["Показатель", "Значение"])
+    items = [("Задача", d.get("refined_question") or d.get("question") or ""),
+             ("Статус итога", sm["title"]), ("Итог", sm["head"]),
+             ("Решение заседания", sm["winner"]) if sm["winner"] else None,
+             ("Почему не окончательный", "\n".join(sm["reasons"])) if sm["reasons"] else None,
+             *[(GROUP_TITLE[k], sm["counts"][k]) for k in GROUP_ORDER if sm["counts"].get(k)],
+             ("Не обработано", sm["unprocessed"]), ("Почему не обработаны", sm["unprocessed_line"]),
+             ("Охват", "\n".join(sm["coverage"])) if sm["coverage"] else None,
+             ("Что может изменить итог", "\n".join(sm["gaps"])) if sm["gaps"] else None,
+             ("Стоимость заседания", sm["cost_text"]),
+             ("Веса", note) if note else None]
+    for it in items:
+        if it and it[1] not in (None, ""):
+            ws.append(list(it))
+            ws.cell(row=ws.max_row, column=2).alignment = wrap
+    for c in ws[1]:
+        c.font = bold
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 100
+    wb.active = 0
 
 
 def _as_text(wb: Any) -> None:
@@ -139,46 +187,44 @@ def _style_head(ws: Any, bold: Any) -> None:
     ws.freeze_panes = "C2"
 
 
-def dossier_xlsx(sel: dict[str, Any]) -> bytes:
-    """«Отбор» по досье: один лист — все компании с группой и досье; не вошедшие в предел — второй лист."""
+def dossier_xlsx(sel: dict[str, Any], d: dict[str, Any] | None = None) -> bytes:
+    """«Отбор» по досье: сводка, все компании с группой и досье (причина, почему «под вопросом», вторая версия
+    склеенного досье), не вошедшие в предел — с причиной. Строки — из единой структуры итога (этап Ж)."""
     from io import BytesIO
 
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
 
-    objs = {o["id"]: o for o in sel.get("objects") or []}
+    from ..outcome import rows as outcome_rows
+    sel = {**sel, "method": "dossier"}
+    d = {**(d or {"mode": "selection"}), "selection": sel}
+    rows = outcome_rows(sel)
     wb = Workbook()
     ws = wb.active
     ws.title = "Досье"
-    ws.append(["Группа", "Компания", "Другие названия", "Сайт", "Где", "Кто это", "Что делает", "Главное", "Ответ",
-               "Почему", "Источники", "Пометки"])
-    for g in ("fit", "maybe", "unfit"):
-        for i in (sel.get("groups") or {}).get(g) or []:
-            o = objs.get(i)
-            if not o:
-                continue
-            dd = o.get("dossier") or {}
-            marks = [m for m, on in (("по памяти модели", dd.get("memory")), ("ссылки не открылись", o.get("link") == "dead"),
-                                     ("на странице нет названия", o.get("link") == "no_name"), ("из задания", o.get("seed")))
-                     if on]
-            ws.append([S.GROUP_RU[g], o["name"], ", ".join(n for n in o.get("names") or [] if n not in o["name"]),
-                       dd.get("website") or o.get("website") or "", dd.get("location") or o.get("location") or "",
-                       dd.get("kind") or "", dd.get("products") or "", dd.get("facts") or "",
-                       S.FIT_RU.get(dd.get("fit") or "", ""), dd.get("reason") or "", "\n".join(dd.get("sources") or []),
-                       ", ".join(marks)])
+    ws.append(["Группа", "Компания", "Другие названия", "Сайт", "Где", "Кто это", "Что делает", "Главное", "Ответ модели",
+               "Почему", "Под вопросом — почему", "Конфликт: другая версия досье", "Источники", "Пометки"])
+    for r in rows:
+        if r["status"] not in ("fit", "maybe", "unfit"):
+            continue
+        ws.append([S.GROUP_RU[r["status"]], r["name"], ", ".join(r["names"]), r["website"], r["location"], r["kind"],
+                   r["products"], r["facts"], r["answer"], r["reason"], r["doubt"], "\n".join(r["versions"]),
+                   "\n".join(r["sources"]), ", ".join(r["marks"])])
     for c in ws[1]:
         c.font = Font(bold=True)
-    for col, w in zip("ABCDEFGHIJKL", (14, 34, 24, 30, 18, 20, 36, 44, 12, 40, 40, 20)):
+    for col, w in zip("ABCDEFGHIJKLMN", (14, 34, 24, 30, 18, 20, 36, 44, 12, 40, 36, 44, 40, 20)):
         ws.column_dimensions[col].width = w
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "C2"
-    if sel.get("pending"):
+    pend = [r for r in rows if r["status"] == "pending"]
+    if pend:
         ws2 = wb.create_sheet("Не вошли в предел")
-        ws2.append(["Компания", "Сайт", "Причина"])
-        for x in sel["pending"]:
-            ws2.append([x.get("name", ""), x.get("website", ""), x.get("reason", "")])
+        ws2.append(["Компания", "Сайт", "Статус", "Причина"])
+        for x in pend:
+            ws2.append([x["name"], x["website"], x["status_ru"], x["reason"]])
+    _summary_sheet(wb, d, rows, Font(bold=True), Alignment(wrap_text=True, vertical="top"))
     buf = BytesIO()
     _as_text(wb)
     wb.save(buf)

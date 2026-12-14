@@ -714,7 +714,8 @@ async function selDossiers(id) {
   const card = (o, g) => {
     const site = selUrl(o.website);
     const src = (o.sources || []).map(selUrl).filter(Boolean).slice(0, 3);
-    const marks = [o.memory ? "по памяти модели" : "", o.link === "dead" ? "ссылки не открылись" : "",
+    // пометки, причина и оговорка — из единой структуры итога (этап Ж): те же, что в отчёте, Excel и файле финалистов
+    const marks = o.marks || [o.memory ? "по памяти модели" : "", o.link === "dead" ? "ссылки не открылись" : "",
       o.link === "no_name" ? "на странице нет названия" : "", o.seed ? "из задания" : ""].filter(Boolean);
     const about = [o.kind, o.products].filter(Boolean).join("; ");
     return `<details class="sel-dos"><summary>
@@ -743,7 +744,8 @@ async function selDossiers(id) {
         <button type="button" class="link small" data-all="${g}">отметить все</button>
         <button type="button" class="link small" data-none="${g}">снять</button></h4>
       ${groups[g].map((o) => card(o, g)).join("")}</section>`).join("")}
-    ${d.pending ? `<p class="muted small">Ещё ${d.pending} не вошли в предел кандидатов — список в полном отчёте.</p>` : ""}
+    ${d.summary && d.summary.unprocessed ? `<p class="muted small">${esc(d.summary.unprocessed_line)} Список — в полном отчёте и Excel.</p>`
+      : !d.summary && d.pending ? `<p class="muted small">Ещё ${d.pending} не вошли в предел кандидатов — список в полном отчёте.</p>` : ""}
     ${st.total ? `<p class="muted small">Досье поиском: ${st.searched || 0} из ${st.total}${st.memory ? `, по памяти модели ${st.memory}` : ""}.</p>` : ""}`;
   const count = () => { const n = box.querySelectorAll(".sel-dos-chk:checked").length; $("selPickN").textContent = `выбрано ${n}`; $("selDebate").disabled = !n; };
   box.querySelectorAll(".sel-dos-chk").forEach((c) => {

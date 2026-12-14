@@ -28,6 +28,7 @@ TITLE = {"final": "Окончательный результат", "preliminary"
          "none_fit": "Подходящих нет", "unfinished": "Проверка не завершена", "list": "Список для обсуждения"}
 ROW_RU = {"eligible": "допущен", "pending": "на уточнении", "excluded": "исключён", "open": "без условий"}
 COUNCIL_MODES = ("debate", "quick", "evaluate")
+SHOWN_ROWS = 12  # строк допуска на карточке «Отбора» по таблице; остальные — в таблице ранга отчёта и в Excel
 
 
 def summarize(d: dict[str, Any]) -> dict[str, Any]:
@@ -313,7 +314,8 @@ def coverage(sel: dict[str, Any]) -> dict[str, Any]:
     if n_cut:
         lines.append(f"За пределом списка ({cap.get('limit') or '—'}) не проверялись: {n_cut}.")
         gaps.append(f"{_n(n_cut, 'найденный кандидат', 'найденных кандидата', 'найденных кандидатов')} не "
-                    "проверялись (предел списка) — среди них может быть подходящий.")
+                    + ("проверялся (предел списка) — это может быть подходящий." if n_cut % 10 == 1 and n_cut % 100 != 11
+                       else "проверялись (предел списка) — среди них может быть подходящий."))
         if cap.get("uncovered"):
             gaps.append(f"Без места в пределе остались обязательные поиски: {'; '.join(cap['uncovered'][:3])}.")
     if method == "dossier":
@@ -350,6 +352,9 @@ def coverage(sel: dict[str, Any]) -> dict[str, Any]:
         if rest:
             gaps.append(f"{_n(rest, 'кандидат', 'кандидата', 'кандидатов')} не дошли до таблицы (предел подробной "
                         "проверки) — они не сравнивались с победителем.")
+    if lines:  # одна строка о необработанных — та же в отчёте, Excel, файле финалистов и боте (этап Ж)
+        from .outcome import unprocessed
+        lines.append(unprocessed(sel)["line"])
     complete = not gaps or (method == "dossier" and all("под вопросом" in g for g in gaps))
     return {"lines": lines, "gaps": gaps, "complete": complete, "found": total, "cut": n_cut, "plan": plan}
 
@@ -376,25 +381,24 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
         return _dossier(d)
     rank = list(sel.get("ranking") or [])
     elig = sel.get("eligibility") or {}
+    # статус, причины и решение — из единой структуры итога (этап Ж): те же, что в Excel, отчёте и боте
+    from .outcome import rows as outcome_rows
+    ranked = {r["id"]: r for r in outcome_rows(sel) if r.get("rank") is not None}
+    code = {"eligible": "eligible", "conditional": "pending", "violates": "excluded", "ranked": "open"}
+
     names = {o.get("id"): o.get("name") or o.get("id") for o in sel.get("objects") or []}
 
     def nm(oid: str) -> str:
-        return names.get(oid) or oid
+        return (ranked.get(oid) or {}).get("name") or names.get(oid) or oid
 
     def status(oid: str) -> str:
-        if not elig:
-            return "open"
-        st = (elig.get(oid) or {}).get("status")
-        return "eligible" if st == "pass" else "excluded" if st == "fail" else "pending"
+        return code.get((ranked.get(oid) or {}).get("status", ""), "open") if elig else "open"
 
     def why(oid: str) -> list[str]:
-        e = elig.get(oid) or {}
-        ru = {"fail": "нарушено", "conflict": "спорно", "unknown": "не выяснено"}
-        return [f"{x.get('name')}: {ru.get(x['status'], x['status'])}" + (f" ({x['why']})" if x.get("why") else "")
-                for x in (e.get("items") or {}).values() if x.get("status") != "pass"]
+        return list((ranked.get(oid) or {}).get("issues") or [])
 
     ok = [r["object"] for r in rank if status(r["object"]) != "excluded"]
-    win = ok[0] if ok else ""
+    win = next((i for i, r in ranked.items() if r.get("winner")), ok[0] if ok else "")
     reasons: list[str] = []
     changes: list[dict[str, str]] = []
 
@@ -439,7 +443,10 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
         if reasons:
             st = "preliminary"
     rows = []
-    for r in rank[:12]:
+    counts = {k: 0 for k in ROW_RU}
+    for r in rank:  # счёт допуска — по всем строкам ранга, на карточке — первые SHOWN_ROWS (этап Ж)
+        counts[status(r["object"])] += 1
+    for r in rank[:SHOWN_ROWS]:
         oid = r["object"]
         s = status(oid)
         rows.append({"label": oid, "title": nm(oid), "place": r.get("rank"), "score": r.get("score"), "status": s,
@@ -454,5 +461,6 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
     head = nm(win) if win else ("Никто не прошёл обязательные условия" if rank else "Решение не принято")
     return {"kind": "selection", "status": st, "title": TITLE[st], "leader": [win] if win else [], "head": head,
             "covers": [],
-            "reasons": reasons, "rows": rows, "changes": changes[:8], "conditions": bool(elig), "scope": scope,
+            "reasons": reasons, "rows": rows, "counts": counts, "more": max(0, len(rank) - len(rows)),
+            "changes": changes[:8], "conditions": bool(elig), "scope": scope,
             "evidence": {"objects": len(rank)}, "coverage": cov}
