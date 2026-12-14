@@ -262,6 +262,10 @@ docker compose up -d                   # или только на самом с�
 curl -fsSL https://raw.githubusercontent.com/avict-boop/Start-and-end/refs/heads/claude/multi-ai-comparison-tool-50nc5z/ai-council/install.sh | sudo bash
 ```
 
+Если репозиторий закрыт, установка и обновления идут по ключу доступа только на чтение: команда установки с ключом
+и как его создать — в [DEPLOY.md](DEPLOY.md), раздел «Закрытый репозиторий»; на работающем сервере ключ сохраняется
+в «Настройки → Программа → Доступ к закрытому репозиторию».
+
 Подробная инструкция с нуля, от аренды сервера до первого вопроса: **[DEPLOY.md](DEPLOY.md)**.
 
 ## Резервные копии

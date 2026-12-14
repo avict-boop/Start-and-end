@@ -110,6 +110,15 @@ def recommended(cfg: CouncilConfig) -> dict[str, Any] | None:
     return d
 
 
+# ключ GitHub: fine-grained (github_pat_…) или классический (ghp_…); другие символы — не ключ
+GITHUB_TOKEN_RE = re.compile(r"github_pat_[A-Za-z0-9_]{20,250}|gh[pousr]_[A-Za-z0-9]{30,250}")
+TOKEN_HELP = ("«Настройки → Программа → Доступ к закрытому репозиторию»")
+
+
+class TokenIn(BaseModel):
+    token: str = ""
+
+
 def _repo_of(remote: str) -> str | None:
     m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?/?$", remote or "")
     return m.group(1) if m else None
@@ -124,9 +133,32 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     control = config_path.parent / "control"
     branding_dir = config_path.parent / "branding"
     check_cache: dict[str, Any] = {}
+    token_file = control / "github-token"  # читает и служба на сервере (deploy/web-control.sh): с ним она скачивает обновления
 
     def writable(p: Path) -> bool:
         return p.exists() and os.access(p, os.W_OK)
+
+    def github_token() -> tuple[str, str]:
+        """Ключ доступа к закрытому репозиторию и откуда он: «site» — сохранён на сайте, «env» — GITHUB_TOKEN в .env."""
+        try:
+            t = token_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            t = ""
+        if GITHUB_TOKEN_RE.fullmatch(t):
+            return t, "site"
+        t = os.environ.get("GITHUB_TOKEN", "").strip().strip("'\"")
+        return (t, "env") if GITHUB_TOKEN_RE.fullmatch(t) else ("", "")
+
+    def github_status() -> dict[str, Any]:
+        t, src = github_token()
+        return {"set": bool(t), "source": src, "tail": t[-4:] if t else ""}
+
+    def gh_headers(token: str = "") -> dict[str, str]:
+        h = {"Accept": "application/vnd.github+json"}
+        token = token or github_token()[0]
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        return h
 
     # ------------------------------------------------------------ настройки
 
@@ -607,7 +639,7 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     async def system() -> dict[str, Any]:
         return {"version": read_json("version.json"), "status": read_json("status.json"), "log": log_tail(),
                 "control": writable(control), "pending": (control / "request").exists(),
-                "server_time": time.time()}
+                "github": github_status(), "server_time": time.time()}
 
     @app.get("/api/system/check")
     async def check_updates(force: bool = False) -> dict[str, Any]:
@@ -617,18 +649,24 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
         if not (repo and branch and commit and commit != "unknown"):
             raise HTTPException(409, "версия программы неизвестна — на сервере один раз выполните: "
                                      "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install")
-        key = f"{repo}@{branch}@{commit}"
+        token = github_token()[0]
+        key = f"{repo}@{branch}@{commit}@{token[-4:]}"
         if not force and check_cache.get("key") == key and time.time() - check_cache.get("at", 0) < CHECK_TTL:
             return check_cache["data"]
         url = f"{GITHUB_API}/repos/{repo}/compare/{commit}...{branch}"
         try:
-            async with httpx.AsyncClient(timeout=15, headers={"Accept": "application/vnd.github+json"}) as c:
+            async with httpx.AsyncClient(timeout=15, headers=gh_headers(token)) as c:
                 r = await c.get(url)
         except httpx.HTTPError as e:
             raise HTTPException(502, f"нет связи с GitHub: {e.__class__.__name__}") from e
+        if r.status_code == 401:
+            raise HTTPException(502, f"GitHub не принял ключ доступа: он истёк или его отозвали. Введите новый: {TOKEN_HELP}")
+        if r.status_code == 404 and token:
+            raise HTTPException(502, f"Ключ доступа не открывает репозиторий {repo} (или ветку переименовали). "
+                                     f"Проверьте, что при создании ключа выбран этот репозиторий: {TOKEN_HELP}")
         if r.status_code == 404:
-            raise HTTPException(502, "GitHub не нашёл установленную версию или ветку — возможно, ветку переименовали. "
-                                     "Обновите программу один раз из терминала: ai-council update")
+            raise HTTPException(502, "GitHub не нашёл установленную версию или ветку. Если репозиторий программы "
+                                     f"закрыт — сохраните ключ доступа: {TOKEN_HELP}")
         if r.status_code in (403, 429):
             raise HTTPException(502, "GitHub временно ограничил запросы — попробуйте через несколько минут")
         if r.status_code != 200:
@@ -641,6 +679,60 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
                 "status": d.get("status", ""), "checked_at": time.time()}
         check_cache.update(key=key, at=time.time(), data=data)
         return data
+
+    @app.post("/api/system/github-token")
+    async def save_github_token(body: TokenIn) -> dict[str, Any]:
+        """Ключ доступа к закрытому репозиторию: проверяется на GitHub и сохраняется для службы обновления."""
+        token = body.token.strip()
+        if not GITHUB_TOKEN_RE.fullmatch(token):
+            raise HTTPException(400, "Это не похоже на ключ GitHub: он начинается с github_pat_ (или ghp_) "
+                                     "и состоит из латинских букв, цифр и «_». Скопируйте его целиком.")
+        if not writable(control):
+            raise HTTPException(409, "сохранять ключ ещё нельзя — на сервере один раз выполните: "
+                                     "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install")
+        repo = _repo_of((read_json("version.json") or {}).get("remote", ""))
+        if not repo:
+            raise HTTPException(409, "версия программы неизвестна — на сервере один раз выполните: "
+                                     "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install")
+        try:
+            async with httpx.AsyncClient(timeout=15, headers=gh_headers(token)) as c:
+                r = await c.get(f"{GITHUB_API}/repos/{repo}")
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"нет связи с GitHub: {e.__class__.__name__} — ключ не сохранён") from e
+        if r.status_code == 401:
+            raise HTTPException(400, "GitHub не принял ключ: проверьте, что он скопирован целиком и не истёк. Ключ не сохранён.")
+        if r.status_code in (403, 404):
+            raise HTTPException(400, f"Ключ не открывает репозиторий {repo}. При создании ключа выберите этот репозиторий "
+                                     "(Only select repositories) и право Contents: Read-only. Ключ не сохранён.")
+        if r.status_code != 200:
+            raise HTTPException(502, f"GitHub ответил {r.status_code} — ключ не сохранён, попробуйте позже")
+        warning = ""
+        scopes = {x.strip() for x in r.headers.get("x-oauth-scopes", "").split(",") if x.strip()}
+        if scopes & {"repo", "admin:org", "delete_repo", "workflow", "write:packages"}:  # классический ключ с правом записи
+            warning = ("У этого ключа есть право изменять репозитории. Для обновлений хватает чтения: надёжнее создать "
+                       "fine-grained ключ с одним правом Contents: Read-only и заменить им этот.")
+        tmp = token_file.with_name(token_file.name + ".tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(token + "\n")
+            os.replace(tmp, token_file)
+        except OSError as e:
+            raise HTTPException(500, f"не удалось сохранить ключ: {e.strerror}") from e
+        check_cache.clear()
+        log.info("ключ доступа к GitHub сохранён (…%s), репозиторий %s", token[-4:], repo)
+        return {"ok": True, "github": github_status(), "repo": repo,
+                "private": bool((r.json() or {}).get("private")), "warning": warning}
+
+    @app.delete("/api/system/github-token")
+    async def delete_github_token() -> dict[str, Any]:
+        try:
+            token_file.unlink(missing_ok=True)
+        except OSError as e:
+            raise HTTPException(500, f"не удалось удалить ключ: {e.strerror}") from e
+        check_cache.clear()
+        log.info("ключ доступа к GitHub удалён с сайта")
+        return {"ok": True, "github": github_status()}
 
     def request_action(action: str) -> dict[str, Any]:
         if not writable(control):

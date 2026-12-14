@@ -28,6 +28,7 @@ UNIT=ai-council-control
 LOG="$CONTROL/update.log"
 BACKUPS="$APP_DIR/backups"     # резервные копии: ключи, настройки, логотип, архив заседаний, проекты
 BACKUP_LOG="$CONTROL/backup.log"
+GH_TOKEN_FILE="$CONTROL/github-token"   # ключ доступа к закрытому репозиторию (сохраняет сайт)
 HISTORY="$CONTROL/history"     # установленные раньше версии: «коммит дата» по строке, последняя — предыдущая
 
 compose() {
@@ -61,11 +62,34 @@ write_status() {  # write_status состояние действие сообщ�
   chmod 644 "$CONTROL/status.json" 2>/dev/null || true
 }
 
-update_source() {  # откуда обновляться: проверенная ветка stable, если она есть, иначе своя ветка
-  if git -C "$REPO_DIR" ls-remote --exit-code --heads origin stable >/dev/null 2>&1; then
-    echo stable
+github_token() {  # ключ доступа к закрытому репозиторию: с сайта («Настройки → Программа») или GITHUB_TOKEN в .env
+  local t=""
+  [[ -f "$GH_TOKEN_FILE" ]] && t="$(head -c 300 "$GH_TOKEN_FILE" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "$t" ]] || t="$(env_get GITHUB_TOKEN | tr -d '[:space:]"'"'"'')"
+  [[ "$t" =~ ^[A-Za-z0-9_]{20,255}$ ]] && printf '%s' "$t"  # только буквы, цифры и «_» — иначе не используем
+  return 0
+}
+
+git_remote() {  # git для обращений к GitHub: ключ — в заголовке (не в адресе и не в .git/config)
+  local t h; t="$(github_token)"
+  if [[ -z "$t" ]]; then GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" "$@"; return; fi
+  h="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$t" | base64 | tr -d '\n')"
+  if [[ "$(printf '2.31\n%s\n' "$(git --version | awk '{print $3}')" | sort -V | head -n1)" == 2.31 ]]; then
+    # git 2.31+: настройка через окружение — ключа не видно в списке процессов
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$h" \
+      GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" "$@"
   else
+    GIT_TERMINAL_PROMPT=0 git -c "http.https://github.com/.extraheader=$h" -C "$REPO_DIR" "$@"
+  fi
+}
+
+update_source() {  # откуда обновляться: проверенная ветка stable, если она есть, иначе своя ветка
+  local rc=0
+  git_remote ls-remote --exit-code --heads origin stable >/dev/null 2>&1 || rc=$?
+  if [[ $rc == 2 ]]; then  # GitHub ответил, ветки stable нет
     git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD
+  else  # есть — или GitHub недоступен (нет связи, закрыт без ключа): непроверенную ветку не подставляем
+    echo stable
   fi
 }
 
@@ -142,10 +166,18 @@ do_update() {
   cp "$APP_DIR/config.yaml" "$cfg_backup"
   git -C "$REPO_DIR" checkout -q -- "$APP_DIR/config.yaml" 2>/dev/null || true
   # явная ссылка: клон мог быть одной ветки — тогда origin/stable сам не обновился бы
-  if ! git -C "$REPO_DIR" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" \
-      || ! git -C "$REPO_DIR" merge -q --ff-only "origin/$branch"; then
+  if ! git_remote fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"; then
     cp "$cfg_backup" "$APP_DIR/config.yaml"; rm -f "$cfg_backup"
-    echo "!! Не удалось получить обновление (нет связи с GitHub или файлы программы меняли вручную)."
+    if [[ -n "$(github_token)" ]]; then
+      echo "!! Не удалось скачать обновление: нет связи с GitHub, или ключ доступа истёк либо не даёт доступа к репозиторию."
+    else
+      echo "!! Не удалось скачать обновление: нет связи с GitHub, или репозиторий закрыт, а ключа доступа нет («Настройки → Программа → Доступ к закрытому репозиторию»)."
+    fi
+    return 1
+  fi
+  if ! git -C "$REPO_DIR" merge -q --ff-only "origin/$branch"; then
+    cp "$cfg_backup" "$APP_DIR/config.yaml"; rm -f "$cfg_backup"
+    echo "!! Не удалось применить обновление: файлы программы на сервере меняли вручную."
     return 1
   fi
   cp "$cfg_backup" "$APP_DIR/config.yaml"; rm -f "$cfg_backup"

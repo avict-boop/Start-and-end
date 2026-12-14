@@ -121,7 +121,7 @@ button.link, .link { border: 0; background: none; color: var(--accent); padding:
 .icon-btn { min-height: 44px; min-width: 44px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); border-radius: var(--radius-sm); }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 
-input[type="text"], input[type="search"], input[type="number"], input:not([type]), textarea, select {
+input[type="text"], input[type="search"], input[type="number"], input[type="password"], input:not([type]), textarea, select {
   width: 100%; font: inherit; font-size: 16px; /* не меньше 16px: иначе iPhone увеличивает страницу при вводе */
   color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
   padding: .6rem .75rem; min-height: 44px; transition: border-color .15s, box-shadow .15s;
@@ -1280,3 +1280,7 @@ details[open] > summary .params-edit { visibility: hidden; }
 .dscr-cov b { font-weight: 600; }
 .sel-plan { list-style: none; padding: 0; margin: .3rem 0 0; }
 .sel-plan li { padding: .4rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+
+/* ключ доступа к закрытому репозиторию */
+.gh-token { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .5rem; }
+.gh-token input { flex: 1 1 16rem; min-width: 0; }

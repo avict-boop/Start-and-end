@@ -998,6 +998,7 @@ async function renderSystem(first) {
   else if (ch) upd = `<div class="set-notice warn"><b>Доступно обновление: ${ch.behind} ${plural(ch.behind, "изменение", "изменения", "изменений")}</b>
       <ul class="commits">${ch.commits.map((c) => `<li>${esc(c.title)} <span class="muted small">${esc(when(c.date))}</span></li>`).join("")}</ul></div>`;
   const stText = { running: "⏳ выполняется", done: "✓ выполнено", failed: "✗ ошибка", idle: "" }[st.state] || "";
+  const typed = $("ghToken") ? $("ghToken").value : "";
   box.innerHTML = `
     ${!sys.control ? `<div class="set-notice warn">Обновление и перезапуск из браузера ещё не включены. На сервере один раз выполните:<br>
       <code>sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install</code><br>
@@ -1019,6 +1020,7 @@ async function renderSystem(first) {
       Приходят только версии, прошедшие все тесты на GitHub (ветка stable): если тесты упали, обновление не появится.
       Ваши настройки, отчёты и архив сохраняются. Идущие заседания прервутся — обновляйте, когда совет не заседает.
       Что-то пошло не так после обновления — «Вернуть прошлую версию» ставит предыдущую (настройки и архив не трогаются).</p>
+    ${githubBlock(sys, v)}
     <h2 style="margin-top:1.2rem">Журналы для разбора ошибок</h2>
     <p class="muted small">Журнал программы и прерванные заседания одним архивом — его можно прислать для разбора.
       Ключи и пароли в журналах скрываются; вопросы и ответы моделей — внутри. Журнал отдельного заседания —
@@ -1035,6 +1037,9 @@ async function renderSystem(first) {
     <h2 style="margin-top:1.2rem">Резервные копии настроек</h2>
     <p class="muted small">Перед каждым сохранением прежняя версия config.yaml сохраняется — можно вернуть.</p>
     <div id="backups"><button type="button" class="link" id="showBackups">Показать копии</button></div>`;
+  if (typed && $("ghToken")) $("ghToken").value = typed;  // опрос состояния перерисовывает блок — введённое не теряем
+  $("ghSave").addEventListener("click", saveGithubToken);
+  if ($("ghDel")) $("ghDel").addEventListener("click", deleteGithubToken);
   $("sysCheck").addEventListener("click", () => checkVersion(true));
   $("sysUpdate").addEventListener("click", () => requestAction("update"));
   $("sysRestart").addEventListener("click", () => requestAction("restart"));
@@ -1046,6 +1051,59 @@ async function renderSystem(first) {
   if (first && v && !SET.check) checkVersion(false);
   if (running && !SET.poll) startPolling();
   if (!running && SET.poll && !SET.restarting) { clearInterval(SET.poll); SET.poll = null; }
+}
+
+// ключ доступа к закрытому репозиторию: по нему сервер скачивает обновления и проверяет новые версии
+function githubBlock(sys, v) {
+  const g = sys.github || {};
+  const m = /github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?\/?$/.exec((v && v.remote) || "");
+  const repo = m ? m[1] : "репозиторий программы";
+  const state = g.set
+    ? `<div class="set-notice ok">✓ Ключ сохранён (…${esc(g.tail)})${g.source === "env" ? " — задан в .env на сервере" : ""}.
+        Сервер скачивает обновления с ним.</div>`
+    : '<p class="muted small">Ключа нет. Пока репозиторий открыт, он не нужен.</p>';
+  return `<h2 style="margin-top:1.2rem">Доступ к закрытому репозиторию</h2>
+    <p class="muted small">Если репозиторий программы на GitHub закрыт, сервер скачивает обновления и проверяет новые версии
+      по ключу доступа. Нужен ключ только на чтение одного репозитория: github.com → Settings → Developer settings →
+      Personal access tokens → Fine-grained tokens → Generate new token. В нём: Repository access — Only select
+      repositories → <b>${esc(repo)}</b>; Permissions → Contents: Read-only. Когда срок ключа истечёт, проверка
+      обновлений скажет об этом — создайте новый и сохраните здесь.</p>
+    ${state}
+    <div class="gh-token">
+      <input type="password" id="ghToken" placeholder="github_pat_…" autocomplete="off" autocapitalize="none"
+        spellcheck="false" aria-label="Ключ доступа GitHub" ${!sys.control ? "disabled" : ""}>
+      <button type="button" id="ghSave" ${!sys.control ? "disabled" : ""}>${g.set ? "Заменить ключ" : "Сохранить ключ"}</button>
+      ${g.set && g.source === "site" ? '<button type="button" class="secondary" id="ghDel">Удалить ключ</button>' : ""}
+    </div>
+    <p class="muted small">Ключ хранится только на вашем сервере и обратно на страницу не выводится.</p>`;
+}
+
+async function saveGithubToken() {
+  const inp = $("ghToken");
+  const token = (inp.value || "").trim();
+  if (!token) { notice("Вставьте ключ в поле — он начинается с github_pat_.", "warn"); inp.focus(); return; }
+  $("ghSave").disabled = true;
+  try {
+    const r = await api("/api/system/github-token", { method: "POST", body: { token } });
+    inp.value = "";
+    notice(`Ключ сохранён и проверен: GitHub открывает ${esc(r.repo)} по нему.${r.warning ? `<br>${esc(r.warning)}` : ""}`, r.warning ? "warn" : "ok");
+    SET.check = null;
+    await renderSystem(false);
+    checkVersion(true);
+  } catch (e) {
+    notice(esc(e.message), "bad");
+    if ($("ghSave")) $("ghSave").disabled = false;
+  }
+}
+
+async function deleteGithubToken() {
+  if (!(await ask({ title: "Удалить ключ доступа?", html: "<p>Если репозиторий закрыт, сервер не сможет скачивать обновления, пока вы не сохраните новый ключ.</p>", ok: "Удалить", danger: true }))) return;
+  try {
+    await api("/api/system/github-token", { method: "DELETE" });
+    notice("Ключ удалён.", "ok");
+    SET.check = null;
+    await renderSystem(false);
+  } catch (e) { notice(esc(e.message), "bad"); }
 }
 
 async function loadFullBackups() {

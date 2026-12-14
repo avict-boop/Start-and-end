@@ -3,6 +3,11 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/avict-boop/Start-and-end/refs/heads/claude/multi-ai-comparison-tool-50nc5z/ai-council/install.sh | sudo bash
 #
+# Если репозиторий закрыт — с ключом доступа на чтение (его не видно на экране и в истории команд):
+#   read -rsp "Ключ GitHub: " T; echo; curl -fsSL -H "Authorization: Bearer $T" \
+#     https://raw.githubusercontent.com/avict-boop/Start-and-end/refs/heads/claude/multi-ai-comparison-tool-50nc5z/ai-council/install.sh \
+#     | sudo GITHUB_TOKEN="$T" bash
+#
 # Скрипт спрашивает всё, что нужно для полноценной работы, и для каждого пункта показывает,
 # где это взять. Запускать повторно можно: он обновит программу и предложит оставить введённое.
 # Ключи и пароли хранятся только на этом сервере: в .env (права 600) и в файле доступа для root.
@@ -86,6 +91,20 @@ env_set() {
   cat "$tmp" >"$f"; rm -f "$tmp"; chmod 600 "$f"
 }
 
+gh_token() {  # ключ доступа к закрытому репозиторию: GITHUB_TOKEN из окружения или из .env
+  local t="${GITHUB_TOKEN:-}"
+  [[ -n "$t" ]] || t="$(env_get GITHUB_TOKEN)"
+  [[ "$t" =~ ^[A-Za-z0-9_]{20,255}$ ]] && printf '%s' "$t"
+  return 0
+}
+gitx() {  # git к GitHub с ключом, если он есть: ключ — в заголовке, не в адресе и не в .git/config
+  local t; t="$(gh_token)"
+  if [[ -n "$t" ]]; then
+    GIT_TERMINAL_PROMPT=0 git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$t" | base64 | tr -d '\n')" "$@"
+  else
+    GIT_TERMINAL_PROMPT=0 git "$@"
+  fi
+}
 cfg_py() {  # cfg_py 'код' — Python из образа, config.yaml доступен как /app/config.yaml (stdin передаётся)
   docker run --rm -i --entrypoint python -v "$APP_DIR/config.yaml:/app/config.yaml:ro" "$IMAGE" -c "$1"
 }
@@ -225,18 +244,24 @@ install_deps() {
 fetch_code() {
   step "Загрузка программы"
   if [[ -d "$INSTALL_DIR/.git" ]]; then
-    if git -C "$INSTALL_DIR" fetch -q origin "$BRANCH" && git -C "$INSTALL_DIR" checkout -q "$BRANCH" \
+    if gitx -C "$INSTALL_DIR" fetch -q origin "$BRANCH" && git -C "$INSTALL_DIR" checkout -q "$BRANCH" \
        && git -C "$INSTALL_DIR" merge -q --ff-only --autostash "origin/$BRANCH" 2>/dev/null; then
       ok "Программа обновлена в $INSTALL_DIR"
     else
       warn "Не удалось обновить программу (возможно, файлы меняли вручную) — продолжаю с текущей версией"
     fi
   else
-    git clone -q --depth 1 -b "$BRANCH" "$REPO_URL" "$INSTALL_DIR" || fail "Не удалось скачать $REPO_URL"
+    gitx clone -q --depth 1 -b "$BRANCH" "$REPO_URL" "$INSTALL_DIR" \
+      || fail "Не удалось скачать $REPO_URL. Если репозиторий закрыт — запустите установку с ключом доступа (DEPLOY.md, «Закрытый репозиторий»)"
     ok "Программа скачана в $INSTALL_DIR"
   fi
   [[ -f "$APP_DIR/docker-compose.yml" ]] || fail "В $APP_DIR нет docker-compose.yml — проверьте ветку $BRANCH"
   [[ -f "$(env_file)" ]] || { cp "$APP_DIR/.env.example" "$(env_file)" 2>/dev/null || touch "$(env_file)"; chmod 600 "$(env_file)"; }
+  # ключ, с которым скачали закрытый репозиторий, — в .env: по нему программа будет обновляться
+  if [[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_]{20,255}$ && "$(env_get GITHUB_TOKEN)" != "$GITHUB_TOKEN" ]]; then
+    env_set GITHUB_TOKEN "$GITHUB_TOKEN"
+    ok "Ключ доступа к репозиторию сохранён на сервере (…${GITHUB_TOKEN: -4}) — обновления будут скачиваться с ним"
+  fi
 }
 
 guide_openrouter() {
@@ -622,7 +647,7 @@ case "\${1:-help}" in
     sed -i "s|^Пароль:.*|Пароль: \$p1|" "$ACCESS_FILE" 2>/dev/null || true
     dc up -d --force-recreate web && echo "Пароль изменён." ;;
   access)  cat "$ACCESS_FILE" ;;
-  reconfigure) curl -fsSL "$INSTALL_URL" | bash ;;
+  reconfigure) bash "$APP_DIR/install.sh" ;;
   backup)  d="runs-backup-\$(date +%F)"; docker compose cp web:/app/runs "\$d" && echo "Отчёты скопированы в $APP_DIR/\$d" ;;
   *) cat <<'HELP'
 ai-council — управление «Советом нейросетей»

@@ -23,12 +23,13 @@ from typing import Any
 LOG_DIR = "logs"
 FAILED_DIR = "failed"
 MAX_FAILED = 50
-SECRET_RE = re.compile(r"(sk-or-[\w-]{6})[\w-]+|(\d{6,}:)[\w-]{20,}|(Bearer\s+)[\w.-]{8,}", re.I)
+SECRET_RE = re.compile(r"(sk-or-[\w-]{6})[\w-]+|(\d{6,}:)[\w-]{20,}|(Bearer\s+)[\w.-]{8,}"
+                       r"|(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}|(basic\s+)[A-Za-z0-9+/=]{16,}", re.I)
 
 
 def redact(text: str) -> str:
-    """Прячет ключи OpenRouter, токены вида «число:строка» (в том числе из журналов прошлых версий) и заголовки авторизации, если они случайно попали в текст."""
-    return SECRET_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3) or "") + "…скрыто…", text)
+    """Прячет ключи OpenRouter и GitHub, токены вида «число:строка» (в том числе из журналов прошлых версий) и заголовки авторизации, если они случайно попали в текст."""
+    return SECRET_RE.sub(lambda m: next((g for g in m.groups() if g), "") + "…скрыто…", text)
 
 
 class _Redacting(logging.Formatter):
