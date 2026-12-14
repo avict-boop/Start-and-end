@@ -1796,7 +1796,7 @@ function apply(s, ev) {
       s.kept = ev.source || {};
       break;
     case "conditions":  // обязательные условия по вариантам: да / нет / неизвестно / спорно
-      s.conditions = { items: ev.items || [], options: ev.options || {} };
+      s.conditions = { items: ev.items || [], options: ev.options || {}, enforced: ev.enforced !== false };
       break;
     case "decision":  // экран решения: статус итога, допуск, что может изменить выбор (council/decision.py)
       s.decision = ev;
@@ -2548,7 +2548,8 @@ function renderVerdict(s) {
 
   // обязательные условия: вариант с установленным «нет» победить не может — «лидер» — лучший по голосам из подходящих
   const copts = (s.conditions || {}).options || {};
-  const excl = (s.tally || []).map((r) => r.label).filter((l) => (copts[l] || {}).status === "fail");
+  const excl = s.conditions && s.conditions.enforced === false ? []  // правила выключены — нарушения для сведения
+    : (s.tally || []).map((r) => r.label).filter((l) => (copts[l] || {}).status === "fail");
   const voteLead = s.tally && s.tally[0] && s.tally[0].label;
   const okLead = ((s.tally || []).find((r) => !excl.includes(r.label)) || {}).label;
   const lead = okLead || voteLead;
@@ -2577,6 +2578,8 @@ function renderVerdict(s) {
   if (s.facts && Object.values(s.facts).some((r) => (r.claims || []).some((c) => c.status === "refuted"))) badges.push(`<span class="badge bad">Есть опровергнутые факты</span>`);
   const basis = basisBadge(s);
   if (basis) badges.unshift(basis);
+  if (s.conditions && s.conditions.enforced === false && (s.conditions.items || []).length)
+    badges.push(`<span class="badge warn" title="Нарушения обязательных условий показаны для сведения и на выбор не влияли">Правила по условиям выключены</span>`);
   if (s.mock) badges.push(`<span class="badge plain">демо-режим</span>`);
   $("vBadges").innerHTML = badges.join("");
 

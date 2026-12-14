@@ -80,6 +80,8 @@
     const condItems = arr((s.conditions || {}).items);
     const copts = (s.conditions || {}).options || {};
     const hasCond = condItems.length > 0;
+    // правила выбора по условиям выключены в настройках — нарушение показывается, но вариант не отбрасывает
+    const ruled = (s.conditions || {}).enforced !== false;
     const condText = Object.fromEntries(condItems.map((c) => [str(c && c.id), str(c && c.text)]));
     const cond = (l) => {
       if (!hasCond) return { state: "none", text: "" };
@@ -143,8 +145,8 @@
       if (valid(v.winner)) leaders = [v.winner];
     }
     let clash = [];
-    if ((status === "final" || status === "preliminary") && (!leaders.length || leaders.some((l) => cond(l).state === "fail"))) {
-      clash = leaders.filter((l) => cond(l).state === "fail");
+    if ((status === "final" || status === "preliminary") && (!leaders.length || (ruled && leaders.some((l) => cond(l).state === "fail")))) {
+      clash = ruled ? leaders.filter((l) => cond(l).state === "fail") : [];
       status = "inconsistent";  // запись противоречит условиям или основы нет — победу не показываем
       leaders = [];
     }
@@ -186,7 +188,7 @@
       else if (tie && leaders.includes(l)) role = ["warn", "Делит первое место — выбор не сделан"];
       else if (l === basis) role = conditional ? ["warn", "Выбран условно — основа ответа"]
         : status === "preliminary" ? ["warn", "Выбран предварительно — основа ответа"] : ["ok", "Выбран — основа ответа"];
-      else if (c.state === "fail") role = ["bad", "Отброшен: нарушает обязательное условие"];
+      else if (c.state === "fail" && ruled) role = ["bad", "Отброшен: нарушает обязательное условие"];
       else if (status === "none_fit") role = ["bad", "Не рекомендован"];
       else if (basisPlace && t && t.place < basisPlace) {
         role = ["warn", `Выше по голосам, но председатель выбрал ${basis}`];

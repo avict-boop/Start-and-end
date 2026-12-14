@@ -189,8 +189,10 @@ def test_path_never_turns_a_violation_into_a_win(tmp_path):
     fail["conditions"]["options"]["C"] = {"status": "fail", "items": {"R1": {"status": "fail", "quotes": ["две встречи по часу"]}}}
     cond = _state()
     cond["conditions"]["options"]["C"] = {"status": "unknown", "items": {"R1": {"status": "unknown"}}}
+    off = _state()  # правила по условиям выключены в настройках (Р3): нарушение — для сведения, выбор по голосам
+    off["conditions"] = {**fail["conditions"], "options": dict(fail["conditions"]["options"]), "enforced": False}
     o = _run(tmp_path, {
-        "fail": fail, "cond": cond,
+        "fail": fail, "cond": cond, "off": off,
         "none": _state(decision=None, verdict={"winner": "C", "acceptable": False, "final_answer": "Подходящих нет",
                                                "decisive_defects": ["все дольше часа"]}),
         "tie": _state(decision={"kind": "council", "status": "preliminary", "leader": ["A", "C"], "head": "",
@@ -207,6 +209,10 @@ def test_path_never_turns_a_violation_into_a_win(tmp_path):
     assert r["C"]["role"][0] == "bad" and r["C"]["cond"]["text"] == "«Не дольше часа в неделю» — нет: «две встречи по часу»"
     assert r["A"]["role"] == ["plain", "Не выбран"]  # никто не выбран — «проиграл» не пишем
     assert o["nolead"]["status"] == "inconsistent" and "не указана" in o["nolead"]["answer"]
+
+    f = o["off"]
+    assert f["status"] == "final" and f["basis"] == "C" and rows(f)["C"]["role"] == ["ok", "Выбран — основа ответа"]
+    assert rows(f)["C"]["cond"]["state"] == "fail" and "нет" in rows(f)["C"]["cond"]["text"]  # нарушение видно
 
     c = o["cond"]
     assert c["head"] == ["warn", "Условный выбор"] and c["basis"] == "C" and rows(c)["C"]["role"][1].startswith("Выбран условно")

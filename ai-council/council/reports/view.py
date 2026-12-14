@@ -854,8 +854,16 @@ class View:
         return c if c.get("items") and c.get("options") else {}
 
     @property
+    def rules_off(self) -> bool:
+        """Правила выбора по обязательным условиям были выключены в настройках: статусы — для сведения."""
+        return bool(self.conditions) and self.conditions.get("enforced") is False
+
+    @property
     def excluded_labels(self) -> list[str]:
-        """Варианты с установленным нарушением обязательного условия — в порядке голосования."""
+        """Варианты с установленным нарушением обязательного условия — в порядке голосования (правила выключены —
+        никто не исключён)."""
+        if self.rules_off:
+            return []
         opts = self.conditions.get("options") or {}
         return [r.get("label") for r in self.tally if (opts.get(r.get("label")) or {}).get("status") == "fail"]
 

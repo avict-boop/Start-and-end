@@ -1437,6 +1437,10 @@ class CouncilBot:
             lines += ["", f"{icon} {word}"]
         elif v.agreement_raw:  # лидеров напрямую никто не сравнил — о согласии судить нельзя (аудит №04)
             lines += ["", f"⚪ Согласие совета {esc(v.agreement_line)}"]
+        nums = [str(x) for x in vd.get("new_numbers") or []]
+        if nums:  # числа, которых нет в материалах заседания (аудит CORE-07) — как на сайте и в отчётах
+            lines.append(f"⚠️ Новые числа в итоге: {esc(', '.join(nums))} — их нет ни в вариантах, ни в проверке "
+                         "фактов, ни в исходных данных. Проверьте перед использованием.")
         if v.fact_line:
             lines.append(f"🔎 Факты: {esc(v.fact_line)}")
         if v.ideas_line:

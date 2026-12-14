@@ -1051,13 +1051,15 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     names = {e["id"]: e["name"] for e in objects}
     rank = S.ranking(attrs, table, use_trust=sc.use_trust)
     top_n = min(top_n or len(rank), len(rank))
-    elig = S.eligibility(attrs, table, objects)  # допуск к победе — отдельно от баллов (аудит 13.12, S17)
+    # допуск к победе — отдельно от баллов (аудит 13.12, S17); правила выключены в настройках — только баллы
+    elig = S.eligibility(attrs, table, objects) if c.cfg.condition_rules else {}
     sens = S.sensitivity(attrs, table, names, use_trust=sc.use_trust)
     voi = S.value_of_information(attrs, table, names, top_n, use_trust=sc.use_trust)
     sel = {"frame": frame.model_dump(), "start": start, "attributes": [a.model_dump() for a in attrs],
            "objects": objects, "table": table, "ranking": rank, "top_n": top_n, "sensitivity": sens, "voi": voi,
            "excluded": excluded, "unchecked": unchecked, "pending": pending, "experts": experts_used,
            "candidates": len(entities), "eligibility": elig,
+           **({} if c.cfg.condition_rules else {"condition_rules": False}),
            "discovery": found_meta,
            "fillers": [m.name for m in fillers], "sources": sources_used(c, table, rows),
            "stats": cell_stats(table), "settings": sc.model_dump()}
@@ -2408,7 +2410,7 @@ def rerank(sel: dict[str, Any], weights: dict[str, float] | None = None, use_tru
     top_n = sel.get("top_n") or len(sel["objects"])
     rank = S.ranking(attrs, sel["table"], use_trust=trust)
     # допуск — заново при каждой смене весов: обязательное условие не превращается в вес (аудит 13.12, S17)
-    elig = S.eligibility(attrs, sel["table"], sel["objects"])
+    elig = S.eligibility(attrs, sel["table"], sel["objects"]) if sel.get("condition_rules", True) else {}
     return {"ranking": rank, "eligibility": elig, "winner": S.table_winner(rank, elig),
             "first_group": S.first_group(rank, elig, top_n),
             "sensitivity": S.sensitivity(attrs, sel["table"], names, use_trust=trust),

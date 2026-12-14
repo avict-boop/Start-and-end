@@ -26,7 +26,10 @@ log = logging.getLogger("council.decision")
 
 TITLE = {"final": "Окончательный результат", "preliminary": "Предварительный результат",
          "none_fit": "Подходящих нет", "unfinished": "Проверка не завершена", "list": "Список для обсуждения"}
-ROW_RU = {"eligible": "допущен", "pending": "на уточнении", "excluded": "исключён", "open": "без условий"}
+ROW_RU = {"eligible": "допущен", "pending": "на уточнении", "excluded": "исключён", "open": "без условий",
+          "info": "условия — для сведения"}
+RULES_OFF = ("Правила выбора по обязательным условиям выключены в настройках: нарушения показаны для сведения и на "
+             "выбор не влияли. С включёнными правилами вариант с установленным нарушением не мог бы стать решением.")
 COUNCIL_MODES = ("debate", "quick", "evaluate")
 SHOWN_ROWS = 12  # строк допуска на карточке «Отбора» по таблице; остальные — в таблице ранга отчёта и в Excel
 
@@ -61,7 +64,11 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     order = [r["label"] for r in tally]
     props = d.get("proposals") or {}
     cond = d.get("conditions") or {}
-    items = cond.get("items") or []
+    # правила выключены (настройка condition_rules): статусы — только для сведения, выбор — по голосам
+    enforce = cond.get("enforced", True) is not False
+    info_items = cond.get("items") or []
+    info_opts = cond.get("options") or {}
+    items = info_items if enforce else []
     opts = (cond.get("options") or {}) if items else {}
     ballots = {m: list((b or {}).get("ranking") or []) for m, b in (d.get("ballots") or {}).items()}
     ballots = {m: r for m, r in ballots.items() if r}
@@ -105,9 +112,12 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     for i, r in enumerate(tally):
         lab = r["label"]
         st = status(lab)
+        if not enforce and info_items:
+            st = "info"
         rows.append({"label": lab, "title": (props.get(lab) or {}).get("title") or "", "place": i + 1,
                      "firsts": r.get("first_places"), "ballots": r.get("ballots"), "status": st,
-                     "status_ru": ROW_RU[st], "issues": why(lab) if st != "eligible" and items else [],
+                     "status_ru": ROW_RU[st], "issues": why(lab) if st != "eligible" and items else
+                     issues(info_opts[lab], info_items) if st == "info" and lab in info_opts else [],
                      "winner": lab == winner and not rejected, "vote_leader": lab == vote_lead})
 
     reasons: list[str] = []
@@ -222,6 +232,14 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
             change("facts", f"Факты {winner} не проверены (проверялись {', '.join(fc)}).")
     if st == "none_fit" and not changes:
         change("action", "Ослабить условие или добавить варианты — и повторить заседание.")
+    if not enforce and info_items:
+        changes.insert(0, {"kind": "rules", "text": RULES_OFF})
+        wst = (info_opts.get(winner) or {}).get("status")
+        if winner and not rejected and wst in ("fail", "conflict"):  # само нарушение — в причинах, на виду
+            reasons.insert(0, f"У решения {winner} " + ("нарушено обязательное условие" if wst == "fail" else
+                                                           "спорно обязательное условие")
+                              + " (правила выключены — показано для сведения): "
+                              + "; ".join(issues(info_opts[winner], info_items)[:2]) + ".")
 
     leader = ([winner] if st in ("final", "preliminary") and winner and not (chair_down and tied) else
               tied if st == "preliminary" else [])
@@ -234,6 +252,7 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
         ["tie"] if tied and (winner in tied or chair_down) else []) + (["winner_facts"] if st in ("final", "preliminary") else [])
     return {"kind": "council", "status": st, "title": TITLE[st], "leader": leader, "head": head, "covers": covers,
             "reasons": reasons, "rows": rows, "changes": changes[:8], "conditions": bool(items),
+            **({} if enforce else {"rules_off": bool(info_items)}),
             "evidence": {"voters": voters, "models": models, "pair": pair, "expected": expected,
                          "pair_labels": [a, b] if pair else []}}
 
@@ -468,6 +487,10 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
     cov = coverage(sel)
     for g in cov["gaps"]:  # что не дошло до сравнения — тоже может изменить выбор
         change("coverage", g)
+    if sel.get("condition_rules") is False and any(a.get("knockout") for a in sel.get("attributes") or []):
+        changes.insert(0, {"kind": "rules", "text": "Правила допуска по обязательным условиям выключены в "
+                           "настройках: лидер — по баллам таблицы. С включёнными правилами объект с нарушенным "
+                           "условием не мог бы стать первым."})
     scope = ("в вашем списке" if sel.get("start") == "check" and cov["complete"] else
              "лучший среди проверенных — не все найденные сравнивались" if not cov["complete"] else
              "среди найденных и проверенных — полнота открытого рынка не гарантируется")

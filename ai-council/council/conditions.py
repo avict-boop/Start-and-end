@@ -139,6 +139,10 @@ def block(conds: list[dict[str, str]], elig: dict[str, dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+INFO_ONLY = ("The user switched OFF the selection rules for hard conditions: the statuses above are for information "
+             "only. Choose by the vote as usual; name any established violation of the winner in \"risks\".")
+
+
 def rule(elig: dict[str, dict[str, Any]], labels: list[str]) -> str:
     """Правило выбора для председателя по статусам."""
     excl = [l for l in labels if l in excluded(elig)]

@@ -156,6 +156,8 @@ function renderSettings() {
         <span><b>Председатель тоже предлагает решение</b><small>По умолчанию он только ставит задачу, голосует и пишет итог.</small></span></label>
       <label class="switch"><input type="checkbox" id="sChairFollows" ${d.chair_follows_vote ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Председатель следует голосованию</b><small>Другой вариант — только при опровергнутых фактах, серьёзном риске или если лидер не отвечает на вопрос.</small></span></label>
+      <label class="switch"><input type="checkbox" id="sCondRules" ${d.condition_rules !== false ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
+        <span><b>Обязательные условия влияют на выбор</b><small>Вариант с установленным нарушением не может стать решением; если нарушают все — «подходящих нет»; исходная версия автора, сменившего подход, тоже идёт в голосование; в таблице «Отбора» первым не ставится объект с нарушенным условием. Выключите, чтобы выбирать только по голосам и баллам: нарушения будут показаны для сведения, в итоге и отчёте — пометка.</small></span></label>
       <h2 style="margin-top:1.4rem">Более новые модели</h2>
       <p class="muted small">Сравнение моделей совета с каталогом OpenRouter: что вышло новее того же семейства и у того же разработчика.</p>
       <button type="button" class="secondary" id="checkUpgrades">Проверить, есть ли модели новее</button>
@@ -592,7 +594,7 @@ const SET_ID_PATH = {
   fEnabled: ["fact_check", "enabled"], fModel: ["fact_check", "model"], fTop: ["fact_check", "top"], fClaims: ["fact_check", "max_claims"],
   fFetch: ["fact_check", "fetch_pages"], fLeads: ["fact_check", "lead_pages"], sVoteReason: ["vote_reasoning"], sCritReason: ["critique_reasoning"],
   sProvSort: ["provider_sort"], sRevReason: ["revision_reasoning"], sEngine: ["search_engine"], sLogLevel: ["log_level"],
-  tModel: ["transcribe_model"], pSolo: ["pilot_solo_model"], sChairProposes: ["chair_proposes"], sChairFollows: ["chair_follows_vote"],
+  tModel: ["transcribe_model"], pSolo: ["pilot_solo_model"], sChairProposes: ["chair_proposes"], sChairFollows: ["chair_follows_vote"], sCondRules: ["condition_rules"],
 };
 const SET_ATTR_PATH = [["k", null], ["kb", null], ["r", "research"], ["rn", "research"], ["rs", "research"], ["fn", "fetch"], ["ft", "fetch"],
   ["fb", "fetch"], ["sn", "selection"], ["ss", "selection"], ["st", "selection"], ["sl", "selection"], ["sx", "selection"], ["sb", "selection"],
@@ -724,6 +726,7 @@ function bindSettings() {
   on("sDevil", "change", (e) => { d.devil_advocate = e.target.value || null; setDirty(); });
   on("sChairProposes", "change", (e) => { d.chair_proposes = e.target.checked; setDirty(); });
   on("sChairFollows", "change", (e) => { d.chair_follows_vote = e.target.checked; setDirty(); });
+  on("sCondRules", "change", (e) => { d.condition_rules = e.target.checked; setDirty(); });
   on("checkUpgrades", "click", checkUpgrades);
   for (const b of $("setBody").querySelectorAll("[data-family]")) b.addEventListener("click", () => pickFromFamily(+b.dataset.family));
   $("setBody").addEventListener("click", (e) => { const b = e.target.closest("[data-card]"); if (b) openModelCard(b.dataset.card); });

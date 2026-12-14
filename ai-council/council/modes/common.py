@@ -259,7 +259,7 @@ def keep_originals(c: Council, b: Board) -> None:
     запроса есть обязательные условия и такого текста среди вариантов больше нет (аудит 13.12, №06: при доработке
     все перешли на план «23 дня», и единственный план «9 дней» при условии «не более 10 дней» пропал из выбора).
     Её автор, как и за свой основной вариант, за неё не голосует; буквальные копии не добавляются."""
-    if not b.conds or not b.switched:
+    if not b.conds or not b.switched or not c.cfg.condition_rules:
         return
     texts = {C._norm(p.summary) for p in b.proposals.values()}
     free = [x for x in string.ascii_uppercase if x not in b.proposals]
@@ -295,6 +295,7 @@ class Count:
     cover: dict[str, Any]
     notes: str = ""
     elig: dict[str, dict[str, Any]] = field(default_factory=dict)  # статусы обязательных условий по вариантам
+    enforce: bool = True  # условия влияют на выбор (настройка condition_rules); иначе статусы — для сведения
 
     @property
     def leader(self) -> str:
@@ -302,8 +303,8 @@ class Count:
 
     @property
     def excluded(self) -> set[str]:
-        """Варианты с установленным нарушением обязательного условия."""
-        return C.excluded(self.elig)
+        """Варианты с установленным нарушением обязательного условия (правила выключены — никто)."""
+        return C.excluded(self.elig) if self.enforce else set()
 
     @property
     def ok_rows(self) -> list[Any]:
@@ -376,8 +377,13 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
     b.ballots = await c._parallel("vote", jobs)
     k = count(c, b, {n: bl.ranking for n, bl in b.ballots.items()})
     k.elig = C.judge(b.conds, b.proposals, b.authors, b.ballots)
+    k.enforce = c.cfg.condition_rules
     if k.elig:
-        c._emit("conditions", items=b.conds, options=k.elig)
+        c._emit("conditions", items=b.conds, options=k.elig, **({} if k.enforce else {"enforced": False}))
+        if not k.enforce:
+            c._emit("warning", stage="vote", member="",
+                    text="правила выбора по обязательным условиям выключены в настройках: нарушения показаны для "
+                         "сведения и на выбор не влияют")
     need = (len(jobs) + 1) // 2 if len(jobs) >= 3 else len(jobs)
     if len(b.ballots) < need:  # кворум голосования (аудит 10.12: итог «как обычно» по одному бюллетеню из пяти)
         c._emit("warning", stage="vote", member="",
@@ -474,7 +480,8 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
     ideas_text = "\n".join(f"{i['id']} (from {i['label']}): {i['idea']}" for i in listed_ideas(ideas))
     idea_ids = [i["id"] for i in listed_ideas(ideas)]
     checks = [0]
-    cond_text = "\n".join(x for x in (C.block(b.conds, k.elig), C.rule(k.elig, [r.label for r in k.rows])) if x)
+    cond_text = "\n".join(x for x in (C.block(b.conds, k.elig),
+                                      C.rule(k.elig, [r.label for r in k.rows]) if k.enforce else C.INFO_ONLY if k.elig else "") if x)
     if leader != k.leader:
         cond_text += (f"\nThe voting leader {k.leader} is excluded by a hard condition: the council's decision is the "
                       f"best-ranked option without a violation, {leader}.")
@@ -662,7 +669,7 @@ def result(c: Council, b: Board, k: Count, v: Any, ideas: list[dict[str, Any]], 
         thread=c.history, agreement=k.agree, chair_proposed=not c.chair_judge and b.mode != "evaluate",
         ballot_flags=k.flags, leader_without_flagged=k.robust, requirements=c.requirements,
         requirement_kinds=c.requirement_kinds, kept_originals=dict(b.kept),
-        conditions={"items": b.conds, "options": k.elig} if b.conds else {},
+        conditions=({"items": b.conds, "options": k.elig} | ({} if k.enforce else {"enforced": False})) if b.conds else {},
         co_leaders=k.tied if len(k.tied) > 1 else [], decisive=k.decisive, coverage=k.cover,
         fact_check=facts, fact_checker=c.cfg.fact_check.model if facts else "", ideas=ideas,
         user_conditions=list(c.user_conditions), **extra,
