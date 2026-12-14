@@ -507,9 +507,10 @@ def subq_block(subquestions: list[str]) -> str:
 
 
 def research_head(question: str, original: str | None, req: list[str] | None, scope: str, as_of: str,
-                  subquestions: list[str]) -> str:
-    """Общее начало всех запросов исследования: одинаковое у всех — его кэширует провайдер."""
-    return (head(question, original, req)
+                  subquestions: list[str], context: str | None = None) -> str:
+    """Общее начало всех запросов исследования: одинаковое у всех — его кэширует провайдер. Контекст пользователя —
+    здесь же: его видят и критика, и голосование, и итог (аудит R03: раньше — только постановка и предложения)."""
+    return (head(question, original, req) + _context(context)
             + f"\nResearch scope{f' (as of {as_of})' if as_of else ''}: {scope or 'as stated in the question'}\n"
             + f"Subquestions the research must cover:\n{subq_block(subquestions)}\n")
 

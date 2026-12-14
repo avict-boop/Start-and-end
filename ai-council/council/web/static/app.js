@@ -1803,7 +1803,9 @@ function apply(s, ev) {
       break;
     case "tally":
       s.tally = ev.rows;
-      s.agreement = ev.agreement || null;
+      // лидеров напрямую не сравнил ни один судья — о согласии по ним говорить нельзя (аудит №04)
+      s.agreeUnset = ev.agreement && ev.agreement.leaders_compared === 0 ? ev.agreement : null;
+      s.agreement = s.agreeUnset ? null : ev.agreement || null;
       s.ballotFlags = ev.ballot_flags || {};
       s.coLeaders = ev.co_leaders || [];
       s.decisive = ev.decisive || {};
@@ -2460,6 +2462,7 @@ const AGREE_BADGE = {
   low: ["bad", "Модели разошлись"],
 };
 const AGREE_NAME = { high: "высокое", medium: "среднее", low: "низкое" };
+const unsetText = (a) => `${(a.leaders || []).join(" и ")} напрямую не сравнил ни один судья — о согласии по лидерам судить нельзя`;
 const AGREE_HINT = {
   high: "модели в основном одинаково упорядочили варианты (это согласие, а не гарантия правоты)",
   medium: "модели частично расходятся в оценке вариантов",
@@ -2477,7 +2480,7 @@ function renderDecision(s) {
   const e = d.evidence || {};
   const ev = [];
   if (d.kind === "council") {
-    if (e.voters) ev.push(`голосовали ${e.voters} ${plural(e.voters, "судья", "судьи", "судей")}`
+    if (e.voters) ev.push(`голосовали ${e.voters}${e.expected > e.voters ? ` из ${e.expected}` : ""} ${plural(e.expected > e.voters ? e.expected : e.voters, "судья", "судьи", "судей")}`
       + (e.models && e.models !== e.voters ? ` (${e.models} ${plural(e.models, "модель", "модели", "моделей")})` : ""));
     const pr = e.pair, [a, b] = e.pair_labels || [];
     if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}: ${pr.a}–${pr.b}`
@@ -2565,6 +2568,7 @@ function renderVerdict(s) {
   const wfMissing = plainMode && Object.keys(facts).length && v.winner && !facts[v.winner];
   const badges = [];
   if (s.agreement) { const [k, t] = AGREE_BADGE[s.agreement.level]; badges.push(`<span class="badge ${k}" title="${esc(AGREE_HINT[s.agreement.level])}">${t}</span>`); }
+  else if (s.agreeUnset) badges.push(`<span class="badge warn" title="${esc(unsetText(s.agreeUnset))}">Согласие не установлено</span>`);
   if (unfinished) badges.push(`<span class="badge bad">Итог не завершён</span>`);
   if (tie) badges.push(`<span class="badge warn">Ничья за первое место</span>`);
   if (v.acceptable === false) badges.push(`<span class="badge bad" title="${esc((v.decisive_defects || []).join("; "))}">Ни один вариант не подходит</span>`);
@@ -2588,6 +2592,7 @@ function renderVerdict(s) {
   if (!dec && conditional) warns.push(`Выбор условный: у варианта ${v.winner} не подтверждено ${condIssues(wc)}. Прежде чем действовать, проверьте это.`);
   if (!dec && wfRefuted.length) warns.push(`Вариант ${v.winner} проверен уже после итога (председатель выбрал его не из проверенных лидеров), и проверка опровергла: ${wfRefuted.slice(0, 3).join("; ")}. Председатель этого не видел.`);
   else if (!dec && wfMissing) warns.push(`Проверялись факты лидеров голосования (${Object.keys(facts).join(", ")}); у выбранного варианта ${v.winner} факты не проверены.`);
+  if ((v.new_numbers || []).length) warns.push(`В итоге есть числа, которых нет ни в вариантах, ни в проверке фактов, ни в исходных данных: ${v.new_numbers.join(", ")}. Председатель их не пометил — проверьте перед использованием.`);
   $("vAgreeWarn").hidden = !warns.length;
   $("vAgreeWarn").innerHTML = warns.map(esc).join("<br>");
   const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"
@@ -2692,6 +2697,7 @@ function tallyLead(s) {
   if ((s.coLeaders || []).length > 1) txt += `Первое место поделили варианты ${s.coLeaders.join(", ")}.`;
   else if (nb) txt += `Вариант ${top.label} поставили первым ${top.first_places} из ${nb}${top.schulze != null && top.schulze === n - 1 ? "; он выигрывает у каждого соперника один на один" : ""}.`;
   if (s.agreement) txt += ` ${AGREE_BADGE[s.agreement.level][1]}.`;
+  else if (s.agreeUnset) txt += ` ${unsetText(s.agreeUnset)}.`;
   return txt;
 }
 
@@ -2721,7 +2727,8 @@ function renderTally(s) {
     const ties = s.tally.slice(0, -1).map((r, i) => r.tie_break
       ? `${esc(r.label)} выше ${esc(s.tally[i + 1].label)}: при равенстве ${sch ? "по Шульце" : "по баллу Борда"} решило ${TIE_NAME[r.tie_break] || r.tie_break}` : "").filter(Boolean);
     const a = s.agreement;
-    $("tallyNote").innerHTML = (a ? `<b>Согласие совета: ${AGREE_NAME[a.level]}</b> (τ = ${a.tau.toFixed(2)}) — ${AGREE_HINT[a.level]}.<br>` : "")
+    $("tallyNote").innerHTML = (a ? `<b>Согласие совета: ${AGREE_NAME[a.level]}</b> (τ = ${a.tau.toFixed(2)}) — ${AGREE_HINT[a.level]}.<br>`
+      : s.agreeUnset ? `<b>Согласие совета: не установлено</b> — ${esc(unsetText(s.agreeUnset))} (τ по остальным парам = ${s.agreeUnset.tau.toFixed(2)}).<br>` : "")
       + (sch ? "Порядок: метод Шульце — кто выигрывает в прямых сравнениях; при равенстве — балл Борда (0–1, среднее место в бюллетенях), затем попарный счёт, затем жребий. Оценка критики — для сведения: она дана версиям до доработки."
         : "Порядок: балл Борда; при равенстве — попарное сравнение, затем оценка критики.")
       + ties.map((t) => `<br>• ${t}`).join("") + coverageHtml(s) + positionsHtml(s) + flagsHtml(s);

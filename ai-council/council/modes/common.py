@@ -7,6 +7,7 @@ evaluate.py); исследование устроено иначе — research.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import string
 import time
@@ -47,6 +48,7 @@ from ..session import (
 from ..voting import (
     FLAG_NAME,
     agreement,
+    agreement_prompt,
     ballot_flags,
     co_leaders,
     coverage,
@@ -326,7 +328,7 @@ def count(c: Council, b: Board, rankings: dict[str, list[str]], *, decisive_note
     labels = list(b.proposals)
     rows = tally(labels, rankings, b.critiques)
     flags = ballot_flags(rows, rankings)
-    k = Count(rows=rows, agree=agreement(rankings), flags=flags,
+    k = Count(rows=rows, agree=agreement(rankings, [r.label for r in rows[:2]]), flags=flags,
               robust=leader_without(labels, rankings, b.critiques, set(flags)) if flags else None,
               tied=co_leaders(rows), decisive=decisive_ballots(labels, rankings, b.critiques),
               cover=coverage(labels, rankings))
@@ -509,8 +511,7 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
             chair, "verdict",
             prompts.verdict(b.refined, b.criteria, b.proposals, tally_text(k.rows), _critique_notes(b.critiques),
                             b.question,
-                            (f"{k.agree['level']} (mean Kendall tau between ballots = {k.agree['tau']:.2f}; "
-                             "1 = identical rankings, 0 = unrelated)") if k.agree else "",
+                            agreement_prompt(k.agree),
                             prompts.factcheck_block(facts), k.notes, leader=leader, follow_vote=follow,
                             compact=bool(c.compact), req=b.req, co_leaders=tied if len(tied) > 1 else None,
                             context=b.context,
@@ -529,7 +530,51 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
         v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.conds))
     decide_ideas(c, v, ideas)
     await recheck_winner(c, b, v, facts)
-    return v
+    return mark_new_numbers(c, b, v, facts, k)
+
+
+NUM_RE = re.compile(r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?")
+CHAIR_MARK = "добавлено председателем"
+
+
+def _num_key(raw: str) -> str:
+    """Число без разделителей: «1 200», «1200» и «1200.0» — одно и то же; «1,5» и «1.5» — тоже."""
+    digits = re.sub(r"\D", "", re.sub(r"[.,]0+$", "", raw))
+    return digits.lstrip("0") or "0"
+
+
+def new_numbers(answer: str, sources: list[str]) -> list[str]:
+    """Заметные числа итога (от 100, кроме годов 1900–2100, и дроби из 3+ цифр), которых нет ни в одном материале
+    заседания, — без строк, где председатель сам пометил «добавлено председателем» (аудит CORE-07)."""
+    have = {_num_key(m) for src in sources for m in NUM_RE.findall(src or "")}
+    out: list[str] = []
+    for line in str(answer or "").splitlines():
+        if CHAIR_MARK in line.casefold():
+            continue
+        for m in NUM_RE.findall(line):
+            frac = bool(re.search(r"[.,]\d", m))
+            whole = int(re.sub(r"\D", "", re.split(r"[.,](?=\d+$)", m)[0]) or 0)
+            big = len(re.sub(r"\D", "", m)) >= 3 if frac else whole >= 100 and not 1900 <= whole <= 2100
+            if big and _num_key(m) not in have and m.strip() not in out:
+                out.append(m.strip())
+    return out[:8]
+
+
+def mark_new_numbers(c: Council, b: Board, v: Verdict, facts: dict[str, dict], k: Count) -> Verdict:
+    """Числа, которые председатель добавил в итог сам и не пометил, — предупреждение «проверьте» (итог не меняется)."""
+    if v.unfinished:
+        return v
+    dump = lambda x: json.dumps(x, ensure_ascii=False, default=str)  # noqa: E731
+    sources = [b.question, b.refined, b.context or "", "\n".join(b.req or []), tally_text(k.rows), dump(facts),
+               *(dump(p.model_dump()) for p in [*b.proposals.values(), *b.initial.values()]),
+               *(dump(cs.model_dump()) for cs in b.critiques.values()),
+               *(a.text for a in c.attachments if getattr(a, "text", "")), *(c.image_notes or {}).values(),
+               dump(c.history)]
+    found = new_numbers(v.final_answer, sources)
+    if found:
+        c._emit("warning", stage="verdict", member="",
+                text=f"в итоге есть числа, которых нет в материалах заседания: {', '.join(found)} — проверьте их")
+    return v.model_copy(update={"new_numbers": found})
 
 
 def none_fit_defects(b: Board, k: Count) -> list[str]:

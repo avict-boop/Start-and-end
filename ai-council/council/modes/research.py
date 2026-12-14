@@ -36,6 +36,7 @@ from ..session import (
 from ..voting import (
     FLAG_NAME,
     agreement,
+    agreement_prompt,
     ballot_flags,
     co_leaders,
     coverage,
@@ -106,7 +107,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     if objects and rc.auto_split and sess.allow_split and SP.need_split(len(objects), rc.objects_per_part):
         await split_into_series(sess, chair, question, refined, objects, rc, rmeta)
     cover_objects = objects if rc.object_coverage else []
-    rhead = R.research_head(refined, question, req, scope, as_of, subq)
+    rhead = R.research_head(refined, question, req, scope, as_of, subq, context)
     sess.head = rhead  # одинаковое начало всех запросов — его кэширует провайдер
 
     # 1. Слепые предложения с утверждениями; у каждого автора своя линза
@@ -140,7 +141,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
         return p
 
     got = await sess._parallel("proposal", {
-        m.name: sess._ask(m, "proposal", R.proposal(rhead, criteria, context, lens_of[m.name], rc.max_words,
+        m.name: sess._ask(m, "proposal", R.proposal(rhead, criteria, None, lens_of[m.name], rc.max_words,
                                                     rc.max_claims, web=m.name in scouts),
                           R.ResearchProposal, check=lambda p, n=m.name: fit(check_substance(p), "proposal", n),
                           meta=rmeta, max_tokens=sess.author_tokens(m),
@@ -333,7 +334,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
     ballots = await sess._parallel("vote", jobs)
     rankings = {n: b.ranking for n, b in ballots.items()}
     rows = tally(list(proposals), rankings, critiques)
-    agree = agreement(rankings)
+    agree = agreement(rankings, [r.label for r in rows[:2]])
     flags = ballot_flags(rows, rankings)
     robust = leader_without(list(proposals), rankings, critiques, set(flags)) if flags else None
     tied = co_leaders(rows)
@@ -415,7 +416,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
             chair, "verdict",
             R.verdict(rhead, criteria, proposals_txt, ledger_txt, R.section_text(subq, sections), tally_text(rows),
                       _critique_notes(critiques), ideas_text, leader, valid,
-                      (f"{agree['level']} (mean Kendall tau = {agree['tau']:.2f})") if agree else "", ballot_notes,
+                      agreement_prompt(agree), ballot_notes,
                       req, tied if len(tied) > 1 else None, subq, card=rc.decision_card,
                       brief=sess.cfg.answer_size == "brief")
             # проверка спорного при синтезе; найденное — не «известно» (его нет в реестре), новые утверждения итога

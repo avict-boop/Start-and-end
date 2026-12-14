@@ -402,6 +402,8 @@ Write the council's final verdict.
 - If you mention voting numbers anywhere, copy them exactly as given above; do not estimate or round them differently.
 - The critique points below the voting refer to versions BEFORE revision. A weakness or risk counts only if it is still
   present in the final text — check "Changes after critique" and quote the final text when you rely on a risk.
+- Every serious objection to the winner listed below (a violated condition or a risk that could block it) must get an
+  answer: fixed in final_answer, listed in "risks" with mitigation, or rejected in "why" with the reason.
 - Do not introduce new numbers, facts, names or sources that appear neither in the proposals nor in the fact-check.
   If you must add one, mark it in final_answer as "(добавлено председателем)".
 - If hard requirements R1, R2, … are listed, final_answer must satisfy every one of them — check them one by one.

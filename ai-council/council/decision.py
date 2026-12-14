@@ -97,6 +97,9 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     pair = _pair(a, b, ballots) if a and b else None
     voters = len(ballots)
     models = _models(d, set(ballots))
+    expected = _expected_voters(d, set(ballots))
+    # кворум голосования — как в common.vote: из 3+ судей нужна половина (аудит CORE-01: 1 бюллетень из 5)
+    short = voters < ((expected + 1) // 2 if expected >= 3 else expected)
 
     rows = []
     for i, r in enumerate(tally):
@@ -166,6 +169,9 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
                            + ("." if chair_down else f"; из них председатель выбрал {winner}."))
         if pair and pair["n"] == 0 and not tied:
             reasons.append(f"Напрямую {a} и {b} не сравнил ни один судья — порядок первой пары не установлен.")
+        if short:
+            reasons.append(f"Проголосовали {voters} из {expected} судей — голосование неполное, это ещё не мнение совета.")
+            change("action", "Повторить голосование, когда не ответившие модели будут доступны.")
         if refuted:
             reasons.append(f"У решения опровергнуто: {'; '.join(refuted[:2])}.")
         if deviated:
@@ -228,7 +234,7 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
         ["tie"] if tied and (winner in tied or chair_down) else []) + (["winner_facts"] if st in ("final", "preliminary") else [])
     return {"kind": "council", "status": st, "title": TITLE[st], "leader": leader, "head": head, "covers": covers,
             "reasons": reasons, "rows": rows, "changes": changes[:8], "conditions": bool(items),
-            "evidence": {"voters": voters, "models": models, "pair": pair,
+            "evidence": {"voters": voters, "models": models, "pair": pair, "expected": expected,
                          "pair_labels": [a, b] if pair else []}}
 
 
@@ -264,6 +270,13 @@ def _models(d: dict[str, Any], voters: set[str]) -> int:
     seen = {e.get("member"): e.get("model") for e in d.get("transcript") or []
             if e.get("stage") == "vote" and e.get("member") in voters and e.get("model")}
     return len(set(seen.values())) if seen else len(voters)
+
+
+def _expected_voters(d: dict[str, Any], voters: set[str]) -> int:
+    """Сколько судей спрашивали: проголосовавшие и те, у кого голосование сорвалось (сбои «vote: …» в статистике)."""
+    failed = {m for m, st in (d.get("stats") or {}).items()
+              if any(str(f).startswith("vote:") for f in (st or {}).get("failures") or [])}
+    return len(voters | failed)
 
 
 def _join(xs: list[str]) -> str:

@@ -220,18 +220,28 @@ class View:
         return (self.proposals.get(label) or {}).get("title", "")
 
     @property
+    def agreement_raw(self) -> dict | None:
+        """Согласие совета как посчитано; для старых заседаний — по сохранённым бюллетеням и итогу."""
+        from ..voting import agreement, with_leaders
+        ballots = {m: (b or {}).get("ranking", []) for m, b in (self.d.get("ballots") or {}).items()}
+        a = self.d.get("agreement") or agreement(ballots)
+        return with_leaders(a, ballots, [r.get("label") for r in self.tally[:2]])
+
+    @property
     def agreement(self) -> dict | None:
-        """Согласие совета; для старых заседаний считается по сохранённым бюллетеням."""
-        from ..voting import agreement
-        if self.d.get("agreement"):
-            return self.d["agreement"]
-        return agreement({m: (b or {}).get("ranking", []) for m, b in (self.d.get("ballots") or {}).items()})
+        """Согласие, о котором можно говорить: если лидеров напрямую не сравнил ни один судья — None (аудит №04),
+        а объяснение — в agreement_line."""
+        from ..voting import agreement_unset
+        a = self.agreement_raw
+        return None if agreement_unset(a) else a
 
     @property
     def agreement_line(self) -> str:
         """«Согласие совета: высокое (τ = 0.67) — пояснение» или пустая строка."""
-        from ..voting import AGREEMENT_HINT, agreement_text
-        a = self.agreement
+        from ..voting import AGREEMENT_HINT, agreement_text, agreement_unset
+        a = self.agreement_raw
+        if agreement_unset(a):
+            return agreement_text(a)
         return f"{agreement_text(a)} — {AGREEMENT_HINT[a['level']]}" if a else ""
 
     @property
@@ -483,6 +493,10 @@ class View:
             out.append(("bad", "Председатель выбрал не лидера голосования", self.deviation_line))
         if self.agreement_low:
             out.append(("", "Низкое согласие совета", self.agreement_line))
+        nums = [str(x) for x in self.verdict.get("new_numbers") or []]
+        if nums:  # председатель вписал числа, которых нет в материалах (аудит CORE-07): не ошибка, но проверить
+            out.append(("", "В итоге есть новые числа", f"{', '.join(nums)} — их нет ни в вариантах, ни в проверке "
+                                                        "фактов, ни в исходных данных. Проверьте их перед использованием."))
         refuted = [c for r in self.fact_check.values() for c in r.get("claims", []) if c.get("status") == "refuted"]
         if refuted:
             out.append(("bad", "Проверка фактов нашла ошибки",
@@ -512,7 +526,8 @@ class View:
         ev = []
         if d.get("kind") == "council":
             if e.get("voters"):
-                ev.append(f"голосовали {e['voters']} {_plural(e['voters'], 'судья', 'судьи', 'судей')}"
+                n = e["expected"] if (e.get("expected") or 0) > e["voters"] else e["voters"]
+                ev.append(f"голосовали {e['voters']}{f' из {n}' if n > e['voters'] else ''} {_plural(n, 'судья', 'судьи', 'судей')}"
                           + (f" ({e['models']} {_plural(e['models'], 'модель', 'модели', 'моделей')})"
                              if e.get("models") and e["models"] != e["voters"] else ""))
             pr, ab = e.get("pair"), e.get("pair_labels") or []

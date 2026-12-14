@@ -1435,6 +1435,8 @@ class CouncilBot:
             icon, word = {"high": ("🟢", "Мнения совета совпадают"), "medium": ("🟡", "Мнения частично расходятся"),
                           "low": ("🔴", "Мнения совета разошлись — посмотрите особые мнения")}[a["level"]]
             lines += ["", f"{icon} {word}"]
+        elif v.agreement_raw:  # лидеров напрямую никто не сравнил — о согласии судить нельзя (аудит №04)
+            lines += ["", f"⚪ Согласие совета {esc(v.agreement_line)}"]
         if v.fact_line:
             lines.append(f"🔎 Факты: {esc(v.fact_line)}")
         if v.ideas_line:

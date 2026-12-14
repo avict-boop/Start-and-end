@@ -133,9 +133,10 @@ def _on_event(event: str, **d) -> None:
         console.print(t)
         a = d.get("agreement")
         if a:
-            from .voting import AGREEMENT_HINT, agreement_text
-            color = {"high": "green", "medium": "yellow", "low": "red"}[a["level"]]
-            console.print(f"Согласие совета: [{color}]{agreement_text(a)}[/] — {AGREEMENT_HINT[a['level']]}")
+            from .voting import agreement_hint, agreement_text, agreement_unset
+            color = "yellow" if agreement_unset(a) else {"high": "green", "medium": "yellow", "low": "red"}[a["level"]]
+            hint = "" if agreement_unset(a) else f" — {agreement_hint(a)}"
+            console.print(f"Согласие совета: [{color}]{agreement_text(a)}[/]{hint}")
         if d.get("ballot_flags"):
             from .voting import FLAG_NAME
             console.print("[yellow]⚠ Бюллетени против общего мнения[/] (голоса учтены):")

@@ -83,6 +83,10 @@ def normalize_ranking(ranking: list[str], expected: list[str]) -> list[str]:
     return out
 
 
+def _crit_key(name: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", str(name).casefold().replace("ё", "е")).split())
+
+
 def normalize_critique(cs: CritiqueSet, expected: list[str], criteria: list[str]) -> CritiqueSet:
     """Проверяет, что оценены все нужные варианты по всем критериям, и приводит ключи к эталону."""
     by_label = {}
@@ -90,20 +94,17 @@ def normalize_critique(cs: CritiqueSet, expected: list[str], criteria: list[str]
         label = normalize_label(review.label)
         if label not in expected:
             continue
-        keys = list(review.scores)
-        lower = {k.strip().lower(): k for k in keys}
-        want = {c.strip().lower() for c in criteria}
-        # по порядку — только если ни один ключ не совпал с критериями (модель перевела или переименовала все); иначе
-        # «Risk» по порядку уходил в «Cost» и дублировался (аудит 10.12)
-        by_order = len(keys) == len(criteria) and not any(k.strip().lower() in want for k in keys)
+        # ключ — только по названию критерия (регистр, «ё», знаки и пробелы не важны). Сопоставление по порядку
+        # убрано: переведённые «Риск, Стоимость» молча становились «Cost, Risk» наоборот (аудит 13.12, №12) —
+        # пусть модель повторит ответ с точными названиями
+        keyed = {_crit_key(k): k for k in review.scores}
         fixed: dict[str, float] = {}
-        for i, crit in enumerate(criteria):
-            if crit.strip().lower() in lower:
-                fixed[crit] = review.scores[lower[crit.strip().lower()]]
-            elif by_order:
-                fixed[crit] = review.scores[keys[i]]
-            else:
-                raise ValueError(f"для варианта {label} нет оценки по критерию '{crit}'")
+        for crit in criteria:
+            k = keyed.get(_crit_key(crit))
+            if k is None:
+                raise ValueError(f"для варианта {label} нет оценки по критерию '{crit}'; ключи \"scores\" — ровно "
+                                 f"названия критериев без перевода: {', '.join(repr(c) for c in criteria)}")
+            fixed[crit] = review.scores[k]
         for crit, v in fixed.items():
             if not 1 <= v <= 10:
                 raise ValueError(f"оценка {v} по '{crit}' для {label} вне диапазона 1-10")
@@ -235,8 +236,11 @@ ORDER_NOTE = ("Порядок: метод Шульце — кто выигрыв
               "Оценка критики показана для сведения и на порядок не влияет: она дана версиям до доработки.")
 
 
-def agreement(ballots: dict[str, list[str]]) -> dict | None:
+def agreement(ballots: dict[str, list[str]], leaders: list[str] | None = None) -> dict | None:
     """Согласие совета: средний коэффициент Кендалла τ между бюллетенями по общим вариантам.
+
+    leaders — два первых варианта по итогу: сколько бюллетеней сравнили их напрямую (leaders_compared). При нуле
+    вывод о согласии по лидерам запрещён (аудит 13.12, №04): τ = 1 там значит лишь совпадение по остальным парам.
 
     τ = (согласных пар − несогласных пар) / все пары; 1 — одинаковый порядок, 0 — нет связи, −1 — обратный.
     Классический W Кендалла не подходит: в каждом бюллетене нет своего варианта, поэтому сравниваем
@@ -262,7 +266,21 @@ def agreement(ballots: dict[str, list[str]]) -> dict | None:
         return None
     tau = mean(taus)
     level = "high" if tau >= 0.6 else "medium" if tau >= 0.3 else "low"
-    return {"tau": round(tau, 3), "level": level, "pairs": len(taus), "ballots": len(lists)}
+    out = {"tau": round(tau, 3), "level": level, "pairs": len(taus), "ballots": len(lists)}
+    return with_leaders(out, ballots, leaders)
+
+
+def with_leaders(a: dict | None, ballots: dict[str, list[str]], leaders: list[str] | None) -> dict | None:
+    """Добавляет к согласию, сколько бюллетеней сравнили двух лидеров напрямую (для старых заседаний — по итогу)."""
+    if not a or "leaders_compared" in a or not leaders or len(leaders) < 2:
+        return a
+    x, y = leaders[:2]
+    return {**a, "leaders": [x, y], "leaders_compared": sum(1 for r in ballots.values() if x in r and y in r)}
+
+
+def agreement_unset(a: dict | None) -> bool:
+    """Лидеров не сравнил напрямую ни один судья: о согласии по лидерам говорить нельзя."""
+    return bool(a) and a.get("leaders_compared") == 0
 
 
 AGREEMENT_NAME = {"high": "высокое", "medium": "среднее", "low": "низкое"}
@@ -273,10 +291,32 @@ AGREEMENT_HINT = {
 }
 
 
+UNSET_HINT = "о согласии по лидерам судить нельзя: напрямую их не сравнил ни один судья"
+
+
 def agreement_text(a: dict | None) -> str:
     if not a:
         return "—"
+    if agreement_unset(a):
+        x, y = (a.get("leaders") or ["", ""])[:2]
+        return f"не установлено — {x} и {y} напрямую не сравнил ни один судья (τ по остальным парам = {a['tau']:.2f})"
     return f"{AGREEMENT_NAME[a['level']]} (τ = {a['tau']:.2f})"
+
+
+def agreement_prompt(a: dict | None) -> str:
+    """Строка о согласии для председателя (по-английски, как весь запрос)."""
+    if not a:
+        return ""
+    if agreement_unset(a):
+        x, y = (a.get("leaders") or ["", ""])[:2]
+        return (f"NOT ESTABLISHED for the leaders: no ballot compared {x} and {y} directly (tau over the other pairs = "
+                f"{a['tau']:.2f}). Do not claim that the council agreed on the leaders.")
+    return (f"{a['level']} (mean Kendall tau between ballots = {a['tau']:.2f}; 1 = identical rankings, "
+            "0 = unrelated)")
+
+
+def agreement_hint(a: dict) -> str:
+    return UNSET_HINT if agreement_unset(a) else AGREEMENT_HINT[a["level"]]
 
 
 def tally_text(rows: list[TallyRow]) -> str:

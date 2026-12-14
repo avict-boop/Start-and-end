@@ -975,7 +975,15 @@ class Council:
         if stage == "vote":
             # голосующие видят и документы, если они небольшие (большие — дорого, их уже разобрали на критике)
             docs = [a for a in self.attachments if a.kind == "document"]
-            extra = [documents_block(self.attachments)] if docs and sum(len(a.text) for a in docs) <= self.VOTE_DOC_CHARS else []
+            if docs and sum(len(a.text) for a in docs) <= self.VOTE_DOC_CHARS:
+                extra = [documents_block(self.attachments)]
+            elif docs:  # указатель на первоисточник: условия из документа уже в списке требований (аудит №11)
+                names = ", ".join(f"{a.name} ({len(a.text)} chars)" for a in docs)
+                extra = [f"The user attached documents that are too long to repeat at this stage: {names}. The authors "
+                         "and critics read them in full; the hard requirements and conditions listed below were taken "
+                         "from the question AND these documents — judge the proposals against them."]
+            else:
+                extra = []
         elif (self.attachments or self.history) and stage in self.ATTACHMENT_STAGES:
             extra = [x for x in (prompts.history_block(self.history), documents_block(self.attachments),
                                  images_note(self.attachments, self.image_notes, sees)) if x]
@@ -1552,11 +1560,37 @@ def normalize_ideas(decisions: list, ids: list[str], *, strict: bool) -> list:
 
 
 def _critique_notes(critiques: dict[str, CritiqueSet], per_label: int = 6) -> str:
-    by_label: dict[str, list[str]] = {}
+    """Главное из критики для председателя, по каждому варианту.
+
+    Сначала замечания ВСЕХ рецензентов — по кругу (первое замечание каждого раньше вторых), нарушения условий
+    («VIOLATES Rn») впереди, без повторов; затем сильные стороны. Раньше брались по два пункта подряд, и список
+    обрывался на третьем рецензенте: серьёзное замечание пятого до председателя не доходило (аудит 13.12, №05).
+    """
+    def norm(x: str) -> str:
+        return " ".join(str(x).casefold().split())
+
+    def round_robin(lists: list[list[str]], limit: int) -> list[str]:
+        out: list[str] = []
+        times: dict[str, int] = {}
+        for i in range(max((len(x) for x in lists), default=0)):
+            for items in lists:
+                if i < len(items):
+                    k = norm(items[i])
+                    times[k] = times.get(k, 0) + 1
+                    if times[k] == 1 and len(out) < limit:
+                        out.append(items[i])
+        return [x + (f" ({times[norm(x)]} reviewers)" if times[norm(x)] > 1 else "") for x in out]
+
+    weak: dict[str, list[list[str]]] = {}
+    strong: dict[str, list[list[str]]] = {}
     for cs in critiques.values():
         for r in cs.reviews:
-            items = by_label.setdefault(r.label, [])
-            items += [f"+ {s}" for s in r.strengths[:2]] + [f"- {w}" for w in r.weaknesses[:2]]
-    return "\n".join(
-        f"{label}:\n  " + "\n  ".join(items[: per_label * 2]) for label, items in sorted(by_label.items())
-    )
+            weak.setdefault(r.label, []).append([str(w).strip()[:400] for w in r.weaknesses if str(w).strip()][:3])
+            strong.setdefault(r.label, []).append([str(x).strip()[:300] for x in r.strengths if str(x).strip()][:2])
+    lines = []
+    for label in sorted(weak):
+        w = round_robin(weak[label], max(per_label * 2, 3 * len(weak[label])))
+        w.sort(key=lambda x: not x.upper().startswith("VIOLATES"))  # нарушения условий — первыми
+        items = [f"- {x}" for x in w] + [f"+ {x}" for x in round_robin(strong[label], 4)]
+        lines.append(f"{label}:\n  " + "\n  ".join(items))
+    return "\n".join(lines)

@@ -560,6 +560,7 @@ class Verdict(BaseModel):
     acceptable: bool = True  # «Выбор из вариантов»: false — ни один вариант не подходит
     decisive_defects: list[str] = Field(default_factory=list)  # почему не подходит (с цитатой)
     unfinished: str = ""  # итог не завершён (председатель не ответил): почему — рекомендация не окончательная
+    new_numbers: list[str] = Field(default_factory=list)  # числа итога, которых нет в материалах (ставит программа)
 
     @model_validator(mode="before")
     @classmethod

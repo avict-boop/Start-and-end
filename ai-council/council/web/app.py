@@ -129,8 +129,9 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                    "authors": {l: d["authors"].get(l) for l in kept}, "source": kept})
     ev.append({"type": "stage", "stage": "vote", "title": "Голосование"})
     ev += [{"type": "member_done", "stage": "vote", "member": m, "result": b} for m, b in d["ballots"].items()]
-    from ..voting import agreement
-    agree = d.get("agreement") or agreement({m: b.get("ranking", []) for m, b in (d.get("ballots") or {}).items()})
+    from ..voting import agreement, with_leaders
+    rankings = {m: b.get("ranking", []) for m, b in (d.get("ballots") or {}).items()}
+    agree = with_leaders(d.get("agreement") or agreement(rankings), rankings, [r.get("label") for r in d["tally"][:2]])
     ev.append({"type": "tally", "rows": d["tally"], "authors": d["authors"], "agreement": agree,
                "ballot_flags": d.get("ballot_flags") or {}, "leader_without_flagged": d.get("leader_without_flagged"),
                "co_leaders": d.get("co_leaders") or [], "decisive": d.get("decisive") or {},

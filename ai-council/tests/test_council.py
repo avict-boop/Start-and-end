@@ -47,14 +47,17 @@ def test_normalize_ranking():
 def test_normalize_critique_maps_keys():
     cs = CritiqueSet.model_validate(
         {"reviews": [{"label": "a", "scores": {"цена": 5, "риск": 7}}, {"label": "Z", "scores": {}},
-                     {"label": "B", "scores": {"x": 1, "y": 2}}]}
+                     {"label": "B", "scores": {"Риск": 2, "ЦЕНА:": 1}}]}
     )
     out = normalize_critique(cs, ["A", "B"], ["Цена", "Риск"])
     assert [r.label for r in out.reviews] == ["A", "B"]
     assert out.reviews[0].scores == {"Цена": 5, "Риск": 7}
-    assert out.reviews[1].scores == {"Цена": 1, "Риск": 2}  # сопоставлено по порядку
+    assert out.reviews[1].scores == {"Цена": 1, "Риск": 2}  # по названию, не по порядку
     with pytest.raises(ValueError):
         normalize_critique(cs, ["A", "B", "C"], ["Цена", "Риск"])
+    renamed = CritiqueSet.model_validate({"reviews": [{"label": "A", "scores": {"x": 1, "y": 2}}]})
+    with pytest.raises(ValueError):  # чужие названия по порядку не сопоставляются (аудит 13.12, №12)
+        normalize_critique(renamed, ["A"], ["Цена", "Риск"])
 
 
 def test_borda_normalized_and_tiebreak():

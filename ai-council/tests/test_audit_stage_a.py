@@ -295,8 +295,13 @@ def test_scores_mapped_by_name_not_position():
     raw = CritiqueSet(reviews=[{"label": "A", "scores": {"Risk": 2, "Price": 9}}])
     with pytest.raises(ValueError):
         normalize_critique(raw, ["A"], ["Cost", "Risk"])
-    renamed = CritiqueSet(reviews=[{"label": "A", "scores": {"Стоимость": 7, "Риск": 3}}])
-    assert normalize_critique(renamed, ["A"], ["Cost", "Risk"]).reviews[0].scores == {"Cost": 7, "Risk": 3}
+    # переведённые названия по порядку не сопоставляются: «Риск, Стоимость» стали бы «Cost, Risk» наоборот
+    # (аудит 13.12, №12) — модель повторит ответ с точными названиями
+    for scores in ({"Стоимость": 7, "Риск": 3}, {"Риск": 2, "Стоимость": 9}):
+        with pytest.raises(ValueError, match="без перевода"):
+            normalize_critique(CritiqueSet(reviews=[{"label": "A", "scores": scores}]), ["A"], ["Cost", "Risk"])
+    loose = CritiqueSet(reviews=[{"label": "A", "scores": {"risk.": 3, " COST ": 7}}])
+    assert normalize_critique(loose, ["A"], ["Cost", "Risk"]).reviews[0].scores == {"Cost": 7, "Risk": 3}
 
 
 def test_cached_exact_answer_is_revalidated():
