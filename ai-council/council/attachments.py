@@ -11,6 +11,8 @@ import csv
 import io
 import json
 import re
+import time
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,16 @@ MAX_FILES = 10
 MAX_FILE_BYTES = 20 * 1024 * 1024        # как у Telegram Bot API
 MAX_DOC_CHARS = 60_000                    # на один документ
 MAX_TOTAL_DOC_CHARS = 150_000             # на все документы запроса
+# Тяжёлые файлы Office (аудит, А-01…А-03): .docx и .xlsx — это zip-архивы; 1 МБ сжатого текста может
+# распаковаться в гигабайты и съесть память сервера, а пустая таблица с заявленным размером A1:XFD1048576 —
+# разбираться минутами. Распакованный размер проверяется до разбора, таблица читается с пределами.
+DOCX_MAX_UNPACKED = 50 * 1024 * 1024     # Word: весь архив в распакованном виде
+XLSX_MAX_UNPACKED = 300 * 1024 * 1024    # Excel: листы читаются потоком, поэтому предел выше…
+XLSX_MAX_PART = 50 * 1024 * 1024         # …но общие части (строки, стили) грузятся в память целиком
+ZIP_MAX_ENTRIES = 10_000
+XLSX_MAX_ROWS = 2000                     # непустых строк на лист
+XLSX_MAX_CELLS = 3_000_000               # просмотренных ячеек на файл, вместе с пустыми
+XLSX_MAX_SECONDS = 20.0                  # на разбор одной таблицы
 IMAGE_MAX_SIDE = 1600                     # пикселей по длинной стороне
 IMAGE_TOKENS = 1100                       # грубая оценка «стоимости» одной картинки в токенах
 
@@ -131,9 +143,32 @@ def _pdf_text(data: bytes) -> tuple[str, int]:
         raise AttachmentError(f"не удалось прочитать PDF: {e.__class__.__name__}") from e
 
 
+def _check_unpacked(data: bytes, limit: int, *, part_limit: int = 0, streamed: str = "") -> None:
+    """Проверяет архив Office до разбора (zip-бомба). Объявленные размеры частей можно не перепроверять:
+    zipfile не отдаёт больше объявленного, а подделка ломает контрольную сумму — разбор тогда упадёт сам.
+    Не zip — молча: понятное сообщение даст сам разбор."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError):
+        return
+    if len(infos) > ZIP_MAX_ENTRIES:
+        raise AttachmentError(f"в файле слишком много частей ({len(infos)}) — вероятно, он повреждён")
+    total = sum(i.file_size for i in infos)
+    big = next((i for i in infos if part_limit and i.file_size > part_limit
+                and not (streamed and i.filename.startswith(streamed))), None)
+    if total > limit or big is not None:
+        size = big.file_size if big is not None else total
+        cap = part_limit if big is not None else limit
+        raise AttachmentError(f"файл слишком большой в распакованном виде ({human_size(size)}, можно до "
+                              f"{cap // 1024 // 1024} МБ) — вероятно, он повреждён или это «zip-бомба». "
+                              "Сохраните его заново или приложите частями")
+
+
 def _docx_text(data: bytes) -> str:
     from docx import Document
 
+    _check_unpacked(data, DOCX_MAX_UNPACKED)
     try:
         doc = Document(io.BytesIO(data))
     except Exception as e:  # noqa: BLE001
@@ -167,9 +202,14 @@ def _docx_text(data: bytes) -> str:
 
 def _xlsx_text(data: bytes, att: Attachment | None = None) -> str:
     """Значения ячеек; у формулы без сохранённого значения (файл собран программой, а не сохранён в Excel) —
-    сама формула с пометкой, а не пустая ячейка (аудит 10.12: «=A2*B2» молча исчезал)."""
+    сама формула с пометкой, а не пустая ячейка (аудит 10.12: «=A2*B2» молча исчезал).
+
+    Ширина берётся по реально заполненным ячейкам, а не по размеру, записанному в файле (аудит, А-01/А-02:
+    объявленный A1:XFD1048576 давал тысячи пустых «| |» и минуты разбора). Пределы — строки, ячейки, время;
+    если таблица прочитана не целиком, это сказано в предупреждении."""
     from openpyxl import load_workbook
 
+    _check_unpacked(data, XLSX_MAX_UNPACKED, part_limit=XLSX_MAX_PART, streamed="xl/worksheets/")
     try:
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         wf = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
@@ -177,36 +217,67 @@ def _xlsx_text(data: bytes, att: Attachment | None = None) -> str:
         raise AttachmentError("не удалось прочитать таблицу Excel (нужен .xlsx)") from e
     parts = []
     no_value = 0
-    cut = False
-    for ws, wsf in zip(wb.worksheets, wf.worksheets):
-        rows = []
-        for row, rowf in zip(ws.iter_rows(values_only=True), wsf.iter_rows(values_only=True)):
-            vals = []
-            for i, v in enumerate(row or ()):
-                f = rowf[i] if rowf and i < len(rowf) else None
-                if v is None and isinstance(f, str) and f.startswith("="):
-                    no_value += 1
-                    v = f"{f} (значение не сохранено)"
-                vals.append(v)
-            if all(v is None or str(v).strip() == "" for v in vals):
-                continue
-            rows.append(" | ".join("" if v is None else str(v).replace("\n", " ") for v in vals))
-            if len(rows) >= 2000:
-                rows.append("… (строки дальше не показаны)")
-                cut = True
+    cut_rows: list[str] = []      # листы, где показаны не все строки
+    stop = ""                     # почему разбор остановлен совсем
+    seen = 0                      # просмотрено ячеек, вместе с пустыми
+    deadline = time.monotonic() + XLSX_MAX_SECONDS
+    try:
+        for ws, wsf in zip(wb.worksheets, wf.worksheets):
+            if stop:
                 break
-        if rows:
-            parts.append(f"[лист «{ws.title}»]\n" + "\n".join(rows))
-    wb.close()
-    wf.close()
+            for sheet in (ws, wsf):
+                reset = getattr(sheet, "reset_dimensions", None)
+                if reset is not None:
+                    reset()
+            rows: list[dict[int, Any]] = []   # только непустые ячейки: номер столбца → значение
+            used: set[int] = set()
+            for n, (row, rowf) in enumerate(zip(ws.iter_rows(values_only=True), wsf.iter_rows(values_only=True))):
+                if n % 256 == 0 and time.monotonic() > deadline:
+                    stop = f"разбор занял больше {XLSX_MAX_SECONDS:.0f} с"
+                    break
+                if not row and not rowf:
+                    continue
+                seen += max(len(row or ()), len(rowf or ()))
+                if seen > XLSX_MAX_CELLS:
+                    stop = f"в таблице больше {XLSX_MAX_CELLS:,} ячеек".replace(",", " ")
+                    break
+                vals: dict[int, Any] = {}
+                for i, v in enumerate(row or ()):
+                    f = rowf[i] if rowf and i < len(rowf) else None
+                    if v is None and isinstance(f, str) and f.startswith("="):
+                        no_value += 1
+                        v = f"{f} (значение не сохранено)"
+                    if v is not None and str(v).strip() != "":
+                        vals[i] = v
+                if not vals:
+                    continue
+                rows.append(vals)
+                used.update(vals)
+                if len(rows) >= XLSX_MAX_ROWS:
+                    cut_rows.append(ws.title)
+                    break
+            if rows:
+                cols = sorted(used)
+                lines = [" | ".join("" if (v := r.get(c)) is None else str(v).replace("\n", " ") for c in cols)
+                         for r in rows]
+                if ws.title in cut_rows:
+                    lines.append("… (строки дальше не показаны)")
+                parts.append(f"[лист «{ws.title}»]\n" + "\n".join(lines))
+    finally:
+        wb.close()
+        wf.close()
     if att is not None:
-        att.truncated = att.truncated or cut
         notes = []
         if no_value:
             notes.append(f"у {no_value} формул нет сохранённого значения — показаны сами формулы "
                          "(откройте файл в Excel и сохраните, чтобы значения посчитались)")
-        if cut:
-            notes.append("показаны первые 2000 строк листа")
+        if cut_rows:
+            att.truncated = True
+            notes.append(f"показаны первые {XLSX_MAX_ROWS} строк листа")
+        if stop:
+            att.truncated = True
+            notes.append(f"таблица прочитана не целиком: {stop} — показано то, что успели прочитать. "
+                         "Удалите лишние листы и пустые строки или приложите нужную часть")
         att.warning = "; ".join(x for x in [att.warning, *notes] if x)
     return "\n\n".join(parts)
 

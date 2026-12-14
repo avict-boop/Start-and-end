@@ -276,7 +276,22 @@ function markScroll(el) {
 function markAll() { document.querySelectorAll(".tbl").forEach(markScroll); }
 document.addEventListener("scroll", (e) => { if (e.target.classList && e.target.classList.contains("tbl")) markScroll(e.target); }, true);
 window.addEventListener("resize", markAll); markAll();
+document.querySelectorAll("[data-print]").forEach((b) => b.addEventListener("click", () => window.print()));
 </script>"""
+
+
+def _report_csp() -> str:
+    """Content-Security-Policy отчёта в браузере (аудит A-05): вторая защита после экранирования — выполняется только
+    свой скрипт (по хешу), картинки и шрифты — встроенные или с самого сайта, внешние загрузки запрещены."""
+    import base64
+    import hashlib
+    code = SCROLL_HINT[len("<script>"):-len("</script>")]
+    digest = base64.b64encode(hashlib.sha256(code.encode("utf-8")).digest()).decode("ascii")
+    return ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; "
+            f"script-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+
+
+REPORT_CSP = _report_csp()
 
 KIND = {"full": "Отчёт о заседании", "summary": "Итог заседания", "decision": "Решение совета"}
 DECISION_TITLE = "Решение совета"

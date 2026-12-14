@@ -425,6 +425,10 @@ class ModelCatalog:
         try:
             models = await client.list_models()
         except Exception as e:  # noqa: BLE001 — проверка необязательна
+            if self._models is not None:  # сбой загрузки — прежний список ещё годен (аудит E-01), снова — через минуту
+                logging.getLogger("council").warning("не удалось обновить список моделей (%r) — беру прежний", e)
+                self._ts = time.time() - self.ttl + 60
+                return self._models
             logging.getLogger("council").warning("не удалось получить список моделей: %r", e)
             return None
         finally:
@@ -473,6 +477,7 @@ def learn_lengths(runs_dir: str | Any, limit: int = 30, *, compact: bool = False
         return hit[1]
     per_stage: dict[str, list[float]] = {}
     by_model: dict[str, dict[str, int]] = {}
+    cost_max: dict[str, float] = {}  # самый дорогой запрос каждого этапа — резерв, когда цены модели нет (E-01)
     recent = []
     used = 0
     for p in files:
@@ -488,6 +493,8 @@ def learn_lengths(runs_dir: str | Any, limit: int = 30, *, compact: bool = False
         for e in tr:
             if e.get("model"):
                 model_of[e.get("member", "")] = str(e["model"])
+            if isinstance(e.get("cost"), (int, float)) and e.get("stage"):
+                cost_max[e["stage"]] = max(cost_max.get(e["stage"], 0.0), float(e["cost"]))
             g = groups.setdefault((e.get("member", ""), e.get("stage", "")), {"out": 0.0, "ok": 0, "labels": 0})
             toks = e.get("tokens") or [0, 0]
             g["out"] += float(toks[1] if len(toks) > 1 else 0)
@@ -513,6 +520,7 @@ def learn_lengths(runs_dir: str | Any, limit: int = 30, *, compact: bool = False
     out["sessions"] = used
     out["recent"] = recent
     out["by_model"] = by_model
+    out["cost_max"] = cost_max
     _LEARN_CACHE[key] = (stamp, out)
     return out
 

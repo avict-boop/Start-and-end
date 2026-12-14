@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 
+from .safefile import write_in_place
 from .config import (AdvisorConfig, BrandingConfig, CouncilConfig, FactCheckConfig, MemberConfig, ResearchConfig,
                      SelectionConfig, FetchConfig)
 
@@ -142,8 +143,12 @@ def save(path: Path, data: dict[str, Any], *, backups: Path | None = None) -> Co
     path = Path(path)
     yaml = _yaml()
     text = path.read_text(encoding="utf-8")
-    doc = yaml.load(text) or CommentedMap()
-    base = CouncilConfig.model_validate(_plain(doc))
+    try:
+        doc = yaml.load(text) or CommentedMap()
+        base = CouncilConfig.model_validate(_plain(doc))
+    except Exception as e:  # noqa: BLE001 — повреждённый файл (аудит F-01): не дописывать в него, а вернуть копию
+        raise SettingsError(f"{path.name} сейчас повреждён — сначала верните резервную копию "
+                            "(«Настройки → Программа → Резервные копии настроек»)") from e
     cfg = validate(data, base)
     apply(doc, cfg)
     out = io.StringIO()
@@ -160,17 +165,21 @@ def save(path: Path, data: dict[str, Any], *, backups: Path | None = None) -> Co
             raise SettingsError(
                 "нет прав на запись в папку данных (runs). На сервере выполните: cd /opt/ai-council/ai-council && "
                 "docker compose exec -u root bot chown -R 1000:1000 /app/runs") from e
+    write_config_text(path, new_text, text)
+    return cfg
+
+
+def write_config_text(path: Path, new_text: str, old_text: str | None) -> None:
+    """Запись config.yaml поверх (не через переименование: файл подключён в контейнер отдельным томом) — с проверкой
+    места, сверкой записанного и возвратом прежнего текста при сбое (аудит F-01)."""
     try:
-        # запись поверх (не через переименование): файл подключён в контейнер отдельным томом
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+        write_in_place(path, new_text, old_text)
     except PermissionError as e:
         raise SettingsError(
             "нет прав на запись config.yaml. На сервере один раз выполните: "
             "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install") from e
     except OSError as e:
         raise SettingsError(f"не удалось записать config.yaml: {e}") from e
-    return cfg
 
 
 def _plain(x: Any) -> Any:

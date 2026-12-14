@@ -209,6 +209,16 @@ class Council:
         self._in_flight = 0      # запросы к моделям, отправленные и ещё не вернувшиеся (резерв бюджета)
         self._reserved = 0.0     # оценка их цены
         self.pricing = pricing or {}  # модель -> estimate.Price (каталог OpenRouter): резерв по конкретному запросу
+        # каталог цен ожидался (настоящие модели), но цены модели в нём нет — резерв по прошлым запросам (аудит E-01)
+        self._pricing_expected = pricing is not None
+        self._price_warned = False
+        self._stage_cost_hist = {k: float(v) for k, v in ((stage_out or {}).get("cost_max") or {}).items()
+                                 if isinstance(v, (int, float)) and v > 0}  # самый дорогой запрос этапа в прошлом
+        self._stage_cost_max: dict[str, float] = {}  # самый дорогой запрос этапа в этом заседании
+        self._max_request_cost = 0.0
+        # оборванные ответы, цену которых поставщик не сообщил: в лимит идёт их оценка, а не ноль (аудит E-02)
+        self._unknown_est = 0.0
+        self._format_failed: set[str] = set()  # участники, не справившиеся с форматом (аудит B-03)
         # сколько токенов модели обычно пишут на этапе (по прошлым заседаниям) — резерв выхода без перестраховки
         self.stage_out = {k: v for k, v in (stage_out or {}).items() if isinstance(v, (int, float))}
         # сколько каждая модель писала на длинных этапах в прошлых заседаниях; и её потолок по каталогу
@@ -292,6 +302,19 @@ class Council:
     @property
     def total_cost(self) -> float:
         return sum(s.cost for s in self.stats.values())
+
+    @property
+    def _spent(self) -> float:
+        """Потрачено — для лимита бюджета: с оценкой ответов, цену которых поставщик не сообщил (аудит E-02)."""
+        return self.total_cost + self._unknown_est
+
+    def _note_cost(self, stage: str, cost: float, unknown: int, est: Callable[[], float]) -> None:
+        """Цена запроса — в историю этапа (резерв без каталога цен), неизвестная цена — оценкой в лимит."""
+        if cost > 0:
+            self._stage_cost_max[stage] = max(self._stage_cost_max.get(stage, 0.0), cost)
+            self._max_request_cost = max(self._max_request_cost, cost)
+        if unknown:
+            self._unknown_est += max(est(), 0.0) * unknown
 
     QUIET_EVENTS = {"call", "cost"}  # их пишет _call и учёт расходов — в журнал по-своему
 
@@ -532,6 +555,9 @@ class Council:
                          call_n: int = 0, max_tokens_override: int | None = None, web_fetch: int = 0,
                          call_id: str = "") -> T:
         """call_id — отпечаток запроса (первые 16 знаков ключа журнала): в стенограмму, «хеш входа» обращения."""
+        # участник уже не справился с форматом на прежнем этапе — дальше один запрос без исправлений (аудит B-03:
+        # такой участник получал по 3 платных запроса на каждом этапе); итог председателя — со всеми попытками
+        retries = 0 if member.name in self._format_failed and stage != "verdict" else self.cfg.json_retries
         max_tokens = max_tokens_override or member.max_tokens or self.cfg.max_tokens
         if stage in ("proposal", "revision", "verdict") and not member.max_tokens:
             max_tokens = self.learned_limit(member, stage, max_tokens)
@@ -571,9 +597,9 @@ class Council:
         attempt = 0          # попытки получить корректный ответ (исправление формата, ссылки на файлы)
         continuations = 0    # продолжения длинного ответа, упёршегося в лимит (попытками не считаются)
         acc = ""             # уже полученная часть ответа, который продолжается
-        while attempt <= self.cfg.json_retries:
+        while attempt <= retries:
             sent = time.monotonic()  # длительность попытки: от отправки до ответа (в стенограмму)
-            if self.total_cost >= self.budget:
+            if self._spent >= self.budget:
                 log.warning("%sбюджет $%g исчерпан (потрачено $%.4f) — пауза", self._tag, self.budget, self.total_cost)
                 raise BudgetExceeded(
                     f"достигнут лимит бюджета ${self.budget:g} (потрачено ${self.total_cost:.4f})"
@@ -582,27 +608,27 @@ class Council:
             await self._check_key(cost_est)
             log.debug("%sрезерв: %s · %s — этот запрос ≈$%.4f, в работе ≈$%.4f (%d), потрачено $%.4f из $%g",
                       self._tag, name, stage, cost_est, self._reserved, self._in_flight, self.total_cost, self.budget)
-            if self.cfg.budget_reserve and self.total_cost + self._reserved + cost_est >= self.budget:
+            if self.cfg.budget_reserve and self._spent + self._reserved + cost_est >= self.budget:
                 log.warning("%sрезерв бюджета: %s · %s не помещается (≈$%.4f) — пауза", self._tag, name, stage, cost_est)
                 raise BudgetExceeded(
                     f"бюджет ${self.budget:g} будет превышен: потрачено ${self.total_cost:.4f}, запросы в работе "
                     f"({self._in_flight}) — около ${self._reserved:.2f}, этот запрос — около ${cost_est:.2f}. Пауза, "
                     f"чтобы не превысить лимит; поднимите бюджет примерно до "
-                    f"${self.total_cost + self._reserved + cost_est + 0.5:.2f} и продолжите")
+                    f"${self._spent + self._reserved + cost_est + 0.5:.2f} и продолжите")
             if self._sem.locked():
                 self._call(name, stage, "queued", started, detail="ждёт свободного слота")
             try:
                 async with self._sem:
                     # пока запрос ждал свободного слота, другие могли занять остаток бюджета: проверяем ещё раз —
                     # уже с их резервом (аудит F01: три запроса по $0,40 при лимите $1 уходили все)
-                    if self.cfg.budget_reserve and self.total_cost + self._reserved + cost_est >= self.budget:
+                    if self.cfg.budget_reserve and self._spent + self._reserved + cost_est >= self.budget:
                         log.warning("%sрезерв бюджета после очереди: %s · %s не помещается (≈$%.4f) — пауза",
                                     self._tag, name, stage, cost_est)
                         raise BudgetExceeded(
                             f"бюджет ${self.budget:g} будет превышен: потрачено ${self.total_cost:.4f}, запросы в работе "
                             f"({self._in_flight}) — около ${self._reserved:.2f}, этот запрос — около ${cost_est:.2f}. "
                             f"Пауза, чтобы не превысить лимит; поднимите бюджет примерно до "
-                            f"${self.total_cost + self._reserved + cost_est + 0.5:.2f} и продолжите")
+                            f"${self._spent + self._reserved + cost_est + 0.5:.2f} и продолжите")
                     # у границы бюджета запросы идут по два: меньше запросов «в полёте» — меньше превышение лимита
                     async with self._budget_gate(name, stage, started):
                         extra: dict[str, Any] = ({"web_search": True, "web_tools": self.cfg.web_tools,
@@ -625,7 +651,7 @@ class Council:
                             """Повтор внутри клиента — тоже платная отправка: помещается ли ещё одна попытка в лимит
                             (резерв этого запроса уже в _reserved и есть цена следующей попытки; аудит 13.12, T1)."""
                             nxt = est or spent_cost / max(1, attempts)
-                            return self.total_cost + spent_cost + max(0.0, self._reserved - est) + nxt <= self.budget
+                            return self._spent + spent_cost + max(0.0, self._reserved - est) + nxt <= self.budget
                         extra["can_retry"] = can_retry
                         log.info("%s→ %s [%s] · %s#%d · попытка %d%s: вход ≈%d зн., предел %s, t=%s, рассуждения %s%s%s%s",
                                  self._tag, name, member.model, stage, call_n, attempt + 1,
@@ -636,14 +662,14 @@ class Council:
                                  " · JSON" if extra.get("json_mode") else "")
                         # резерв ставится сразу за проверкой, без ожиданий между ними: очередь «по два» у границы
                         # бюджета могла отпустить запрос, когда остаток уже заняли другие (аудит 10.12)
-                        if self.cfg.budget_reserve and self.total_cost + self._reserved + cost_est > self.budget:
+                        if self.cfg.budget_reserve and self._spent + self._reserved + cost_est > self.budget:
                             log.warning("%sрезерв бюджета перед отправкой: %s · %s не помещается (≈$%.4f) — пауза",
                                         self._tag, name, stage, cost_est)
                             raise BudgetExceeded(
                                 f"бюджет ${self.budget:g} будет превышен: потрачено ${self.total_cost:.4f}, запросы в "
                                 f"работе ({self._in_flight}) — около ${self._reserved:.2f}, этот запрос — около "
                                 f"${cost_est:.2f}. Пауза, чтобы не превысить лимит; поднимите бюджет примерно до "
-                                f"${self.total_cost + self._reserved + cost_est + 0.5:.2f} и продолжите")
+                                f"${self._spent + self._reserved + cost_est + 0.5:.2f} и продолжите")
                         self._in_flight += 1
                         self._reserved += cost_est
                         if self.shared:
@@ -661,6 +687,9 @@ class Council:
             except ProviderError as e:
                 if e.spent is not None:  # неудачные попытки тоже стоят денег
                     self._account(member, e.spent)
+                    self._note_cost(stage, e.spent.cost, getattr(e.spent, "cost_unknown", 0) or 0,
+                                    lambda: cost_est or self._call_estimate(member, messages, max_tokens, web_search,
+                                                                            stage))
                     if e.spent.cost or e.spent.prompt_tokens:  # и видны в расходах по этапам как повторы
                         self.transcript.append({"stage": stage, "member": member.name, "model": member.model,
                                                 "requested": member.model, "attempt": attempt + 1, "call": call_n,
@@ -676,9 +705,11 @@ class Council:
                 if isinstance(e, RetryBudgetStop):  # не хватило лимита на повтор — пауза, как у любого запроса
                     raise BudgetExceeded(
                         f"бюджет ${self.budget:g}: {e}. Пауза, чтобы не превысить лимит; поднимите бюджет примерно до "
-                        f"${self.total_cost + self._reserved + 0.5:.2f} и продолжите") from e
+                        f"${self._spent + self._reserved + 0.5:.2f} и продолжите") from e
                 raise
             self._account(member, comp)
+            self._note_cost(stage, comp.cost, getattr(comp, "cost_unknown", 0) or 0,
+                            lambda: cost_est or self._call_estimate(member, messages, max_tokens, web_search, stage))
             log.info("%s← %s · %s: %s, вход %d (кэш %d), выход %d (рассужд. %d), $%.5f, %.1f с, finish=%s, %d зн., модель %s, "
                      "поставщик %s (выбор: %s)%s", self._tag, name, stage, comp.gen_id or "без номера", comp.prompt_tokens,
                      comp.cached_tokens, comp.completion_tokens, comp.reasoning_tokens, comp.cost,
@@ -719,7 +750,7 @@ class Council:
                 if check:
                     obj = check(obj)
                 refs = refs_in(obj.model_dump()) if stage in self.FILE_STAGES else []
-                if refs and attempt < self.cfg.json_retries:
+                if refs and attempt < retries:
                     # модель «положила» результат в несуществующий файл — просим вставить содержимое в ответ
                     raise FileRefError(FIX_MESSAGE.format(refs="; ".join(refs)))
                 if refs:  # попытки кончились — принимаем, но отмечаем: часть содержимого может отсутствовать
@@ -786,7 +817,8 @@ class Council:
                 acc = ""
                 if truncated:
                     error = f"ответ обрезан на лимите {max_tokens} токенов даже после продолжений ({error})"
-                    max_tokens = min(max_tokens * 2, self.cfg.max_tokens_cap)
+                    # потолок повторов — не ниже уже заданного лимита: иначе «удвоение» понижало его (аудит G-01)
+                    max_tokens = min(max_tokens * 2, max(self.cfg.max_tokens_cap, max_tokens))
                     messages = list(base_messages) + [{"role": "user", "content": prompts.shorter_answer()}]
                     hint = "ответ слишком длинный даже после продолжений — прошу уложиться короче"
                 else:
@@ -796,7 +828,7 @@ class Council:
                     ]
                     continuations = 0  # исправленный ответ пишется заново — ему снова можно продолжаться
                     hint = f"ответ не в нужном формате ({error[:120]}) — прошу модель исправить"
-                if attempt < self.cfg.json_retries:
+                if attempt < retries:
                     self._call(name, stage, "retry", started, detail=hint)
                 attempt += 1
                 continue
@@ -819,7 +851,12 @@ class Council:
             return obj
         self._call(name, stage, "failed", started, detail=f"некорректный ответ: {error}"[:300])
         self._thought(name, stage, call_n, None)
-        raise InvalidResponse(f"{member.name}: некорректный ответ после {self.cfg.json_retries + 1} попыток: {error}")
+        if member.name not in self._format_failed and stage not in ("verdict", "describe"):
+            self._format_failed.add(member.name)
+            log.warning("%s%s не справился с форматом на этапе %s — на следующих этапах один запрос", self._tag,
+                        member.name, stage)
+        raise InvalidResponse(f"{member.name}: некорректный ответ после {retries + 1} попыт"
+                              f"{'ки' if retries == 0 else 'ок'}: {error}")
 
     MAX_CONTINUATIONS = 4  # сколько раз можно попросить продолжить длинный ответ
     JUDGE_STAGES = {"framing", "critique", "vote", "verdict"}  # здесь — judge_temperature
@@ -877,7 +914,7 @@ class Council:
         fetch = 0.01 * (self.cfg.fact_check.fetch_pages if stage in ("arbitration", "recheck") else 0)
         price = self.pricing.get(member.model)
         if price is None:
-            return self.total_cost / self._requests_done if self._requests_done else 0.0
+            return self._unpriced_estimate(member, stage)
         limit = max_tokens or member.max_tokens or self.cfg.max_tokens or 4000
         hist = self.stage_out.get(stage)
         if hist:  # по прошлым заседаниям: обычная длина ответа на этапе с запасом (критика — на все варианты сразу)
@@ -892,6 +929,21 @@ class Council:
         search = (max(self.SEARCH_RESERVE_USD, 0.004 * uses * self.cfg.search_results) if web else 0.0)
         return (chars / self.CHARS_PER_TOKEN * price.prompt * steps + out * price.completion + price.request
                 + search + fetch)
+
+    def _unpriced_estimate(self, member: MemberConfig, stage: str) -> float:
+        """Цены модели нет (каталог не загрузился или модели в нём нет): не средняя цена прошлых запросов — итог
+        председателя в разы дороже среднего, и лимит его не останавливал (аудит E-01), — а самый дорогой запрос
+        этого этапа (в прошлых заседаниях или в этом); нет такого — вдвое дороже самого дорогого запроса заседания."""
+        if self._pricing_expected and not self._price_warned:
+            self._price_warned = True
+            log.warning("%sцены модели %s нет в каталоге — резерв бюджета по прошлым запросам", self._tag, member.model)
+            self._emit("warning", stage=stage, member=member.name,
+                       text="цены неизвестны (каталог моделей OpenRouter недоступен или модели в нём нет) — резерв "
+                            "считается по прошлым запросам, лимит может быть превышен")
+        seen = [x for x in (self._stage_cost_hist.get(stage), self._stage_cost_max.get(stage)) if x]
+        if seen:
+            return max(seen)
+        return 2 * self._max_request_cost
 
     def _docs_text(self) -> dict[str, str]:
         """Текст документов пользователя и описания картинок по файлам — для сверки цитат «из документов»."""
@@ -1138,6 +1190,26 @@ class Council:
         return runlog.build(cfg=self.cfg, inputs_now=self.inputs, journal=self.journal, transcript=self.transcript,
                             replayed=self.replayed, input_changes=self.input_changes, finish=fin)
 
+    def _setup_warnings(self, mode: str) -> None:
+        """Состав совета, который портит итог или расход (аудит G-02, G-04, B-05). Заседание не останавливается —
+        предупреждение видно в ленте, в отчёте и в боте."""
+        members = self.cfg.active_members
+        if mode == "selection":
+            return
+        if self.cfg.devil_advocate and self.cfg.devil_advocate == self.cfg.chair:
+            self._emit("warning", stage="setup", member=self.cfg.chair,
+                       text=f"председатель {self.cfg.chair} — он же адвокат дьявола: пишет нарочно спорный вариант и "
+                            "сам подводит итог. Назначьте адвокатом другого участника (Настройки → Участники)")
+        web = [m.name for m in members if m.web_search]
+        if len(members) > 2 and len(web) == len(members):
+            self._emit("warning", stage="setup", member="",
+                       text=f"поиск в интернете включён у всех участников ({len(web)}) — каждый поиск оплачивается "
+                            "отдельно, расход заметно выше; обычно хватает одного-двух участников с поиском")
+        if len(members) == 2 and mode in ("debate", "quick", "creative", "research"):
+            self._emit("warning", stage="setup", member="",
+                       text="в совете 2 участника — каждый голосует только за чужой вариант, поэтому итог будет "
+                            "«Предварительным». Для окончательного итога включите 3 участников или больше")
+
     def _check_inputs(self, fp: dict[str, Any]) -> None:
         """Совместимость с прошлым запуском: входные данные изменились — прежние ответы по номеру обращения не
         подставляются (годится только точно совпавший запрос). Запуск — в журнал прогона."""
@@ -1189,6 +1261,7 @@ class Council:
         if mode == "evaluate" and not options:
             raise CouncilError("для режима evaluate нужны варианты (--option или --options-file)")
         rounds = self.cfg.debate_rounds if rounds is None else rounds
+        self._setup_warnings(mode)
         started = datetime.now(timezone.utc).isoformat(timespec="seconds")
         t0 = time.monotonic()
         members = self.cfg.active_members

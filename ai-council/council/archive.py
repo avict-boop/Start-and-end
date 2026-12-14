@@ -81,6 +81,30 @@ def key_of(stem: str) -> str:
     return hashlib.sha1(stem.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 
 
+class SessionDamaged(ValueError):
+    """Файл заседания в архиве повреждён (аудит F-03): вместо ошибки 500 — понятное сообщение."""
+
+    def __str__(self) -> str:
+        return f"Файл заседания повреждён: {super().__str__()}. Отчёт и повтор недоступны; само заседание " \
+               "можно удалить из архива."
+
+
+_SECTIONS = ("verdict", "stats", "proposals", "votes", "critiques", "revisions", "costs", "decision")
+
+
+def check_session(data: Any) -> None:
+    """Основные поля на месте и нужного вида — иначе отчёт падает в середине вёрстки."""
+    if not isinstance(data, dict):
+        raise SessionDamaged("вместо заседания — данные другого вида")
+    if not isinstance(data.get("question"), str):
+        raise SessionDamaged("нет текста вопроса")
+    if "verdict" not in data:
+        raise SessionDamaged("нет итога")
+    bad = [k for k in _SECTIONS if data.get(k) is not None and not isinstance(data[k], (dict, list))]
+    if bad:
+        raise SessionDamaged("неверные поля: " + ", ".join(bad))
+
+
 class Archive:
     def __init__(self, runs_dir: str | Path, isolate: bool = False) -> None:
         """isolate=True — отчёты собираются в отдельном процессе (сайт и бот): тяжёлая вёрстка PDF
@@ -106,7 +130,12 @@ class Archive:
         p = self.path(stem, "json")
         if not p.is_file():
             raise KeyError(stem)
-        return json.loads(p.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except ValueError as e:
+            raise SessionDamaged(f"файл обрезан или испорчен ({e.__class__.__name__}: {str(e)[:120]})") from e
+        check_session(data)
+        return data
 
     def view(self, stem: str) -> View:
         return View(self.load(stem), stem, files_dir=self.files_dir(stem))
@@ -253,6 +282,7 @@ class Archive:
         target = self.path(stem, fmt)
         if self._fresh(stem, fmt):
             return target
+        self.load(stem)  # повреждённый файл — понятная ошибка SessionDamaged, а не сбой вёрстки (аудит F-03)
         flag = self.dir / f"{URGENT}{os.getpid()}-{threading.get_ident()}"
         try:
             flag.touch()

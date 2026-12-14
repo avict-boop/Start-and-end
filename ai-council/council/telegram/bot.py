@@ -19,7 +19,8 @@ from typing import Any
 
 from .. import series as SR
 from ..client import LLMClient, OpenRouterClient, ProviderError
-from ..config import CouncilConfig, OverrideError, load_config, with_overrides
+from ..config import CouncilConfig, OverrideError, config_problem, load_config, with_overrides
+from ..safefile import write_atomic
 from ..estimate import max_out_map, ModelCatalog, estimate, learn_lengths, parse_pricing, similar_actual, unknown_models, vision_map
 from ..mock import MockClient
 from ..archive import MIME, Archive, all_reports, available_formats, download_name, key_of
@@ -362,7 +363,11 @@ class CouncilBot:
     # ------------------------------------------------------------ инфраструктура
 
     def base_config(self) -> CouncilConfig:
-        cfg = load_config(self.config_path)
+        cfg = load_config(self.config_path, fallback=True)  # повреждённый config.yaml — на последних исправных
+        problem = config_problem(self.config_path)
+        if problem and problem != getattr(self, "_cfg_problem", None):
+            log.error("%s", problem)
+        self._cfg_problem = problem
         set_brand(cfg.branding, self.config_path.parent)
         from ..links import configure as configure_fetch
         configure_fetch(cfg.fetch)  # как читать страницы и сканы
@@ -379,7 +384,8 @@ class CouncilBot:
         try:
             self.runs_dir.mkdir(parents=True, exist_ok=True)
             data = {str(k): asdict(v) for k, v in self.settings.items()}
-            self.settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            # временный файл и переименование (аудит F-04): обрыв записи не сотрёт настройки всех чатов
+            write_atomic(self.settings_path, json.dumps(data, ensure_ascii=False, indent=1))
         except OSError as e:
             log.warning("не удалось сохранить настройки: %s", e)
 

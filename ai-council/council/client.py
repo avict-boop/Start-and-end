@@ -549,7 +549,7 @@ class OpenRouterClient:
                     if empty_runs > 2 or payload.get("reasoning") == REASONING_OFF:
                         raise ProviderError(self._runaway_text(model), spent=spent)
                     if empty_runs == 1:
-                        payload["max_tokens"] = min(max(limit * 2, 4000), self.max_tokens_cap)
+                        payload["max_tokens"] = min(max(limit * 2, 4000), max(self.max_tokens_cap, limit))  # не ниже заданного (G-01)
                         budget = max(1024, payload["max_tokens"] // 2)
                         payload["reasoning"] = {"max_tokens": budget}
                         last_error = (f"пустой ответ: модель израсходовала лимит {limit} токенов на скрытые рассуждения — "

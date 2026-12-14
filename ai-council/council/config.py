@@ -463,10 +463,72 @@ class CouncilConfig(BaseModel):
         raise KeyError(name)
 
 
-def load_config(path: str | Path) -> CouncilConfig:
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+_LAST_GOOD: dict[str, CouncilConfig] = {}  # путь → последний удачно прочитанный конфиг (аудит F-01)
+_PROBLEMS: dict[str, str] = {}  # путь → почему сейчас работаем не на config.yaml
+
+
+def _key(path: str | Path) -> str:
+    return str(Path(path).absolute())
+
+
+def _read_config(path: Path) -> CouncilConfig:
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"файл не читается как YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("ожидались настройки вида «ключ: значение»")
     return CouncilConfig.model_validate(data)
+
+
+def _from_backups(path: Path) -> tuple[CouncilConfig, str] | None:
+    """Самая свежая читаемая резервная копия (runs/config-backups) — когда исправного конфига в памяти нет."""
+    d = path.parent / "runs" / "config-backups"
+    try:
+        items = sorted(d.glob("config-*.yaml"), reverse=True)
+    except OSError:
+        return None
+    for b in items:
+        try:
+            return _read_config(b), b.name
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def config_problem(path: str | Path) -> str | None:
+    """Почему программа сейчас работает не на config.yaml, а на последних исправных настройках (для предупреждения)."""
+    return _PROBLEMS.get(_key(path))
+
+
+def load_config(path: str | Path, *, fallback: bool = False) -> CouncilConfig:
+    """Читает config.yaml. С ``fallback`` (сайт, бот) повреждённый файл не останавливает работу: берутся последние
+    исправные настройки — из памяти или из самой свежей резервной копии, — а причина видна в ``config_problem``."""
+    p = Path(path)
+    key = _key(p)
+    try:
+        cfg = _read_config(p)
+    except (OSError, ValueError) as e:
+        if not fallback:
+            raise
+        why = str(e).splitlines()[0][:300]
+        good = _LAST_GOOD.get(key)
+        source = "последние исправные настройки"
+        if good is None:
+            found = _from_backups(p)
+            if found is None:
+                raise
+            good, name = found
+            _LAST_GOOD[key] = good
+            source = f"настройки из резервной копии {name}"
+        _PROBLEMS[key] = (f"{p.name} повреждён или не читается ({why}). Программа работает на {source}. "
+                          "Исправьте файл или верните резервную копию: «Настройки → Программа → "
+                          "Резервные копии настроек».")
+        return good
+    _LAST_GOOD[key] = cfg
+    _PROBLEMS.pop(key, None)
+    return cfg
 
 
 def load_dotenv(path: str | Path = ".env") -> None:

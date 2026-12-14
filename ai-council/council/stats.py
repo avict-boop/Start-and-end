@@ -219,7 +219,7 @@ def _chair_stats(chairs: dict[str, dict[str, Any]], stem: str, d: dict[str, Any]
     a = v.agreement
     if a:
         st["agreement"].append(float(a["tau"]))
-    if str((d.get("verdict") or {}).get("why", "")).startswith(FALLBACK_WHY):
+    if str((d.get("verdict") or {}).get("why", "")).startswith((FALLBACK_WHY, "Ответ председателя не прошёл")):
         st["fallbacks"] += 1  # председатель не ответил — итог по голосованию, это не его решение
         return
     st["decisions"] += 1

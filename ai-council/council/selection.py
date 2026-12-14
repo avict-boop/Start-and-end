@@ -1153,24 +1153,67 @@ def screen_decide(checks: list[ScreenCheck], attrs: list[Attribute]) -> tuple[st
 SCALE = [
     (r"亿", 1e8), (r"万", 1e4), (r"千", 1e3),
     (r"млрд|миллиард\w*|billion|bn\b", 1e9), (r"млн|миллион\w*|million|mln\b|mio\b", 1e6),
-    (r"тыс\.?|тысяч\w*|thousand", 1e3), (r"(?<=\d)\s*k\b", 1e3), (r"(?<=\d)\s*m\b", 1e6), (r"(?<=\d)\s*b\b", 1e9),
+    (r"тыс\.?|тысяч\w*|thousand", 1e3),
 ]
+# «5k», «2M», «3B» — с учётом регистра: «5 m» — скорее метры, а «M»/«B» — миллионы и миллиарды (аудит D-01: раньше
+# суффиксы не срабатывали вовсе — «5k отзывов» читалось как 5)
+SCALE_CASE = [(r"[kK]\b", 1e3), (r"M\b|mn\b", 1e6), (r"B\b", 1e9)]
 NUM = re.compile(r"[-+]?\d[\d\s  ,.'’]*")
+YEAR_AFTER = re.compile(r"\s*(?:г\.|гг?\b|год\w*|years?\b|年)", re.I)
+YEAR_BEFORE = re.compile(r"(?:^|[\s(])(?:в|во|за|с|на|к|по|in|since|by|as\s+of|of)\s*$", re.I)
+
+
+TOKEN = re.compile(r"[-+]?\d[\d,.'’]*")
+
+
+def _grouped(raw: str) -> bool:
+    """Пробелы в числе — разряды («11 000», «242 774,46»): после первой группы (1–3 цифры) — ровно по три цифры.
+    «2023 2000» — два числа, а не 20 232 000."""
+    for item in re.split(r"\s*[,;]\s+", raw.strip()):
+        toks = item.split()
+        if len(toks) > 1 and not (re.fullmatch(r"[-+]?\d{1,3}", toks[0])
+                                  and all(re.fullmatch(r"\d{3}(?:[.,]\d*)?", x) for x in toks[1:])):
+            return False
+    return True
+
+
+def _number_at(t: str, pos: int) -> re.Match | None:
+    m = NUM.search(t, pos)
+    if m and not _grouped(m.group(0)):
+        m = TOKEN.match(t, m.start())
+    return m
+
+
+def _is_year(t: str, m: re.Match) -> bool:
+    """«в 2023 г. 50 т/год» — 2023 тут год, а не значение (аудит D-01): пропускаем, если дальше есть ещё число."""
+    raw = m.group(0).strip()
+    if not re.fullmatch(r"(19|20)\d\d", raw) or not NUM.search(t, m.end()):
+        return False
+    return bool(YEAR_AFTER.match(t, m.end()) or YEAR_BEFORE.search(t[:m.start()])
+                or re.match(r"\s*[:)]", t[m.end():]))
 
 
 @functools.lru_cache(maxsize=65536)
 def parse_number(text: str) -> float | None:
     """Первое число в тексте с учётом множителей: «25亿粒» → 2.5e9, «242 774,46万» → 2.4277446e9,
-    «11 000 т/год» → 11000, «1,9 млрд» → 1.9e9. Диапазон «38–40» → середина. Не нашлось — None."""
+    «11 000 т/год» → 11000, «1,9 млрд» → 1.9e9, «5k» → 5000. Диапазон «38–40» → середина; перечисление
+    «30, 60, 90» — наибольшее; год перед значением («в 2023 г. 50 т») пропускается. Не нашлось — None."""
     t = (text or "").replace(" ", " ").replace(" ", " ")
-    m = NUM.search(t)
+    m = _number_at(t, 0)
+    while m and _is_year(t, m):
+        m = _number_at(t, m.end())
     if not m:
         return None
     raw = m.group(0).strip()
     rng = re.match(r"\s*[-–—~～]\s*(\d[\d\s,.]*)", t[m.end():])
     # «2,428 млрд» — запятая дробная (по-русски с множителем тысячи не пишут); «242,774.46万» — разряды
     ru_scale = re.match(r"\s*(млрд|млн|тыс|миллиард|миллион|тысяч)", t[m.end():].lower())
-    val = _num(raw, decimal_comma=bool(ru_scale))
+    items = [x for x in re.split(r"\s*[,;]\s+", raw) if x.strip(" ,.")]
+    if len(items) > 1:  # «30, 60, 90 шт» — перечисление, а не разряды (было 306 090)
+        vals = [v for v in (_num(x, decimal_comma=bool(ru_scale)) for x in items) if v is not None]
+        val = max(vals) if vals else None
+    else:
+        val = _num(raw, decimal_comma=bool(ru_scale))
     if val is None:
         return None
     end = m.end()
@@ -1179,9 +1222,13 @@ def parse_number(text: str) -> float | None:
         if hi is not None and hi >= val:
             val = (val + hi) / 2
         end += rng.end()
-    tail = t[end:end + 14].lower()
+    raw_tail = t[end:end + 14]
+    tail = raw_tail.lower()
     for pat, mult in SCALE:
         if re.match(r"\s*(" + pat + ")", tail):
+            return val * mult
+    for pat, mult in SCALE_CASE:
+        if re.match(r"\s*(" + pat + ")", raw_tail):
             return val * mult
     return val
 
@@ -1199,6 +1246,8 @@ def _num(raw: str, decimal_comma: bool = False) -> float | None:
             s = s.replace(",", "")
     elif "," in s:
         parts = s.split(",")
+        if len(parts) > 2 and any(len(x) != 3 for x in parts[1:]) and all(x.isdigit() for x in parts):
+            return float(max(int(x) for x in parts))  # «30,60,90» — перечисление, а не разряды
         s = s.replace(",", "") if len(parts) > 2 or (len(parts[-1]) == 3 and len(parts[0]) <= 3 and parts[0] != "0") \
             else s.replace(",", ".")
     elif s.count(".") > 1:
@@ -1290,6 +1339,9 @@ def number_of(cell: dict[str, Any]) -> float | None:
 
 
 YES = re.compile(r"^\s*(да|есть|имеется|yes|true|y\b|有|是|подтвержд|available|certified)", re.I)
+# «Не только своя фабрика, но и…», «Не менее двух фабрик» — это «да», а не «нет» (аудит D-02)
+NOT_ONLY = re.compile(r"^\s*(не\s+только|не\s+менее|не\s+меньше|не\s+лишь|not\s+only|at\s+least|no\s+less\s+than|"
+                      r"no\s+fewer\s+than)\b", re.I)
 NO = re.compile(r"^\s*(нет|отсутств|no\b|false|n\b|无|否|не\s)", re.I)
 # «нет данных», «не найдено», «n/a» — это «неизвестно», а не «нет»
 UNKNOWN = re.compile(r"нет\s+данных|нет\s+сведений|не\s+найден|не\s+указан|не\s+раскрыт|неизвест|не\s+выяснен|"
@@ -1299,7 +1351,7 @@ UNKNOWN = re.compile(r"нет\s+данных|нет\s+сведений|не\s+н
 def parse_bool(text: str) -> bool | None:
     if UNKNOWN.search(text or ""):
         return None
-    if YES.search(text or ""):
+    if YES.search(text or "") or NOT_ONLY.search(text or ""):
         return True
     if NO.search(text or ""):
         return False
@@ -1710,15 +1762,33 @@ RULE_NEG = re.compile(r"(^|\s)(нет|не|без|отсутств\w*|no|not|wit
 RULE_POS = re.compile(r"(^|\s)(да|есть|имеется|является|yes|is|has)(\s|$)", re.I)
 RULE_CMP = re.compile(r"(<=|>=|≤|≥|<|>|не\s+более|не\s+больше|не\s+выше|не\s+менее|не\s+меньше|не\s+ниже|меньше|"
                       r"менее|ниже|больше|более|выше|свыше|at\s+most|at\s+least|less\s+than|more\s+than|below|under|"
-                      r"above|over)\s*(\d[\d\s.,]*(?:\s*[^\s\d.,;]+)?)", re.I)
-CMP_OP = [("<=", r"^(<=|≤|не\s+более|не\s+больше|не\s+выше|at\s+most)"),
-          (">=", r"^(>=|≥|не\s+менее|не\s+меньше|не\s+ниже|at\s+least)"),
+                      r"above|over|up\s+to|до|от|from)\s*(\d[\d\s.,]*(?:\s*[^\s\d.,;]+)?)", re.I)
+# «до 500 т/год» — не больше 500, «от 500» — не меньше (аудит D-03: раньше такие правила не разбирались)
+CMP_OP = [("<=", r"^(<=|≤|не\s+более|не\s+больше|не\s+выше|at\s+most|up\s+to|до)"),
+          (">=", r"^(>=|≥|не\s+менее|не\s+меньше|не\s+ниже|at\s+least|от|from)"),
           ("<", r"^(<|меньше|менее|ниже|less|below|under)"), (">", r"^(>|больше|более|выше|свыше|more|above|over)")]
 
 
 def gate_attrs(attrs: list[Attribute]) -> list[Attribute]:
     """Признаки — обязательные условия: с правилом исключения."""
     return [a for a in attrs if is_knockout(a)]
+
+
+def rule_parsed(a: Attribute) -> bool:
+    """Разбирается ли правило исключения автоматически: у чисел — сравнение с числом («менее 500», «до 500»),
+    у да/нет — направление. Нет — условие у всех будет «неизвестно» (аудит D-03: об этом предупреждаем)."""
+    rule = (a.knockout or "").strip()
+    if a.kind == "number":
+        m = RULE_CMP.search(rule)
+        return bool(m) and parse_number(m.group(2)) is not None
+    if a.kind == "bool":
+        return a.better in ("yes", "no") or bool(RULE_NEG.search(rule) or RULE_POS.search(rule))
+    return True
+
+
+def unparsed_rules(attrs: list[Attribute]) -> list[Attribute]:
+    """Обязательные условия, правило которых программа не разобрала."""
+    return [a for a in gate_attrs(attrs) if not rule_parsed(a)]
 
 
 def knockout_hit(a: Attribute, cell: dict[str, Any] | None) -> bool | None:

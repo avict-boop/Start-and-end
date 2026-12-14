@@ -134,8 +134,65 @@ def classify_code(code: int) -> str:
 
 
 def _bad_ip(ip: str) -> bool:
-    a = ipaddress.ip_address(ip)
-    return a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
+    """Не публичный адрес. «not is_global», а не перечень «частных» сетей (аудит A-04): 100.64.0.0/10 (у части
+    облаков там служебные адреса), адреса для документации и прочие особые сети тоже внутренние."""
+    a = ipaddress.ip_address(str(ip).split("%", 1)[0])
+    if a.version == 6 and a.ipv4_mapped:  # ::ffff:127.0.0.1 — тот же 127.0.0.1
+        a = a.ipv4_mapped
+    return not a.is_global or a.is_multicast or a.is_loopback or a.is_link_local or a.is_unspecified
+
+
+REFUSED = "internal address refused"
+
+
+async def safe_address(host: str) -> str:
+    """Адрес, к которому можно подключиться: имя разрешается один раз, и подключение идёт к проверенному адресу —
+    между проверкой и запросом имя не «перепривяжут» к внутреннему (DNS rebinding, аудит A-04)."""
+    import httpcore
+    try:
+        if _bad_ip(host):
+            raise httpcore.ConnectError(REFUSED)
+        return host
+    except ValueError:
+        pass
+    if host.lower() in ("localhost",) or host.lower().endswith((".local", ".internal", ".localhost")):
+        raise httpcore.ConnectError(REFUSED)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise httpcore.ConnectError(f"имя не разрешается: {host}") from e
+    ips = [i[4][0] for i in infos]
+    if not ips or any(_bad_ip(ip) for ip in ips):
+        raise httpcore.ConnectError(REFUSED)
+    return ips[0]
+
+
+def pinned_transport() -> httpx.AsyncHTTPTransport:
+    """Транспорт, который подключается только к проверенным публичным адресам (см. safe_address). Через прокси
+    (переменные окружения) запросы идут как раньше — их защищает проверка is_internal перед каждым запросом."""
+    import httpcore
+
+    transport = httpx.AsyncHTTPTransport()
+    pool = getattr(transport, "_pool", None)
+    inner = getattr(pool, "_network_backend", None)
+    if inner is None:
+        return transport
+
+    class Pinned(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(self, host: str, port: int, timeout: float | None = None,
+                              local_address: str | None = None, socket_options: Any = None) -> Any:
+            ip = await safe_address(host)
+            return await inner.connect_tcp(ip, port, timeout=timeout, local_address=local_address,
+                                           socket_options=socket_options)
+
+        async def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> Any:
+            raise httpcore.ConnectError(REFUSED)
+
+        async def sleep(self, seconds: float) -> None:
+            await inner.sleep(seconds)
+
+    pool._network_backend = Pinned()
+    return transport
 
 
 async def is_internal(url: str) -> bool:
@@ -202,6 +259,8 @@ async def _one(client: httpx.AsyncClient, url: str, sem: asyncio.Semaphore, quot
                     return out
             return {"status": "error", "code": None, "error": "слишком много перенаправлений"}
         except httpx.HTTPError as e:
+            if REFUSED in str(e):  # имя оказалось внутренним при подключении
+                return {"status": "refused", "code": None}
             return {"status": "error", "code": None, "error": type(e).__name__}
         except Exception as e:  # noqa: BLE001 — неожиданное у одной ссылки не должно ронять проверку
             return {"status": "error", "code": None, "error": type(e).__name__}
@@ -260,7 +319,8 @@ async def check_links(urls: list[str], *, timeout: float = 10, concurrency: int 
             r = await _via_browser(u, r, (quotes or {}).get(u))
         return r
 
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers=HEADERS) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers=HEADERS,
+                                 transport=pinned_transport()) as client:
         tasks = {u: asyncio.create_task(one(client, u)) for u in todo}
         done, pending = await asyncio.wait(tasks.values(), timeout=total_deadline)
         for t in pending:

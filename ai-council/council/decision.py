@@ -74,7 +74,12 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     ballots = {m: r for m, r in ballots.items() if r}
     winner = v.get("winner") or ""
     rejected = v.get("acceptable", True) is False
-    chair_down = bool(v.get("unfinished")) or str(v.get("why") or "").startswith("Председатель не ответил")
+    chair_down = bool(v.get("unfinished")) or str(v.get("why") or "").startswith(("Председатель не ответил",
+                                                                                  "Ответ председателя не прошёл"))
+    # председатель ответил, но ответ отклонён проверкой — это не «не ответил» (аудит, B-04)
+    chair_say = ("Ответ председателя не прошёл проверку"
+                 if str(v.get("unfinished") or "").startswith("ответ председателя")
+                 or str(v.get("why") or "").startswith("Ответ председателя") else "Председатель не ответил")
 
     def name(lab: str) -> str:
         t = (props.get(lab) or {}).get("title") or ""
@@ -158,10 +163,10 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     elif chair_down and (tied or (items and status(winner) != "eligible")):
         if tied:
             st = "preliminary"
-            reasons.append(f"Председатель не ответил, а по голосам {_join([name(x) for x in tied])} не различить.")
+            reasons.append(f"{chair_say}, а по голосам {_join([name(x) for x in tied])} не различить.")
         else:
             st = "unfinished"
-            reasons.append("Председатель не ответил, а соответствие лидера обязательным условиям не подтверждено.")
+            reasons.append(f"{chair_say}, а соответствие лидера обязательным условиям не подтверждено.")
             if winner:
                 change("condition", f"Лучший по голосам из не исключённых — {name(winner)}: "
                                     + ("; ".join(why(winner)) or "условия не проверены") + ".")
@@ -169,7 +174,7 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     else:
         st = "final"
         if chair_down:
-            reasons.append("Председатель не ответил — показан лидер голосования без итогового разбора.")
+            reasons.append(f"{chair_say} — показан лидер голосования без итогового разбора.")
             change("action", "Повторить итог (можно с другим председателем).")
         if items and status(winner) == "pending":
             reasons.append(f"У решения не подтверждено: {'; '.join(why(winner))}.")

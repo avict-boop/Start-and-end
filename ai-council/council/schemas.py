@@ -396,6 +396,7 @@ class CritiqueSet(BaseModel):
     """Шаг 3: оценки участником чужих вариантов."""
 
     reviews: list[Review]
+    scale_note: str = ""  # оценки пересчитаны из другой шкалы (0–100 → 1–10), см. voting.normalize_critique
 
     @model_validator(mode="before")
     @classmethod
@@ -418,6 +419,8 @@ class Ballot(BaseModel):
     """Шаг 5: ранжирование вариантов от лучшего к худшему."""
 
     ranking: list[str]
+    # варианты, которые голосующий не назвал: делят последнее место (ставит программа; аудит B-01)
+    unranked: list[str] = Field(default_factory=list)
     rationale: str = ""
     keep_from_others: list[dict[str, str]] = Field(default_factory=list)  # «Быстрый ответ»: ценное из других вариантов
     # обязательные условия по каждому варианту: {"A": {"R2": {"status": "pass|fail|unclear", "quote": "…"}}}

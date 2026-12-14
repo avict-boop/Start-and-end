@@ -55,8 +55,11 @@ from ..voting import (
     decisive_ballots,
     leader_without,
     normalize_critique,
+    scale_warnings,
     normalize_label,
+    as_ranking,
     normalize_ranking,
+    unranked_of,
     tally,
     tally_text,
 )
@@ -216,6 +219,8 @@ async def critique(c: Council, b: Board, title: str) -> None:
             meta={"labels": expected, "criteria": b.criteria},
         )
     b.critiques = await c._parallel("critique", jobs)
+    for name, note in scale_warnings(b.critiques):
+        c._emit("warning", stage="critique", member=name, text=note)
 
 
 async def revise(c: Council, b: Board, title: str) -> None:
@@ -366,7 +371,8 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
         def check_ballot(bl: Ballot, e: list[str] = expected) -> Ballot:
             ids = {x["id"] for x in b.conds}
             marks = {l: {r: m for r, m in v.items() if r in ids} for l, v in bl.conditions.items() if l in e}
-            return bl.model_copy(update={"ranking": normalize_ranking(bl.ranking, e),
+            rk = normalize_ranking(bl.ranking, e, partial=True)  # неполный рейтинг — не повод платить за повтор
+            return bl.model_copy(update={"ranking": list(rk), "unranked": unranked_of(rk),
                                          "conditions": {l: v for l, v in marks.items() if v}})
 
         jobs[m.name] = c._ask(m, "vote",
@@ -375,7 +381,7 @@ async def vote(c: Council, b: Board, *, keep: bool = False) -> Count:
                               Ballot, check=check_ballot,
                               meta={"labels": expected, "conditions": [x["id"] for x in b.conds]})
     b.ballots = await c._parallel("vote", jobs)
-    k = count(c, b, {n: bl.ranking for n, bl in b.ballots.items()})
+    k = count(c, b, {n: as_ranking(bl.ranking, bl.unranked) for n, bl in b.ballots.items()})
     k.elig = C.judge(b.conds, b.proposals, b.authors, b.ballots)
     k.enforce = c.cfg.condition_rules
     if k.elig:
@@ -534,7 +540,7 @@ async def verdict(c: Council, b: Board, k: Count, facts: dict[str, dict], ideas:
         # Председатель недоступен — итог по результатам голосования без синтеза.
         c.stats[chair.name].failures.append(f"verdict: {e}")
         c._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
-        v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.conds))
+        v = fallback_verdict(b, k, checks_needed=allow_none or bool(b.conds), head=chair_failure(e))
     decide_ideas(c, v, ideas)
     await recheck_winner(c, b, v, facts)
     return mark_new_numbers(c, b, v, facts, k)
@@ -550,18 +556,28 @@ def _num_key(raw: str) -> str:
     return digits.lstrip("0") or "0"
 
 
-def new_numbers(answer: str, sources: list[str]) -> list[str]:
-    """Заметные числа итога (от 100, кроме годов 1900–2100, и дроби из 3+ цифр), которых нет ни в одном материале
-    заседания, — без строк, где председатель сам пометил «добавлено председателем» (аудит CORE-07)."""
+# число с единицей — заметно и когда оно маленькое: «48 млрд ₽», «маржа 37 %», «+5 п.п.» (аудит C-02)
+UNIT_AFTER = re.compile(r"\s?(?:%|п\.\s?п\.|процент|млн|млрд|трлн|тыс|₽|руб|\$|€|¥|юан|долл|usd|eur|rub|cny|"
+                        r"million|billion|trillion|bn\b|mln\b)", re.I)
+CUR_BEFORE = re.compile(r"[$€¥₽£]\s?$")
+
+
+def new_numbers(answer: str, sources: list[str], *, units: bool = False) -> list[str]:
+    """Заметные числа итога (от 100, кроме годов 1900–2100, и дроби из 3+ цифр; с units — и любое число с
+    процентом, множителем или валютой), которых нет ни в одном материале заседания, — без строк, где председатель
+    сам пометил «добавлено председателем» (аудит CORE-07)."""
     have = {_num_key(m) for src in sources for m in NUM_RE.findall(src or "")}
     out: list[str] = []
     for line in str(answer or "").splitlines():
         if CHAIR_MARK in line.casefold():
             continue
-        for m in NUM_RE.findall(line):
+        for mm in NUM_RE.finditer(line):
+            m = mm.group(0)
             frac = bool(re.search(r"[.,]\d", m))
             whole = int(re.sub(r"\D", "", re.split(r"[.,](?=\d+$)", m)[0]) or 0)
             big = len(re.sub(r"\D", "", m)) >= 3 if frac else whole >= 100 and not 1900 <= whole <= 2100
+            if not big and units:
+                big = bool(UNIT_AFTER.match(line, mm.end()) or CUR_BEFORE.search(line[:mm.start()]))
             if big and _num_key(m) not in have and m.strip() not in out:
                 out.append(m.strip())
     return out[:8]
@@ -600,12 +616,24 @@ def deviation_ok(text: str) -> bool:
     return bool(m) and _letters(m.group(2)) >= 20
 
 
-def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verdict:
+def chair_failure(e: BaseException) -> str:
+    """Почему нет итога председателя (аудит, B-04): не ответил (сбой связи, модель недоступна) или ответил, но ответ
+    не прошёл проверку — он оплачен, и писать «не ответил» неверно."""
+    if isinstance(e, InvalidResponse):
+        why = re.sub(r"^.*?некорректный ответ после \d+ попыт\w*:\s*", "", str(e), count=1, flags=re.S).strip()
+        why = " ".join(why.split())
+        return f"{REJECTED_WHY} ({why[:240]}{'…' if len(why) > 240 else ''})" if why else REJECTED_WHY
+    return FALLBACK_WHY
+
+
+def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False, head: str = "") -> Verdict:
     """Председатель не ответил — итог НЕ завершён. Лидер голосования показан как есть, без синтеза. Ничья остаётся
     ничьей: оба варианта в одном порядке при любом порядке ввода, «выбор председателя» не выдумывается. Пригодность
     не утверждается — её никто не проверил (аудит 13.12, №01, №02). Если голосующие отметили обязательные условия,
     действует та же проверка, что для председателя: вариант с установленным нарушением не показывается решением, а
     если нарушают все — подходящих нет."""
+    head = head or FALLBACK_WHY
+    gone = "ответ председателя не прошёл проверку" if head.startswith(REJECTED_WHY) else "председатель не ответил"
     none_fit = bool(k.elig) and not k.ok_rows
     lead = k.ok_leader
     tied = sorted(k.ok_tied, key=lambda x: (b.proposals[x].summary, x)) if len(k.ok_tied) > 1 and not none_fit else []
@@ -613,18 +641,18 @@ def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verd
     if none_fit:
         body = ("Ни один вариант не выполняет обязательные условия запроса — по отметкам голосующих у каждого есть "
                 f"установленное нарушение. Ближе всех по голосам — «{top.title}»:\n\n{top.summary}")
-        why = f"{FALLBACK_WHY}; подходящих вариантов нет — у каждого установлено нарушение обязательного условия."
+        why = f"{head}; подходящих вариантов нет — у каждого установлено нарушение обязательного условия."
         return Verdict(winner=k.leader, final_answer=body, why=why, risks=list(top.risks), acceptable=False,
-                       decisive_defects=none_fit_defects(b, k), unfinished="председатель не ответил")
+                       decisive_defects=none_fit_defects(b, k), unfinished=gone)
     if tied:
         # без меток: метки зависят от порядка ввода, а текст итога не должен (тот же состав — тот же ответ)
         body = (f"Первое место по голосам делят несколько вариантов ({len(tied)}) — выбор между ними не сделан.\n\n"
                 + "\n\n---\n\n".join(f"**{b.proposals[x].title}**\n\n{b.proposals[x].summary}" for x in tied))
-        why = f"{FALLBACK_WHY}; по голосам первое место делят {', '.join(tied)} — выбор между ними не сделан."
+        why = f"{head}; по голосам первое место делят {', '.join(tied)} — выбор между ними не сделан."
     else:
         body = top.summary
-        why = (f"{FALLBACK_WHY}; первое место — по голосованию, итог не синтезирован." if lead == k.leader else
-               f"{FALLBACK_WHY}; лидер голосования {k.leader} нарушает обязательное условие — показан лучший по "
+        why = (f"{head}; первое место — по голосованию, итог не синтезирован." if lead == k.leader else
+               f"{head}; лидер голосования {k.leader} нарушает обязательное условие — показан лучший по "
                f"голосам из подходящих, {lead}; итог не синтезирован.")
     checked = any(x["judged"] for e in k.elig.values() for x in e["items"].values())  # хоть одна отметка голосующих
     if checks_needed and not checked:
@@ -633,11 +661,12 @@ def fallback_verdict(b: Board, k: Count, *, checks_needed: bool = False) -> Verd
         why += " Не всё подтверждено: " + "; ".join(C.issues(k.elig[lead], b.conds)) + "."
     risks = list(dict.fromkeys(r for x in (tied or [lead]) for r in b.proposals[x].risks))
     return Verdict(winner=lead, final_answer=body, why=why, risks=risks,
-                   unfinished="председатель не ответил"
+                   unfinished=gone
                    + ("; пригодность не проверена" if checks_needed and not checked else ""))
 
 
 FALLBACK_WHY = "Председатель не ответил"
+REJECTED_WHY = "Ответ председателя не прошёл проверку"
 
 
 def decide_ideas(c: Council, v: Any, ideas: list[dict[str, Any]]) -> None:

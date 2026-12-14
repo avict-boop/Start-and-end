@@ -24,7 +24,7 @@ from pydantic import BaseModel
 log = logging.getLogger("council.web.admin")
 
 from ..catalog import created, date, family, is_text_model, modalities, provider, sort_newest, upgrades
-from ..config import CouncilConfig
+from ..config import CouncilConfig, config_problem
 from ..estimate import ModelCatalog, unknown_models
 from ..settings import SettingsError, editable, save
 
@@ -115,6 +115,10 @@ def _repo_of(remote: str) -> str | None:
     return m.group(1) if m else None
 
 
+class _WriteFailed(Exception):
+    pass
+
+
 def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilConfig],
              runs_dir: Callable[[CouncilConfig], Path], catalog: ModelCatalog) -> None:
     control = config_path.parent / "control"
@@ -130,7 +134,8 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     async def get_settings() -> dict[str, Any]:
         cfg = base_config()
         return {"settings": editable(cfg), "writable": writable(config_path), "defaults": recommended(cfg),
-                "logo": (cfg.branding.logo or ""), "logo_writable": writable(branding_dir)}
+                "logo": (cfg.branding.logo or ""), "logo_writable": writable(branding_dir),
+                "config_problem": config_problem(config_path)}
 
     @app.put("/api/settings")
     async def put_settings(request: Request) -> dict[str, Any]:
@@ -160,9 +165,16 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
                 warnings.append(f"модели проверки фактов «{cfg.fact_check.model}» нет на OpenRouter")
         return {"ok": True, "settings": editable(cfg), "warnings": warnings}
 
+    def config_backups_dir() -> Path:
+        """Папка копий настроек — и когда config.yaml повреждён (аудит F-01): копии нужны именно тогда."""
+        try:
+            return runs_dir(base_config()) / "config-backups"
+        except HTTPException:
+            return config_path.parent / "runs" / "config-backups"
+
     @app.get("/api/settings/backups")
     async def list_backups() -> dict[str, Any]:
-        d = runs_dir(base_config()) / "config-backups"
+        d = config_backups_dir()
         items = sorted(d.glob("config-*.yaml"), reverse=True) if d.is_dir() else []
         return {"items": [p.name for p in items]}
 
@@ -170,27 +182,39 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     async def restore_backup(name: str) -> dict[str, Any]:
         if not re.fullmatch(r"config-\d{8}-\d{6}\.yaml", name):
             raise HTTPException(400, "неверное имя копии")
-        src = runs_dir(base_config()) / "config-backups" / name
+        src = config_backups_dir() / name
         if not src.is_file():
             raise HTTPException(404, "копия не найдена")
         import yaml
-        from ..settings import validate
+        from ..settings import validate, write_config_text
 
         def restore() -> None:
             text = src.read_text(encoding="utf-8")
             data = yaml.safe_load(text) or {}
             validate(data, CouncilConfig.model_validate(data))
-            current = config_path.read_text(encoding="utf-8")
-            (src.parent / f"config-{time.strftime('%Y%m%d-%H%M%S')}.yaml").write_text(current, encoding="utf-8")
-            with open(config_path, "w", encoding="utf-8") as f:  # поверх: файл подключён в контейнер отдельным томом
-                f.write(text)
+            try:  # текущий файл может быть повреждён или не читаться — копию с него делаем, если получится
+                current = config_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                current = None
+            if current and current.strip():
+                (src.parent / f"config-{time.strftime('%Y%m%d-%H%M%S')}.yaml").write_text(current, encoding="utf-8")
+            try:
+                write_config_text(config_path, text, current)
+            except SettingsError as e:
+                raise _WriteFailed(str(e)) from e
 
         try:
             await asyncio.to_thread(restore)
+        except _WriteFailed as e:
+            raise HTTPException(500, str(e)) from e
         except (SettingsError, ValueError) as e:
             raise HTTPException(400, f"копия не подходит: {e}") from e
         except OSError as e:
             raise HTTPException(500, f"не удалось записать config.yaml: {e}") from e
+        try:
+            base_config()  # сразу перечитать: предупреждение о повреждённом файле снимется
+        except HTTPException:
+            pass
         return {"ok": True}
 
     # ------------------------------------------------------------ модели

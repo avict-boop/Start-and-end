@@ -88,7 +88,7 @@ class Journal:
         loose = (path.parent / "archive_transcript.json") if path is not None else None
         if loose is not None and loose.is_file() and not self._was_reset:  # сброс: архив — на других входных данных
             try:  # стенограмма архива — раньше любого возврата: этапы, к которым возвращались, из неё не берём
-                self.load_transcript([e for e in json.loads(loose.read_text(encoding="utf-8"))
+                self.load_transcript([e for e in json.loads(loose.read_text(encoding="utf-8", errors="replace"))
                                       if not (isinstance(e, dict) and e.get("stage") in self._cutoff)])
             except ValueError:
                 pass
@@ -140,11 +140,15 @@ class Journal:
         assert self.path is not None
         fail_stage: dict[str, str] = {}
         last_stage = ""
-        for line in self.path.read_text(encoding="utf-8").splitlines():
+        # обрыв записи посреди русской буквы (процесс убит на длинном ответе) не должен делать журнал нечитаемым:
+        # битые байты заменяются, испорченная строка не разберётся как JSON и пропустится, остальное — цело (аудит F-02)
+        for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 r = json.loads(line)
             except ValueError:
                 continue  # недописанная строка при аварийной остановке
+            if not isinstance(r, dict):
+                continue
             kind = r.get("t")
             if kind == "rewind":
                 self._apply_rewind(r)

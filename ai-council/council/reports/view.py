@@ -222,8 +222,9 @@ class View:
     @property
     def agreement_raw(self) -> dict | None:
         """Согласие совета как посчитано; для старых заседаний — по сохранённым бюллетеням и итогу."""
-        from ..voting import agreement, with_leaders
-        ballots = {m: (b or {}).get("ranking", []) for m, b in (self.d.get("ballots") or {}).items()}
+        from ..voting import agreement, as_ranking, with_leaders
+        ballots = {m: as_ranking((b or {}).get("ranking", []), (b or {}).get("unranked"))
+                   for m, b in (self.d.get("ballots") or {}).items()}
         a = self.d.get("agreement") or agreement(ballots)
         return with_leaders(a, ballots, [r.get("label") for r in self.tally[:2]])
 

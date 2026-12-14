@@ -264,7 +264,7 @@ def prior_sessions(c: Council, question: str, limit: int = 30) -> list[tuple[str
         got = 0
         if jr.is_file():
             try:
-                for line in open(jr, encoding="utf-8"):
+                for line in open(jr, encoding="utf-8", errors="replace"):
                     if '"discover"' not in line and '"list_read"' not in line:
                         continue
                     try:
@@ -289,7 +289,7 @@ def prior_sessions(c: Council, question: str, limit: int = 30) -> list[tuple[str
         last = None
         for f in sorted(rd.glob(f"{stem}.events*.jsonl"), key=lambda p: p.name):
             try:
-                for line in open(f, encoding="utf-8"):
+                for line in open(f, encoding="utf-8", errors="replace"):
                     if '"type": "review"' in line or '"type":"review"' in line:
                         try:
                             ev = json.loads(line)
@@ -1053,6 +1053,12 @@ async def run(c: Council, question: str, *, criteria: list[str] | None, context:
     top_n = min(top_n or len(rank), len(rank))
     # допуск к победе — отдельно от баллов (аудит 13.12, S17); правила выключены в настройках — только баллы
     elig = S.eligibility(attrs, table, objects) if c.cfg.condition_rules else {}
+    bad_rules = S.unparsed_rules(attrs) if elig else []
+    if bad_rules:  # иначе условие молча «неизвестно» у всех (аудит D-03)
+        c._emit("warning", stage="table", member="",
+                text="правило не разобрано — условие не проверяется автоматически: " + "; ".join(
+                    f"«{a.name}»: {a.knockout}" for a in bad_rules) + ". Запишите его как «менее 500 т/год», "
+                    "«до 500», «от 100» или «нет»")
     sens = S.sensitivity(attrs, table, names, use_trust=sc.use_trust)
     voi = S.value_of_information(attrs, table, names, top_n, use_trust=sc.use_trust)
     sel = {"frame": frame.model_dump(), "start": start, "attributes": [a.model_dump() for a in attrs],

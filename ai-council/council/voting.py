@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 import random
 import re
 import string
@@ -71,16 +72,48 @@ def normalize_label(raw: str) -> str:
     return s.strip(" .:()[]\"'")
 
 
-def normalize_ranking(ranking: list[str], expected: list[str]) -> list[str]:
+class Ranking(list):
+    """Порядок бюллетеня. tied_from — с этой позиции варианты делят последнее место: голосующий их не назвал
+    (неполный рейтинг, аудит B-01 — раньше такой голос отклонялся целиком и оплачивался заново)."""
+
+    def __init__(self, items: Any = (), tied_from: int | None = None) -> None:
+        super().__init__(items)
+        self.tied_from = tied_from
+
+
+def as_ranking(ranking: list[str], unranked: list[str] | None = None) -> list[str]:
+    """Бюллетень для подсчёта: неназванные варианты (unranked) — в конце, на общем последнем месте."""
+    if not unranked:
+        return ranking
+    head = [l for l in ranking if l not in unranked]
+    return Ranking(head + [l for l in unranked if l not in head], tied_from=len(head))
+
+
+def _pos(r: list[str]) -> dict[str, int]:
+    """Место каждого варианта в бюллетене (неназванные — одно общее место)."""
+    t = getattr(r, "tied_from", None)
+    return {l: (i if t is None or i < t else t) for i, l in enumerate(r)}
+
+
+def normalize_ranking(ranking: list[str], expected: list[str], *, partial: bool = False) -> list[str]:
+    """Ранжирование по меткам. partial — неполный рейтинг принимается (хотя бы один вариант назван): неназванные
+    делят последнее место (Ranking.tied_from)."""
     out: list[str] = []
     for r in ranking:
         label = normalize_label(r)
         if label in expected and label not in out:
             out.append(label)
     missing = [l for l in expected if l not in out]
+    if missing and partial and out:
+        return Ranking(out + missing, tied_from=len(out))
     if missing:
         raise ValueError(f"в ранжировании нет вариантов {missing}; нужно ранжировать ровно {expected}")
     return out
+
+
+def unranked_of(r: list[str]) -> list[str]:
+    t = getattr(r, "tied_from", None)
+    return list(r[t:]) if t is not None else []
 
 
 def _crit_key(name: str) -> str:
@@ -105,14 +138,30 @@ def normalize_critique(cs: CritiqueSet, expected: list[str], criteria: list[str]
                 raise ValueError(f"для варианта {label} нет оценки по критерию '{crit}'; ключи \"scores\" — ровно "
                                  f"названия критериев без перевода: {', '.join(repr(c) for c in criteria)}")
             fixed[crit] = review.scores[k]
-        for crit, v in fixed.items():
-            if not 1 <= v <= 10:
-                raise ValueError(f"оценка {v} по '{crit}' для {label} вне диапазона 1-10")
         by_label[label] = review.model_copy(update={"label": label, "scores": fixed})
     missing = [l for l in expected if l not in by_label]
     if missing:
         raise ValueError(f"нет отзывов на варианты {missing}; нужно оценить ровно {expected}")
-    return CritiqueSet(reviews=[by_label[l] for l in expected])
+    # шкала 0–100 вместо 1–10 (аудит, B-02): весь отзыв в 0…100 и хоть одна оценка больше 10 — пересчёт ÷10
+    # с пометкой, а не отказ после трёх оплаченных попыток
+    allv = [v for l in expected for v in by_label[l].scores.values()]
+    note = ""
+    if allv and any(v > 10 for v in allv) and all(0 <= v <= 100 for v in allv):
+        note = "оценки даны по шкале 0–100 — пересчитаны в 1–10 (÷10)"
+        for l in expected:
+            rv = by_label[l]
+            by_label[l] = rv.model_copy(update={"scores": {k: min(10.0, max(1.0, round(v / 10, 1)))
+                                                           for k, v in rv.scores.items()}})
+    for l in expected:
+        for crit, v in by_label[l].scores.items():
+            if not 1 <= v <= 10:
+                raise ValueError(f"оценка {v} по '{crit}' для {l} вне диапазона 1-10")
+    return CritiqueSet(reviews=[by_label[l] for l in expected], scale_note=note)
+
+
+def scale_warnings(critiques: dict[str, CritiqueSet]) -> list[tuple[str, str]]:
+    """(участник, текст) — у кого оценки пересчитаны из другой шкалы."""
+    return [(name, cs.scale_note) for name, cs in critiques.items() if getattr(cs, "scale_note", "")]
 
 
 @dataclass
@@ -136,7 +185,7 @@ def pairwise_scores(candidates: list[str], ballots: dict[str, list[str]]) -> dic
     Победа = +1, поражение = −1, равенство = 0. Бюллетени неполные (без своего варианта),
     поэтому пара сравнивается только там, где встречаются оба варианта.
     """
-    pos = [{l: i for i, l in enumerate(r)} for r in ballots.values()]
+    pos = [_pos(r) for r in ballots.values()]
     score = {c: 0.0 for c in candidates}
     for i, x in enumerate(candidates):
         for y in candidates[i + 1:]:
@@ -153,7 +202,7 @@ def pairwise_scores(candidates: list[str], ballots: dict[str, list[str]]) -> dic
 
 def pairwise_matrix(candidates: list[str], ballots: dict[str, list[str]]) -> dict[tuple[str, str], int]:
     """d[X, Y] — в скольких бюллетенях X стоит выше Y (учитываются только бюллетени, где есть оба)."""
-    pos = [{l: i for i, l in enumerate(r)} for r in ballots.values()]
+    pos = [_pos(r) for r in ballots.values()]
     return {(x, y): sum(1 for p in pos if x in p and y in p and p[x] < p[y])
             for x in candidates for y in candidates if x != y}
 
@@ -195,9 +244,12 @@ def tally(
     firsts = {c: 0 for c in candidates}
     for ranking in ballots.values():
         n = len(ranking)
+        t = getattr(ranking, "tied_from", None)
         for i, label in enumerate(ranking):
             if label in points:
-                points[label].append(1.0 if n == 1 else (n - 1 - i) / (n - 1))
+                # неназванные делят последнее место: средний балл оставшихся мест
+                at = i if t is None or i < t else (t + n - 1) / 2
+                points[label].append(1.0 if n == 1 else (n - 1 - at) / (n - 1))
         if ranking and ranking[0] in firsts:
             firsts[ranking[0]] += 1
 
@@ -250,18 +302,9 @@ def agreement(ballots: dict[str, list[str]], leaders: list[str] | None = None) -
     taus: list[float] = []
     for i, a in enumerate(lists):
         for b in lists[i + 1:]:
-            common = [l for l in a if l in b]
-            if len(common) < 2:
-                continue
-            pb = {l: k for k, l in enumerate(b)}
-            conc = disc = 0
-            for x in range(len(common)):
-                for y in range(x + 1, len(common)):
-                    if pb[common[x]] < pb[common[y]]:
-                        conc += 1
-                    else:
-                        disc += 1
-            taus.append((conc - disc) / (conc + disc))
+            t = _tau(a, b)
+            if t is not None:
+                taus.append(t)
     if not taus:
         return None
     tau = mean(taus)
@@ -275,7 +318,9 @@ def with_leaders(a: dict | None, ballots: dict[str, list[str]], leaders: list[st
     if not a or "leaders_compared" in a or not leaders or len(leaders) < 2:
         return a
     x, y = leaders[:2]
-    return {**a, "leaders": [x, y], "leaders_compared": sum(1 for r in ballots.values() if x in r and y in r)}
+    # оба не названы (неполный рейтинг) — голосующий их не сравнивал
+    compared = sum(1 for r in ballots.values() if x in r and y in r and _pos(r)[x] != _pos(r)[y])
+    return {**a, "leaders": [x, y], "leaders_compared": compared}
 
 
 def agreement_unset(a: dict | None) -> bool:
@@ -334,15 +379,18 @@ def _tau(a: list[str], b: list[str]) -> float | None:
     common = [x for x in a if x in b]
     if len(common) < 2:
         return None
-    pb = {l: k for k, l in enumerate(b)}
+    pa, pb = _pos(a), _pos(b)
     conc = disc = 0
     for i in range(len(common)):
         for j in range(i + 1, len(common)):
-            if pb[common[i]] < pb[common[j]]:
+            x, y = common[i], common[j]
+            if pa[x] == pa[y] or pb[x] == pb[y]:
+                continue  # неназванные делят место — эта пара ни согласна, ни нет
+            if (pa[x] < pa[y]) == (pb[x] < pb[y]):
                 conc += 1
             else:
                 disc += 1
-    return (conc - disc) / (conc + disc)
+    return (conc - disc) / (conc + disc) if conc + disc else None
 
 
 def ballot_flags(rows: list[TallyRow], ballots: dict[str, list[str]]) -> dict[str, dict]:
@@ -366,7 +414,8 @@ def ballot_flags(rows: list[TallyRow], ballots: dict[str, list[str]]) -> dict[st
         flags = []
         if t is not None and t < 0:
             flags.append("against")
-        if order and ranking[-1] == order[0]:
+        tail = unranked_of(ranking) or [ranking[-1]]
+        if order and len(tail) == 1 and tail[0] == order[0]:
             flags.append("leader_last")
         if flags:
             out[voter] = {"tau": round(t, 2) if t is not None else None, "flags": flags, "consensus_top": order[0]}

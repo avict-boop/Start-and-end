@@ -21,10 +21,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..client import OpenRouterClient, ProviderError
-from ..config import CouncilConfig, Mode, OverrideError, load_config, with_overrides
+from ..config import CouncilConfig, Mode, OverrideError, config_problem, load_config, with_overrides
 from ..estimate import max_out_map, ModelCatalog, estimate, learn_lengths, parse_pricing, similar_actual, unknown_models, vision_map
 from ..mock import MockClient
-from ..archive import MIME, Archive, available_formats, download_name, report_kind
+from ..archive import MIME, Archive, SessionDamaged, available_formats, download_name, report_kind
 from ..attachments import (ACCEPT, MAX_FILE_BYTES, MAX_FILES, AttachmentError, assign_files, human_size,
                            limit_total, load_attachment, merge, safe_name)
 from ..report import make_stem, save
@@ -129,8 +129,8 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
                    "authors": {l: d["authors"].get(l) for l in kept}, "source": kept})
     ev.append({"type": "stage", "stage": "vote", "title": "Голосование"})
     ev += [{"type": "member_done", "stage": "vote", "member": m, "result": b} for m, b in d["ballots"].items()]
-    from ..voting import agreement, with_leaders
-    rankings = {m: b.get("ranking", []) for m, b in (d.get("ballots") or {}).items()}
+    from ..voting import agreement, as_ranking, with_leaders
+    rankings = {m: as_ranking(b.get("ranking", []), b.get("unranked")) for m, b in (d.get("ballots") or {}).items()}
     agree = with_leaders(d.get("agreement") or agreement(rankings), rankings, [r.get("label") for r in d["tally"][:2]])
     ev.append({"type": "tally", "rows": d["tally"], "authors": d["authors"], "agreement": agree,
                "ballot_flags": d.get("ballot_flags") or {}, "leader_without_flagged": d.get("leader_without_flagged"),
@@ -424,6 +424,13 @@ def disposition(name: str, inline: bool = False) -> str:
     return f"{'inline' if inline else 'attachment'}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
 
 
+# Content-Security-Policy страниц сайта (аудит A-05). Скрипты — только файлы с самого сайта (встроенных нет), стили —
+# и в атрибутах style; картинки — с сайта и встроенные (миниатюры вложений, логотип); запросы — только к своему серверу.
+APP_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+           "font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; "
+           "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+
+
 def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: str | None = None) -> FastAPI:
     config_path = Path(config_path)
     @asynccontextmanager
@@ -443,6 +450,18 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             t.cancel()
 
     app = FastAPI(title="Совет нейросетей", docs_url="/api/docs", lifespan=lifespan)
+
+    @app.exception_handler(SessionDamaged)
+    async def session_damaged(request: Request, exc: SessionDamaged) -> Response:
+        """Повреждённый файл заседания (аудит F-03): понятное сообщение вместо ошибки 500 с трассировкой."""
+        log.warning("%s %s: %s", request.method, request.url.path, exc)
+        if request.query_params.get("format") == "html":  # отчёт открыт в отдельной вкладке — страница, а не JSON
+            from html import escape
+            return HTMLResponse(f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                                f'<title>Отчёт недоступен</title><p style="font:16px system-ui;margin:2rem;max-width:40rem">'
+                                f'{escape(str(exc))}</p><p style="font:16px system-ui;margin:2rem"><a href="/">← В приложение</a></p>',
+                                status_code=422)
+        return JSONResponse({"detail": str(exc)}, status_code=422)
 
     @app.middleware("http")
     async def same_origin_only(request: Request, call_next: Any) -> Any:
@@ -470,6 +489,9 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                                                  resp.status_code, (time.monotonic() - t) * 1000)
         if resp.status_code >= 400 and not quiet:
             access.warning("%s %s → %d", request.method, path, resp.status_code)
+        # вторая защита после экранирования (аудит A-05): у страниц сайта — только свои скрипты, без встроенных
+        if "content-security-policy" not in resp.headers and resp.headers.get("content-type", "").startswith("text/html"):
+            resp.headers["Content-Security-Policy"] = APP_CSP
         return resp
 
     runs: dict[str, RunState] = {}
@@ -477,7 +499,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
 
     def base_config() -> CouncilConfig:
         try:
-            cfg = load_config(config_path)
+            cfg = load_config(config_path, fallback=True)  # повреждённый файл — работаем на последних исправных
         except (OSError, ValueError) as e:
             raise HTTPException(500, f"ошибка в {config_path.name}: {e}") from e
         set_brand(cfg.branding, config_path.parent)  # правки оформления подхватываются без перезапуска
@@ -795,6 +817,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             "budget": cfg.max_cost_usd,
             "language": cfg.language,
             "has_key": bool(os.environ.get("OPENROUTER_API_KEY")),
+            "config_problem": config_problem(config_path),
         }
 
     balance_cache: dict[str, float | None] = {"at": 0.0, "value": None}
@@ -2140,8 +2163,10 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         if not arch.exists(sid):
             raise HTTPException(404, "заседание не найдено")
         if format == "html":
+            from ..reports.html import REPORT_CSP
             return HTMLResponse(await asyncio.to_thread(arch.html, sid, report_toolbar(sid, summary, decision),
-                                                        summary, decision))
+                                                        summary, decision),
+                                headers={"Content-Security-Policy": REPORT_CSP})
         if format not in MIME:
             raise HTTPException(400, "формат: pdf, docx, md или html")
         if format not in available_formats():
@@ -2168,7 +2193,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         links.append('<span class="sp"></span>')
         names = {"pdf": "PDF", "docx": "Word", "md": "Markdown"}
         links += [f'<a href="/api/sessions/{q}/report?format={f}&download=1{s}">{names[f]}</a>' for f in available_formats()]
-        links.append('<button onclick="window.print()">Печать</button>')
+        links.append('<button type="button" data-print>Печать</button>')  # без onclick: CSP отчёта (A-05)
         return '<div class="toolbar noprint">' + "".join(links) + "</div>"
 
     @app.delete("/api/sessions/{sid}")

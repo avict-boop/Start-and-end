@@ -43,8 +43,11 @@ from ..voting import (
     decisive_ballots,
     leader_without,
     normalize_critique,
+    scale_warnings,
     normalize_label,
+    as_ranking,
     normalize_ranking,
+    unranked_of,
     tally,
     tally_text,
 )
@@ -194,6 +197,8 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
                                        **rmeta})
     try:
         critiques: dict[str, CritiqueSet] = await sess._parallel("critique", jobs)
+        for name, note in scale_warnings(critiques):
+            sess._emit("warning", stage="critique", member=name, text=note)
     except BaseException:
         if early_task:  # заседание встало (пауза, нет кворума) — ранний поиск не продолжаем
             early_task.cancel()
@@ -324,7 +329,8 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
 
         def check_ballot(b: R.ResearchBallot, e: list[str] = expected) -> R.ResearchBallot:
             best = {q: lab for q, lab in b.best_by_subquestion.items() if lab in e}
-            return b.model_copy(update={"ranking": normalize_ranking(b.ranking, e), "best_by_subquestion": best})
+            rk = normalize_ranking(b.ranking, e, partial=True)  # неполный рейтинг — неназванные делят последнее место
+            return b.model_copy(update={"ranking": list(rk), "unranked": unranked_of(rk), "best_by_subquestion": best})
 
         jobs[m.name] = sess._ask(m, "vote", R.vote(rhead, criteria, target, subq, req, rc.section_vote,
                                                     R.ledger_digest(ledger) if rc.vote_ledger else "",
@@ -332,7 +338,7 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
                                  R.ResearchBallot, check=check_ballot,
                                  meta={"labels": expected, "subquestions": len(subq), **rmeta})
     ballots = await sess._parallel("vote", jobs)
-    rankings = {n: b.ranking for n, b in ballots.items()}
+    rankings = {n: as_ranking(b.ranking, b.unranked) for n, b in ballots.items()}
     rows = tally(list(proposals), rankings, critiques)
     agree = agreement(rankings, [r.label for r in rows[:2]])
     flags = ballot_flags(rows, rankings)
@@ -398,8 +404,25 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
             sess._emit("warning", stage="verdict", member=chair.name,
                        text=f"{moved} утв. перенесено из «известно» в «неизвестно»: нет опоры на проверенное "
                             "утверждение или цитату документа (причины — в «неизвестно»)")
+        found = fresh_numbers(v.final_answer)
+        if found:
+            sess._emit("warning", stage="verdict", member="",
+                       text=f"в итоге есть числа, которых нет в материалах заседания: {', '.join(found)} — проверьте их")
         decided = normalize_ideas(v.ideas, idea_ids, strict=strict)
-        return v.model_copy(update={"winner": w, "deviation": deviation, "ideas": decided})
+        return v.model_copy(update={"winner": w, "deviation": deviation, "ideas": decided, "new_numbers": found})
+
+    def fresh_numbers(answer: str) -> list[str]:
+        """Числа основного текста итога, которых нет ни в реестре, ни в вариантах и критике, ни в исходных данных —
+        как «⚠️ Новые числа в итоге» в «Дебатах» (аудит C-02: «рынок вырастет до 48 млрд ₽» проходило без пометки)."""
+        import json
+
+        from .common import new_numbers
+        dump = lambda x: json.dumps(x, ensure_ascii=False, default=str)  # noqa: E731
+        sources = [question, context or "", "\n".join(criteria or []), dump(ledger or {}), "\n".join(subq),
+                   *(dump(p.model_dump()) for p in proposals.values()),
+                   *(dump(cs.model_dump()) for cs in critiques.values()),
+                   *sess._docs_text().values(), dump(sess.history)]
+        return new_numbers(answer, sources, units=True)
 
     # поиск председателя на итоге — только когда есть что искать (дорого: итог с поиском читал до 658 тыс. токенов)
     chair_web = bool(chair.web_search) and (rc.chair_search == "always" or (
@@ -435,7 +458,8 @@ async def run(sess: Council, question: str, *, criteria: list[str] | None, conte
             raise
         sess.stats[chair.name].failures.append(f"verdict: {e}")
         sess._emit("member_failed", stage="verdict", member=chair.name, error=str(e))
-        verdict = R.fallback_verdict(leader, proposals, ledger, subq)
+        from .common import chair_failure
+        verdict = R.fallback_verdict(leader, proposals, ledger, subq, head=chair_failure(e))
     from .common import apply_idea_decisions
     apply_idea_decisions(verdict, ideas)
     sess._emit("verdict", verdict=verdict, ideas=ideas)

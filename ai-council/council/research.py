@@ -2044,9 +2044,66 @@ def _numbers(text: str) -> list[frozenset[str]]:
     return [_num_forms(x) for x in _NUM_RE.findall(t)]
 
 
+# что стоит при числе: множитель, валюта, процент или процентный пункт — сверяются вместе с числом (аудит C-01а:
+# «1,5 млрд ₽» в источнике и «1,5 млн ₽», «$1,5 млрд», «15 п.п.» вместо «15 %» в «известно» проходили как известное)
+_Q_SCALE = [("тыс", r"тыс\.?|тысяч\w*|thousands?\b|k\b"), ("млн", r"млн\.?|миллион\w*|millions?\b|mln\b|mn\b"),
+            ("млрд", r"млрд\.?|миллиард\w*|billions?\b|bn\b"), ("трлн", r"трлн\.?|триллион\w*|trillions?\b|tn\b")]
+_Q_CUR = [("₽", r"₽|руб\w*|rub\b|rur\b"), ("$", r"\$|usd\b|долл\w*|dollars?\b"), ("€", r"€|eur\b|евро"),
+          ("¥", r"¥|юан\w*|yuan\b|cny\b|rmb\b"), ("£", r"£|gbp\b|фунт\w*")]
+_Q_PCT = [("п.п.", r"п\.\s?п\.?|процентн\w*\s+пункт\w*|percentage\s+points?\b|pp\b"),
+          ("б.п.", r"б\.\s?п\.?|базисн\w*\s+пункт\w*|basis\s+points?\b|bps?\b"),
+          ("%", r"%|процент\w*|percent\b")]
+_CUR_BEFORE = {"$": "$", "€": "€", "¥": "¥", "₽": "₽", "£": "£"}
+
+
+def _unit_at(t: str, pos: int, table: list[tuple[str, str]]) -> tuple[str | None, int]:
+    for name, pat in table:
+        m = re.compile(r"[ \u00a0\u202f]*(?:" + pat + ")", re.I).match(t, pos)
+        if m:
+            return name, m.end()
+    return None, pos
+
+
+def _quantities(text: str) -> list[tuple[frozenset[str], str | None, str | None, str | None, str]]:
+    """Числа текста с тем, что при них стоит: (формы числа, множитель, валюта, %/п.п., как написано)."""
+    t = _IDS_RE.sub(" ", text or "")
+    out = []
+    for m in _NUM_RE.finditer(t):
+        scale, pos = _unit_at(t, m.end(), _Q_SCALE)
+        cur, pos = _unit_at(t, pos, _Q_CUR)
+        pct, pos = _unit_at(t, pos, _Q_PCT)
+        before = t[max(0, m.start() - 2):m.start()].strip()
+        if cur is None and before[-1:] in _CUR_BEFORE:
+            cur = _CUR_BEFORE[before[-1]]
+        out.append((_num_forms(m.group(0)), scale, cur, pct, t[m.start():pos].strip()))
+    return out
+
+
+def _same_quantity(q: tuple, a: tuple) -> bool:
+    """Число формулировки q совпадает с числом проверенного текста a: само число и всё, что при нём указано."""
+    forms, scale, cur, pct, _ = q
+    if not forms & a[0]:
+        return False
+    # валюта и %/п.п. — если указаны с обеих сторон (цитата документа бывает короче: «600 000» при «600 000 ₽»)
+    if cur and a[2] and cur != a[2] or pct and a[3] and pct != a[3]:
+        return False
+    # множитель: указан — должен совпасть; не указан при валюте или % — тоже (не «1,5 ₽» вместо «1,5 млрд ₽»)
+    if scale is not None:
+        return scale == a[1]
+    return not (a[1] and (cur or pct))
+
+
 def _extra_numbers(statement: str, allowed_texts: list[str]) -> list[str]:
-    allowed = set().union(*(f for t in allowed_texts for f in _numbers(t))) if allowed_texts else set()
-    return sorted({min(f) for f in _numbers(statement) if not (f & allowed)})
+    """Числа формулировки, которых нет в проверенном, — или есть, но с другим множителем, валютой, %/п.п."""
+    allowed = [a for t in allowed_texts for a in _quantities(t)]
+    out = set()
+    for q in _quantities(statement):
+        same = [a for a in allowed if q[0] & a[0]]
+        if not same:
+            out.add(min(q[0]))
+        elif not any(_same_quantity(q, a) for a in same):
+            out.add(q[4] or min(q[0]))
+    return sorted(out)
 
 
 def _plain(text: str) -> str:
@@ -2095,6 +2152,13 @@ def _known_problem(k: KnownItem, *, ok_ids: set[str], claim_by: dict[str, Any], 
         if not k.claim_ids:
             if require_claims:
                 return "не указано, какое проверенное утверждение реестра его подтверждает"
+            # опорные утверждения не названы (require_claim_ids выключено): числа сверяем с текстами подтверждённых
+            # утверждений названных источников — иначе проходило любое число (аудит C-03)
+            nums_ok = [c for cid, c in claim_by.items() if c.get("status") == "confirmed" and set(ext) & (
+                (sup_by or {}).get(cid, set()) if sup_by is not None else set(c.get("evidence") or []))]
+            allowed += [f"{c.get('text', '')} {c.get('scope', '')}" for c in nums_ok]
+            if numbers_check and not allowed and _numbers(k.statement):
+                return "в формулировке есть числа, а у названных источников нет подтверждённых утверждений с ними"
         else:
             cl = [claim_by.get(c) for c in k.claim_ids]
             if not all(c and c.get("status") == "confirmed" for c in cl):
@@ -2107,7 +2171,8 @@ def _known_problem(k: KnownItem, *, ok_ids: set[str], claim_by: dict[str, Any], 
     if numbers_check and allowed:
         extra = _extra_numbers(k.statement, allowed)
         if extra:
-            return "в формулировке есть числа, которых нет в проверенном: " + ", ".join(extra[:5])
+            return ("в формулировке есть числа, которых нет в проверенном (или с другим множителем, валютой, "
+                    "%/п.п.): " + ", ".join(extra[:5]))
     return ""
 
 
@@ -2236,8 +2301,11 @@ def check_verdict(v: ResearchVerdict, *, ledger: dict[str, Any] | None, n_subq: 
 
 
 def fallback_verdict(leader: str, proposals: dict[str, Proposal], ledger: dict[str, Any] | None,
-                     subq: list[str]) -> ResearchVerdict:
-    """Председатель не ответил: не выдаём текст лидера за исследование — показываем реестр и лучший вариант с пометкой."""
+                     subq: list[str], head: str = "") -> ResearchVerdict:
+    """Председатель не ответил: не выдаём текст лидера за исследование — показываем реестр и лучший вариант с пометкой.
+    head — почему итога нет: «Председатель не ответил» или «Ответ председателя не прошёл проверку (…)» (аудит, B-04)."""
+    head = head or "Председатель не ответил"
+    rejected = head.startswith("Ответ председателя")
     ev_by = {e["id"]: e for e in (ledger or {}).get("evidence", [])}
     known = [KnownItem(statement=c["text"], claim_ids=[c["id"]], evidence_ids=sup, scope=c.get("scope", ""),
                        volatility=c.get("volatility", "unknown"), verified=[c["text"]])
@@ -2246,10 +2314,12 @@ def fallback_verdict(leader: str, proposals: dict[str, Proposal], ledger: dict[s
     contested = [ContestedItem(issue=c["text"], evidence_ids=c["evidence"], positions=c.get("notes", []))
                  for c in (ledger or {}).get("claims", []) if c.get("status") in ("contested_in_sources", "refuted")]
     top = proposals.get(leader)
-    body = ("**Синтез не выполнен:** председатель не ответил. Ниже — вариант-лидер голосования без синтеза; "
+    body = ("**Синтез не выполнен:** " + ("ответ председателя не прошёл проверку" if rejected else "председатель не ответил")
+            + ". Ниже — вариант-лидер голосования без синтеза; "
             "проверенные факты и спорное — в разделах «Известно» и «Спорно».\n\n" + (top.summary if top else ""))
-    return ResearchVerdict(winner=leader, final_answer=body, why="Председатель не ответил; итог не синтезирован.",
-                           known=known, contested=contested, unfinished="председатель не ответил",
+    return ResearchVerdict(winner=leader, final_answer=body, why=f"{head}; итог не синтезирован.",
+                           known=known, contested=contested,
+                           unfinished="ответ председателя не прошёл проверку" if rejected else "председатель не ответил",
                            coverage_audit=[CoverageItem(subquestion_id=f"Q{i}", status="unknown", note="синтез не выполнен")
                                            for i in range(1, len(subq) + 1)],
                            risks=list(top.risks) if top else [])

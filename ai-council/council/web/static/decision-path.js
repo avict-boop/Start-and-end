@@ -135,7 +135,8 @@
     const d = s.decision && s.decision.kind === "council" && s.decision.status ? s.decision : null;
     let status;
     let leaders = [];
-    const chairDown = !!v.unfinished || str(v.why).startsWith("Председатель не ответил");
+    const chairDown = !!v.unfinished || /^(Председатель не ответил|Ответ председателя не прошёл)/.test(str(v.why));
+    const chairBad = /^ответ председателя/i.test(str(v.unfinished)) || /^Ответ председателя/.test(str(v.why));  // B-04
     if (d) {
       status = d.status;  // final | preliminary | none_fit | unfinished
       leaders = arr(d.leader).filter(valid);
@@ -172,7 +173,7 @@
 
     // почему такой статус — словами экрана решения; у старых заседаний — из записи итога
     let reasons = d ? arr(d.reasons).map(str).filter(Boolean) : [];
-    if (!d && status === "preliminary" && chairDown) reasons = ["Председатель не ответил — показан лидер голосования без итогового разбора."];
+    if (!d && status === "preliminary" && chairDown) reasons = [`${chairBad ? "Ответ председателя не прошёл проверку" : "Председатель не ответил"} — показан лидер голосования без итогового разбора.`];
     if (!d && status === "none_fit") reasons = arr(v.decisive_defects).map(str).filter(Boolean).slice(0, 3);
     if (conditional && !reasons.length) reasons = [`У основы ответа не подтверждено: ${cond(basis).text || "обязательные условия"}.`];
     const changes = d ? arr(d.changes).map((c) => str(c && c.text)).filter(Boolean) : [];
@@ -213,7 +214,7 @@
       objTotal ? `${objTotal} ${plural(objTotal, "замечание", "замечания", "замечаний")}` : "",
       Object.values(s.revised || {}).filter(Boolean).length ? `доработано ${Object.values(s.revised || {}).filter(Boolean).length}` : "",
       voters ? `голосовали ${voters} ${plural(voters, "судья", "судьи", "судей")}` : "",
-      chairDown ? "председатель не ответил" : "итог председателя"].filter(Boolean);
+      chairDown ? (chairBad ? "ответ председателя не прошёл проверку" : "председатель не ответил") : "итог председателя"].filter(Boolean);
     return {
       session: s.id, status, head, answer, basis, leaders, tie, conditional, reasons, changes, steps, rows,
       inputs: inputs.map((x) => ({ label: x.label, title: titleOf(x.label), text: x.text, reason: x.reason })),

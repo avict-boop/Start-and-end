@@ -32,7 +32,8 @@ const STAGE_NAME = { ...Object.fromEntries(STAGES), describe: "Описание 
   factcheck: "Проверка фактов", arbitration: "Проверяем утверждения по источникам", recheck: "Проверяем новые утверждения",
   split: "Разбиение задания на части", split_audit: "Проверка полноты списка", conflicts: "Противоречия между частями",
   discover: "Поиск кандидатов", angles: "Новые направления поиска", screen: "Отсев", sources: "Поиск источников",
-  fill: "Заполнение таблицы", dispute: "Разбор спорного", frame: "Рамка отбора", conclusion: "Вывод по таблице" };
+  fill: "Заполнение таблицы", dispute: "Разбор спорного", frame: "Рамка отбора", conclusion: "Вывод по таблице",
+  setup: "Состав совета", inputs: "Входные данные" };
 // что происходит на этапе — простыми словами
 const STAGE_HINT = {
   framing: "председатель уточняет вопрос и критерии",
@@ -473,6 +474,7 @@ function updateParamsSummary() {
   $("paramsSummary").textContent = (changed.length ? `Изменено вручную: ${changed.join(", ")} · ` : "Как в настройках · ") + bits.join(" · ");
   $("paramsManual").hidden = !changed.length;
   $("paramsManualText").textContent = changed.length ? `Для этого вопроса изменено: ${changed.join(", ")}.` : "";
+  updateLineupWarn();
 }
 
 // Е2: ручная настройка — явно: что на этот вопрос отличается от «Настроек» (только поля, которые в режиме действуют)
@@ -582,6 +584,21 @@ function updateChairHint() {
   $("chairHint").textContent = !chair || mode === "evaluate" ? "" : judge
     ? `${chair} — председатель: ставит задачу, оценивает чужие варианты и пишет итог, своего не предлагает. Вариантов будет ${n} из ${names.length} моделей.`
     : `${chair} — председатель и тоже предлагает свой вариант. Вариантов будет ${n}.`;
+}
+
+// состав, который портит итог или расход (аудит G-02, G-04, B-05) — то же предупредит и заседание
+function updateLineupWarn() {
+  const box = $("lineupWarn");
+  if (!box || !config) return;
+  const names = selectedMembers();
+  const chair = $("chair").value, devil = fieldOn("devilField") ? $("devil").value : "";
+  const web = [...lineup.web].filter((n) => names.includes(n));
+  const out = [];
+  if (devil && devil === chair) out.push(`${esc(chair)} — и председатель, и адвокат дьявола: пишет нарочно спорный вариант и сам подводит итог. Лучше выбрать адвокатом другого участника.`);
+  if (names.length === 2 && ["debate", "quick", "creative", "research"].includes(mode)) out.push("Два участника — итог будет «Предварительным»: каждый голосует только за чужой вариант. Для окончательного итога нужно 3 участника и больше.");
+  if (fieldOn("webField") && names.length > 2 && web.length === names.length && !["evaluate", "selection"].includes(mode)) out.push(`Поиск включён у всех (${names.length}) — каждый поиск оплачивается отдельно, расход заметно выше. Обычно хватает одного-двух участников с поиском.`);
+  box.innerHTML = out.join("<br>");
+  box.hidden = !out.length;
 }
 
 // переключатели — по умолчаниям из config.yaml (только при загрузке, чтобы смена участников их не сбрасывала)
@@ -942,6 +959,14 @@ async function doEstimate() {
   } catch (e) { showFormError(e.message); return null; }
 }
 
+// config.yaml повреждён — программа работает на последних исправных настройках (аудит F-01): сказать прямо
+function showConfigProblem(text) {
+  const el = $("cfgProblem");
+  if (!el) return;
+  el.hidden = !text;
+  el.innerHTML = text ? `<b>Настройки не сохранены как надо.</b> ${esc(text)}` : "";
+}
+
 let membersBound = false;
 // программа устарела — заседание пойдёт на старой логике (21.11 так BioGrowing выпал на старой версии): предупредить
 async function staleCheck() {
@@ -960,6 +985,7 @@ async function staleCheck() {
 async function initForm() {
   staleCheck();
   config = await api("/api/config");
+  showConfigProblem(config.config_problem);
   if (config.upload) {
     uploadCfg = config.upload;
     $("fileInput").accept = uploadCfg.accept.join(",");
@@ -1815,7 +1841,7 @@ function apply(s, ev) {
       if (ev.rows && ev.rows[0]) logAdd(s, `Голосование: лидирует вариант ${ev.rows[0].label}`);
       break;
     case "warning":
-      logAdd(s, `⚠️ ${ev.member}${ev.stage ? ` (${STAGE_NAME[ev.stage] || ev.stage})` : ""}: ${ev.text}`, "k-warn");
+      logAdd(s, `⚠️ ${ev.member || ""}${ev.stage ? ` (${STAGE_NAME[ev.stage] || ev.stage})` : ""}: ${ev.text}`, "k-warn");
       break;
     case "ledger":
       s.ledger = ev.ledger || null;
@@ -2564,7 +2590,9 @@ function renderVerdict(s) {
   const coLead = (s.coLeaders || []).filter((l) => !excl.includes(l));
   const tie = coLead.length > 1;
   // председатель не ответил: итог не окончательный, «выбор председателя» не выдумывается (аудит 13.12, №01, №02)
-  const unfinished = s.mode !== "selection" && (!!v.unfinished || String(v.why || "").startsWith("Председатель не ответил"));
+  const unfinished = s.mode !== "selection" && (!!v.unfinished || /^(Председатель не ответил|Ответ председателя не прошёл)/.test(String(v.why || "")));
+  // ответил, но ответ отклонён проверкой — это не «не ответил»: ответ оплачен (аудит, B-04)
+  const chairSay = /^ответ председателя/i.test(String(v.unfinished || "")) || /^Ответ председателя/.test(String(v.why || "")) ? "Ответ председателя не прошёл проверку" : "Председатель не ответил";
   const deviated = lead && v.winner && v.winner !== lead && !coLead.includes(v.winner) && v.acceptable !== false;
   const wc = copts[v.winner];
   const conditional = !!wc && (wc.status === "unknown" || wc.status === "conflict") && v.acceptable !== false;
@@ -2597,7 +2625,7 @@ function renderVerdict(s) {
   const dec = renderDecision(s);
   if (dec && (dec.status === "unfinished" || dec.status === "none_fit" || (dec.leader || []).length > 1)) $("vTitle").textContent = dec.head;
   if (!dec && deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
-  if (!dec && unfinished) warns.push(`Председатель не ответил — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
+  if (!dec && unfinished) warns.push(`${chairSay} — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
   if (!dec && tie) warns.push(`Варианты ${coLead.join(", ")} набрали одинаково — по голосам их не различить${coLead.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
   if (!dec && excl.includes(voteLead) && okLead && v.acceptable !== false) warns.push(`Лидер голосования ${voteLead} нарушает обязательное условие (${condIssues(copts[voteLead])}) — решение выбирается из подходящих; лучший из них по голосам — ${okLead}.`);
   if (!dec && conditional) warns.push(`Выбор условный: у варианта ${v.winner} не подтверждено ${condIssues(wc)}. Прежде чем действовать, проверьте это.`);

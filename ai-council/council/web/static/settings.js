@@ -31,6 +31,7 @@ async function openSettings() {
     SET.data = r.settings; SET.orig = JSON.stringify(r.settings); SET.writable = r.writable; SET.logo = r.logo;
     SET.defaults = r.defaults || null;
     SET.logoWritable = r.logo_writable;
+    if (typeof showConfigProblem === "function") showConfigProblem(r.config_problem);
   } catch (e) {
     $("setBody").innerHTML = `<div class="error">${esc(e.message)}</div>`;
     return;
@@ -152,6 +153,7 @@ function renderSettings() {
         <label class="field"><span>Председатель</span>${sel("sChair", enabled, d.chair, ro)}</label>
         <label class="field"><span>Адвокат дьявола</span>${sel("sDevil", [["", "— нет —"], ...enabled], d.devil_advocate || "", ro)}</label>
       </div>
+      <div id="sDevilWarn" class="set-notice warn small" role="status" ${d.devil_advocate && d.devil_advocate === d.chair ? "" : "hidden"}>${DEVIL_WARN}</div>
       <label class="switch"><input type="checkbox" id="sChairProposes" ${d.chair_proposes ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Председатель тоже предлагает решение</b><small>По умолчанию он только ставит задачу, голосует и пишет итог.</small></span></label>
       <label class="switch"><input type="checkbox" id="sChairFollows" ${d.chair_follows_vote ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
@@ -169,7 +171,7 @@ function renderSettings() {
         <label class="field"><span>Режим по умолчанию</span>${sel("sMode", MODES, d.mode, ro)}</label>
         <label class="field"><span>Раундов критики</span><input type="number" id="sRounds" min="0" max="5" value="${d.debate_rounds}" ${ro}></label>
         <label class="field"><span>Лимит заседания, $</span><input type="number" id="sBudget" min="0.01" step="any" value="${d.max_cost_usd}" ${ro}></label>
-        <label class="field"><span>Кворум</span><input type="number" id="sQuorum" min="1" value="${d.min_quorum}" ${ro}><small class="hint">минимум вариантов, чтобы продолжить</small></label>
+        <label class="field"><span>Кворум</span><input type="number" id="sQuorum" min="1" value="${d.min_quorum}" ${ro}><small class="hint">минимум вариантов, чтобы продолжить; при 4+ авторах в обсуждении и исследовании — не меньше «Кворума при 4+ авторах» (сейчас ${esc(String(d.quorum_large ?? 3))}, «Тонкая настройка»)</small></label>
         <label class="field"><span>Глубина рассуждений</span>${sel("sEffort", EFFORTS.slice(1), d.reasoning_effort, ro)}<small class="hint">для «думающих» моделей</small></label>
         <label class="field"><span>Лимит длины ответа, токенов</span><input type="number" id="sMaxTokens" min="500" step="500" value="${d.max_tokens}" ${ro}><small class="hint">платится только написанное; при меньшем пределе длинные ответы дописываются продолжениями, и каждое заново читает весь вход — рекомендуем 16000</small></label>
         <label class="field"><span>Температура</span><input type="number" id="sTemp" min="0" max="2" step="0.1" value="${d.temperature}" ${ro}><small class="hint">0 — строже, 1 — креативнее</small></label>
@@ -722,8 +724,10 @@ function bindSettings() {
     d.members.push({ name: `model${n}`, model: "", enabled: true, reasoning_effort: null, temperature: null, max_tokens: null, _new: true });
     renderSettings(); setDirty();
   });
-  on("sChair", "change", (e) => { d.chair = e.target.value; setDirty(); });
-  on("sDevil", "change", (e) => { d.devil_advocate = e.target.value || null; setDirty(); });
+  // председатель — он же адвокат дьявола: сам пишет нарочно спорный вариант и сам выбирает итог (аудит G-02)
+  const devilWarn = () => { if ($("sDevilWarn")) $("sDevilWarn").hidden = !(d.devil_advocate && d.devil_advocate === d.chair); };
+  on("sChair", "change", (e) => { d.chair = e.target.value; devilWarn(); setDirty(); });
+  on("sDevil", "change", (e) => { d.devil_advocate = e.target.value || null; devilWarn(); setDirty(); });
   on("sChairProposes", "change", (e) => { d.chair_proposes = e.target.checked; setDirty(); });
   on("sChairFollows", "change", (e) => { d.chair_follows_vote = e.target.checked; setDirty(); });
   on("sCondRules", "change", (e) => { d.condition_rules = e.target.checked; setDirty(); });
@@ -815,6 +819,8 @@ function bindSettings() {
   });
   on("bLogoDel", "click", () => { d.branding.logo = ""; renderSettings(); setDirty(); });
 }
+
+const DEVIL_WARN = "Председатель — он же адвокат дьявола: пишет нарочно спорный вариант и сам подводит итог. Лучше назначить адвокатом другого участника.";
 
 function fixRoles() {
   const d = SET.data;
