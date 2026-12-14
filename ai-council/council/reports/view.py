@@ -511,7 +511,7 @@ class View:
 
     @property
     def decision_screen(self) -> dict[str, Any]:
-        """Статус итога, допуск вариантов и что может изменить выбор — та же структура, что на сайте и в боте."""
+        """Статус итога, допуск вариантов и что может изменить выбор — та же структура, что на сайте."""
         if "_decision" not in self.__dict__:
             from ..decision import summarize
             self.__dict__["_decision"] = summarize(self.d)

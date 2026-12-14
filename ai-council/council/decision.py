@@ -1,6 +1,6 @@
 """Экран решения (аудит 13.12, этап Г2): статус итога, допуск вариантов и что может изменить выбор.
 
-Одна структура из сохранённого результата заседания — для сайта, отчётов и бота, вживую и из архива:
+Одна структура из сохранённого результата заседания — для сайта и отчётов, вживую и из архива:
 
 - статус итога хранится отдельно от первого места и допуска:
   - «окончательный» — решение есть, условия у него подтверждены, голоса его различают;
@@ -70,7 +70,9 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
     info_opts = cond.get("options") or {}
     items = info_items if enforce else []
     opts = (cond.get("options") or {}) if items else {}
-    ballots = {m: list((b or {}).get("ranking") or []) for m, b in (d.get("ballots") or {}).items()}
+    # неназванные в неполном бюллетене (unranked) делят последнее место — с ними прямого сравнения не было
+    ballots = {m: [x for x in (b or {}).get("ranking") or [] if x not in ((b or {}).get("unranked") or [])]
+               for m, b in (d.get("ballots") or {}).items()}
     ballots = {m: r for m, r in ballots.items() if r}
     winner = v.get("winner") or ""
     rejected = v.get("acceptable", True) is False
@@ -418,7 +420,7 @@ def _selection(d: dict[str, Any]) -> dict[str, Any]:
         return _dossier(d)
     rank = list(sel.get("ranking") or [])
     elig = sel.get("eligibility") or {}
-    # статус, причины и решение — из единой структуры итога (этап Ж): те же, что в Excel, отчёте и боте
+    # статус, причины и решение — из единой структуры итога (этап Ж): те же, что в Excel и отчёте
     from .outcome import rows as outcome_rows
     ranked = {r["id"]: r for r in outcome_rows(sel) if r.get("rank") is not None}
     code = {"eligible": "eligible", "conditional": "pending", "violates": "excluded", "ranked": "open"}

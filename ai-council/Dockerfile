@@ -1,4 +1,4 @@
-# Образ «Совета нейросетей»: один образ для Telegram-бота, веб-интерфейса и командной строки.
+# Образ «Совета нейросетей»: один образ для веб-интерфейса и командной строки.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -36,7 +36,7 @@ RUN (python -m playwright install --with-deps chromium && chmod -R a+rX /ms-play
 COPY council ./council
 COPY config.yaml ./config.yaml
 
-# Работаем не от root; папка runs/ — для отчётов и настроек бота (подключается как том)
+# Работаем не от root; папка runs/ — архив заседаний и отчёты (подключается как том)
 RUN useradd --create-home --uid 1000 council \
     && mkdir -p /app/runs \
     && chown -R council:council /app/runs
@@ -47,5 +47,5 @@ RUN chmod 755 /usr/local/bin/council-entrypoint
 ENV HOME=/home/council
 ENTRYPOINT ["council-entrypoint"]
 
-# По умолчанию — Telegram-бот. Веб: `python -m council web --host 0.0.0.0`
-CMD ["python", "-m", "council", "telegram"]
+# По умолчанию — веб-интерфейс на порту 8000. Командная строка: python -m council ask "вопрос"
+CMD ["python", "-m", "council", "web", "--host", "0.0.0.0", "--port", "8000"]

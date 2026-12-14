@@ -1,4 +1,4 @@
-"""Аудит, этап У1 «Сохранность данных»: F-01 config.yaml, F-02 журнал, F-03 повреждённое заседание, F-04 бот."""
+"""Аудит, этап У1 «Сохранность данных»: F-01 config.yaml, F-02 журнал, F-03 повреждённое заседание, F-04 атомарная запись."""
 import json
 
 import pytest
@@ -179,10 +179,10 @@ def test_write_in_place_verifies_and_keeps_old_on_mismatch(tmp_path, monkeypatch
     assert p.read_text(encoding="utf-8") == "old"
 
 
-# ------------------------------------------------------------ F-04 настройки чатов бота
+# ------------------------------------------------------------ F-04 запись файла целиком или никак
 
 def test_write_atomic_keeps_old_file_when_replace_fails(tmp_path, monkeypatch):
-    p = tmp_path / "telegram_settings.json"
+    p = tmp_path / "settings.json"
     p.write_text('{"1": {}}', encoding="utf-8")
 
     def boom(a, b):
@@ -192,22 +192,7 @@ def test_write_atomic_keeps_old_file_when_replace_fails(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         safefile.write_atomic(p, '{"2": {}}')
     assert p.read_text(encoding="utf-8") == '{"1": {}}'
-    assert [x.name for x in tmp_path.iterdir()] == ["telegram_settings.json"]  # временный файл убран
-
-
-def test_bot_saves_chat_settings_atomically(tmp_path, monkeypatch):
-    from council.telegram import bot as bot_mod
-    used = []
-    monkeypatch.setattr(bot_mod, "write_atomic", lambda p, t: used.append(p) or p.write_text(t, encoding="utf-8"))
-    path = write_cfg(tmp_path)
-
-    class Api:
-        pass
-
-    b = bot_mod.CouncilBot(Api(), path, allowed_users={1})
-    b.chat_settings(1)
-    b._save_settings()
-    assert used == [b.settings_path] and json.loads(b.settings_path.read_text(encoding="utf-8"))
+    assert [x.name for x in tmp_path.iterdir()] == ["settings.json"]  # временный файл убран
 
 
 # ------------------------------------------------------------ F-03 повреждённое заседание

@@ -238,7 +238,7 @@ function renderSettings() {
         <label class="field"><span>Подробность</span>
           <select id="sLogLevel" ${ro}>${[["debug", "максимально подробно (каждый запрос к модели и действие)"], ["info", "главное"], ["warning", "только сбои"]]
             .map(([v, t]) => `<option value="${v}" ${(d.log_level ?? "debug") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-          <small class="hint">runs/logs/web.log и bot.log; скачать — «Программа → Скачать журналы программы». Уровень на сайте меняется сразу, у бота — после перезапуска. Ключи и токены в журнал не попадают</small></label>
+          <small class="hint">runs/logs/web.log; скачать — «Программа → Скачать журналы программы». Уровень меняется сразу. Ключи и токены в журнал не попадают</small></label>
         <label class="field"><span>Размер файла журнала, МБ</span><input type="number" data-k="log_file_mb" min="1" max="200" step="1" value="${d.log_file_mb ?? 10}" ${ro}></label>
         <label class="field"><span>Сколько файлов хранить</span><input type="number" data-k="log_files" min="2" max="50" step="1" value="${d.log_files ?? 10}" ${ro}><small class="hint">старые удаляются сами; новый размер — после перезапуска</small></label>
       </div>
@@ -962,7 +962,7 @@ function renderUpgrades() {
 
 /* ------------------------------------------------------------ программа: версия, обновление, перезапуск */
 
-// тема и «Путь к решению» (этап К1, проба) — на этом устройстве, без сохранения настроек сервера и без перезапуска
+// тема — на этом устройстве, без сохранения настроек сервера и без перезапуска
 function viewPrefRender() {
   const box = $("viewPref");
   if (!box) return;
@@ -971,17 +971,7 @@ function viewPrefRender() {
     <div class="seg" role="radiogroup" aria-label="Тема оформления">${["auto", "light", "dark"].map((v) =>
       `<label><input type="radio" name="themeOpt" value="${v}" ${T.get() === v ? "checked" : ""}><span>${T.NAMES[v]}</span></label>`).join("")}</div>
     <p class="hint">«Как в системе» — как настроено на телефоне или компьютере. Выбор действует на этом устройстве; тему можно сменить и значком в шапке.</p>` : "";
-  const path = window.DecisionPath ? `<h2 class="sub-h">Вид результата</h2>
-    <label class="switch"><input type="checkbox" id="pathPref" ${window.DecisionPath.flagOn() ? "checked" : ""}><span class="sw" aria-hidden="true"></span>
-      <span><b>Путь к решению (проба)</b><small>Под итогом «Дебатов» — что решили и почему: варианты по местам голосования,
-      условия, главное замечание к каждому и какие мысли из других вариантов вошли в ответ. Текст итога и отчёты не меняются.
-      Действует на этом устройстве.</small></span></label>` : "";
-  box.innerHTML = theme + path;
-  if (!path) return;
-  $("pathPref").addEventListener("change", (e) => {
-    window.DecisionPath.setFlag(e.target.checked);
-    toast(e.target.checked ? "«Путь к решению» включён — он появится под итогом «Дебатов»" : "«Путь к решению» выключен");
-  });
+  box.innerHTML = theme;
 }
 
 async function renderSystem(first) {
@@ -1120,6 +1110,9 @@ function startPolling() {
       if (sawDown || (SET.restarting && st.state === "done")) {
         clearInterval(SET.poll); SET.poll = null;
         if (st.state === "failed") { SET.restarting = false; notice("Операция завершилась с ошибкой — подробности в журнале ниже.", "bad"); renderSystem(false); return; }
+        // после обновления, перезапуска или возврата версии — на главный экран, а не обратно в «Настройки»
+        try { if (sawDown || SET.restarting) sessionStorage.setItem("afterRestart", st.action || "restart"); } catch { /* приватный режим */ }
+        try { history.replaceState(null, "", location.pathname + location.search); } catch { /* останемся где были */ }
         location.reload();
         return;
       }

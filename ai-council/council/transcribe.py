@@ -1,6 +1,6 @@
 """Расшифровка голоса: декодирование любого аудио в WAV и распознавание моделью OpenRouter с аудиовходом.
 
-Голосовые Telegram (OGG/Opus), запись браузера (WebM/Opus в Chrome, MP4/AAC в Safari), MP3 и т. п.
+Аудиофайлы OGG/Opus, запись браузера (WebM/Opus в Chrome, MP4/AAC в Safari), MP3 и т. п.
 декодируются библиотекой PyAV (собственные кодеки внутри пакета, системный ffmpeg не нужен).
 """
 from __future__ import annotations

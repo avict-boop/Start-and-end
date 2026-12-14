@@ -1089,7 +1089,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                     if sp.get("mock") and sp.get("mode") == "selection":  # демо-страницы — только «Отбору»
                         from ..mock import mock_pages
                         council.link_checker = mock_pages
-                    # часть серии: свои объекты; сводка: реестры частей (общее с ботом — council/series.apply_spec)
+                    # часть серии: свои объекты; сводка: реестры частей (council/series.apply_spec)
                     await asyncio.to_thread(SR.apply_spec, council, sp, archive())
                     if journal.replayable or journal.loose:
                         st.push({"type": "resumed", "replayable": journal.replayable or len(journal.loose),
@@ -1511,7 +1511,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         if cp is None:
             raise HTTPException(404, "заседание не найдено или уже завершено")
         if await asyncio.to_thread(cp.is_live):
-            raise HTTPException(409, "это заседание сейчас идёт в другом процессе (например, в Telegram-боте)")
+            raise HTTPException(409, "это заседание сейчас идёт в другом процессе (например, запущено из командной строки)")
         budget = budget_in
         spent = float(cp.spec.get("spent") or 0) or await asyncio.to_thread(lambda: Journal(cp.journal_path).spent)
         if budget:
@@ -1951,6 +1951,54 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         if st0 in ("paused", "interrupted"):
             raise HTTPException(409, "сводный отчёт на паузе — нажмите «Продолжить серию» (оплаченное не повторится)")
         return {"id": await start_summary(series_id)}
+
+    @app.delete("/api/series/{series_id}")
+    async def series_delete(series_id: str) -> dict[str, Any]:
+        """Удалить серию целиком: части, сводный отчёт и файлы серии. Идущая серия сначала останавливается
+        (новые части не запускаются, идущие прерываются); потраченное на неё не возвращается."""
+        import shutil
+        rd = runs_dir(base_config())
+        s = await asyncio.to_thread(SR.load, rd, series_id)
+        if not s:
+            raise HTTPException(404, "серия не найдена")
+        sids = [x for x in [p.get("session_id") or "" for p in s["parts"]] + [s.get("summary_id") or ""]
+                if x and ID_RE.match(x)]
+        waits = []
+        t = series_tasks.pop(series_id, None)
+        if t is not None and not t.done():  # сначала очередь серии — чтобы не запустила следующую часть
+            t.cancel()
+            waits.append(t)
+        for x in sids:
+            st = runs.get(x)
+            if st is not None and st.status == "running" and st.task is not None:
+                st.task.cancel()
+                waits.append(st.task)
+        if waits:
+            await asyncio.wait(waits, timeout=20)
+        if any(runs.get(x) is not None and runs[x].status == "running" for x in sids):
+            raise HTTPException(409, "часть серии ещё останавливается — повторите через минуту")
+        series_wait.pop(series_id, None)
+        cps = {}
+        for x in sids:
+            cp = await asyncio.to_thread(Checkpoint.load, rd, x)
+            if cp is None:
+                continue
+            for _ in range(20):  # блокировка «паспорта» остановленной части снимается чуть позже
+                if not await asyncio.to_thread(cp.is_live):
+                    break
+                await asyncio.sleep(0.25)
+            else:
+                raise HTTPException(409, "часть этой серии сейчас идёт в другом процессе")
+            cps[x] = cp
+        for x in sids:
+            runs.pop(x, None)
+            await asyncio.to_thread(archive().delete, x)
+            if x in cps:
+                await asyncio.to_thread(cps[x].remove)
+        await asyncio.to_thread(shutil.rmtree, series_files_dir(series_id), True)
+        await asyncio.to_thread(SR.remove, rd, series_id)
+        log.info("серия %s удалена (заседаний: %d)", series_id, len(sids))
+        return {"ok": True, "sessions": len(sids)}
 
     @app.post("/api/search-test")
     async def search_test(body: SearchTest | None = None) -> dict[str, Any]:

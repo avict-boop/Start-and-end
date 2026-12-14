@@ -136,7 +136,7 @@ def test_core07_new_numbers_of_the_chair_are_marked(tmp_path):
     v = View(r.to_dict())
     assert any(t == "В итоге есть новые числа" and "900" in x for _, t, x in v.callouts)
     assert "В итоге есть новые числа" in render_md(v)
-    assert "Новые числа в итоге: 900" in _bot_summary(tmp_path, r)
+    assert "В итоге есть новые числа" in _saved_summary(tmp_path, r)
     # без новых чисел — без предупреждения; старые заседания без поля — тоже
     assert new_numbers("Цена 1 200,00 ₽ и 12,5 %; шаг 3; 2026 год", ["цена 1200 и 12.5"]) == []
     old = r.to_dict()
@@ -144,26 +144,14 @@ def test_core07_new_numbers_of_the_chair_are_marked(tmp_path):
     assert not any(t == "В итоге есть новые числа" for _, t, _ in View(old).callouts)
 
 
-def _bot_summary(tmp_path, res) -> str:
-    """Краткий итог бота для заседания (как после «Начать»): тот же View, что на сайте и в отчётах."""
-    import httpx
-    import yaml
-
+def _saved_summary(tmp_path, res) -> str:
+    """Итог заседания, открытого из архива: тот же View, что на сайте и в отчётах."""
+    from council.archive import Archive
     from council.report import save
-    from council.telegram.api import TelegramAPI
-    from council.telegram.bot import CouncilBot
-    from tests.test_telegram import CHAT, OWNER, FakeTelegram
 
     runs = tmp_path / "runs"
     stem = save(res, runs)["json"].stem
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text(yaml.safe_dump({"chair": "a", "runs_dir": str(runs),
-                                   "members": [{"name": n, "model": f"m/{n}"} for n in "ab"]}), encoding="utf-8")
-    fake = FakeTelegram()
-    bot = CouncilBot(TelegramAPI("T", transport=httpx.MockTransport(fake.handler), max_retries=1), cfg,
-                     allowed_users={OWNER}, edit_interval=0.01, mock_delay=0)
-    asyncio.run(bot.send_summary(CHAT, stem))
-    return fake.texts()[-1]
+    return render_md(Archive(runs).view(stem))
 
 
 class _Ctx(MockClient):
@@ -233,9 +221,9 @@ def test_r3_rules_off_vote_leader_wins_and_violation_is_only_shown():
     assert v.rules_off and not v.excluded_leader_line and "выключены в настройках" in render_md(v)
 
 
-def test_r3_rules_off_bot_names_the_violation(tmp_path):
+def test_r3_rules_off_saved_summary_names_the_violation(tmp_path):
     r, _ = go(_r03(_follows), options=OPTS3, q="Купить при цене до 100", cfg=OFF)
-    t = _bot_summary(tmp_path, r)
+    t = _saved_summary(tmp_path, r)
     assert "нарушено обязательное условие" in t and "Цена 130" in t and "выключены в настройках" in t
 
 

@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-// стоимость заседания — тем же форматом, что в отчётах, Excel, файле финалистов и боте (outcome.money, этап Ж)
+// стоимость заседания — тем же форматом, что в отчётах, Excel, файле финалистов (outcome.money, этап Ж)
 const costText = (x) => {
   const c = Number(x) || 0;
   if (!c || Math.round(c * 1e4) / 1e4 >= 1) return `$${c.toFixed(2)}`;
@@ -1172,7 +1172,6 @@ function showView(name) {
   closeMenus();
   if (name !== "session") {
     document.title = BASE_TITLE;
-    if (window.DecisionPath) window.DecisionPath.dispose();  // ушли с заседания — блок «Путь к решению» очищается
   }
 }
 
@@ -1192,21 +1191,32 @@ function goCompose() {
   loadPaused();
 }
 
-// напоминание на стартовом экране: есть заседания, которые можно продолжить
+// напоминание на стартовом экране: есть заседания, которые можно продолжить. Крестик скрывает его для этих
+// заседаний (запоминается на устройстве); появится новое приостановленное заседание — напоминание вернётся
+const PAUSED_HIDDEN = "pausedHidden";
+function pausedHidden() {
+  try { return new Set(JSON.parse(localStorage.getItem(PAUSED_HIDDEN) || "[]")); } catch { return new Set(); }
+}
 async function loadPaused() {
   let data;
   try { data = await api("/api/paused"); } catch { return; }
   const items = (data && data.items) || [];
   const b = $("pausedBanner");
-  b.hidden = !items.length;
-  if (!items.length) return;
+  const hidden = pausedHidden();
+  b.hidden = !items.length || items.every((it) => hidden.has(it.id));
+  if (b.hidden) return;
   const shown = items.slice(0, 3);
-  b.innerHTML = `<b>${items.length === 1 ? "Можно продолжить заседание" : `Можно продолжить: ${items.length} ${plural(items.length, "заседание", "заседания", "заседаний")}`}</b>`
-    + ` <span class="muted small">— полученные ответы сохранены, повторно не оплачиваются</span>`
+  b.innerHTML = `<div class="paused-head"><p><b>${items.length === 1 ? "Можно продолжить заседание" : `Можно продолжить: ${items.length} ${plural(items.length, "заседание", "заседания", "заседаний")}`}</b>`
+    + ` <span class="muted small">— полученные ответы сохранены, повторно не оплачиваются</span></p>`
+    + `<button type="button" class="icon-btn" id="pausedX" aria-label="Скрыть напоминание" title="Скрыть напоминание"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>`
     + `<ul class="paused-list">${shown.map((it) => `<li><a href="#/s/${encodeURIComponent(it.id)}" title="${esc(shortTitle(it.question, 300))}">`
       + `<span class="pq">${esc(shortTitle(it.question, 90))}</span><span class="pm">${esc(it.reason_text)} · потрачено ${money(it.spent)}</span>`
       + `<span class="pgo">Открыть →</span></a></li>`).join("")}</ul>`
     + (items.length > shown.length ? `<p class="paused-more"><a href="#/archive">Ещё ${items.length - shown.length} — в архиве</a></p>` : "");
+  $("pausedX").addEventListener("click", () => {
+    try { localStorage.setItem(PAUSED_HIDDEN, JSON.stringify(items.map((it) => it.id))); } catch { /* без памяти — только до перезагрузки */ }
+    b.hidden = true;
+  });
 }
 
 function goHome() {
@@ -1308,21 +1318,41 @@ async function deleteSession(id, title) {
 /* ------------------------------------------------------------ архив */
 
 let archiveTimer = null;
+// дата серии в том же виде, что у заседаний («14.12.2026 18:05»): сортировка и «сегодня/вчера» — общие
+function seriesDate(x) {
+  const d = new Date((x.created || 0) * 1000);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
 async function loadArchive() {
   const q = $("archiveSearch").value.trim();
   const mode = $("archiveMode").value;
-  loadSeriesList(!q && !mode);
-  let data;
-  try { data = await api(`/api/sessions?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`); }
-  catch (e) { $("archiveList").innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+  let data, sers = [];
+  try {
+    [data, sers] = await Promise.all([
+      api(`/api/sessions?q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}`),
+      api("/api/series").then((d) => (d && d.items) || [], () => []),
+    ]);
+  } catch (e) { $("archiveList").innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
   formats = data.formats || formats;
-  const items = data.items || [];
-  $("archiveCount").textContent = q || mode ? `Найдено: ${items.length}` : `${items.length} ${plural(items.length, "заседание", "заседания", "заседаний")}`;
-  if (!items.length) {
+  const qf = q.toLocaleLowerCase("ru");
+  sers = sers.filter((x) => (!mode || x.mode === mode) && (!qf || String(x.title || "").toLocaleLowerCase("ru").includes(qf)));
+  // серия — одна строка архива; её части и сводный отчёт открываются со страницы серии
+  const inSeries = new Set(sers.map((x) => x.id));
+  const sessions = (data.items || []).filter((it) => !(it.series && inSeries.has(it.series.id)));
+  const rows = [...sessions.map((it) => ({ k: it.id, it })), ...sers.map((x) => ({ k: x.id.replace(/^s-/, ""), ser: x }))]
+    .sort((x, y) => (x.k < y.k ? 1 : x.k > y.k ? -1 : 0));
+  const n = sessions.length;
+  $("archiveCount").textContent = q || mode ? `Найдено: ${rows.length}`
+    : [`${n} ${plural(n, "заседание", "заседания", "заседаний")}`, sers.length ? `${sers.length} ${plural(sers.length, "серия", "серии", "серий")}` : ""].filter(Boolean).join(" и ");
+  if (!rows.length) {
     $("archiveList").innerHTML = `<div class="arc-empty">${q || mode ? "Ничего не найдено. Попробуйте другое слово." : "Здесь появятся ваши заседания. Задайте первый вопрос в разделе «Новый»."}</div>`;
     return;
   }
-  $("archiveList").innerHTML = items.map((it) => {
+  $("archiveList").innerHTML = rows.map((r) => (r.ser ? seriesItem(r.ser) : sessionItem(r.it))).join("");
+}
+
+function sessionItem(it) {
     const done = it.status === "done";
     const meta = [niceDate(it), MODE_NAME[it.mode] || it.mode_name, it.members && it.members.length ? `${it.members.length} ${plural(it.members.length, "модель", "модели", "моделей")}` : "",
       it.attachments ? `${it.attachments} ${plural(it.attachments, "файл", "файла", "файлов")}` : "",
@@ -1341,31 +1371,35 @@ async function loadArchive() {
       ${done && it.winner && !it.unacceptable && it.mode !== "selection" ? `<div class="arc-win"><span class="lbl" style="width:24px;height:24px;font-size:.78rem;margin-right:.35rem;vertical-align:-2px">${esc(it.winner)}</span>${esc(it.winner_title)} <span class="muted">· ${esc(it.winner_author)}</span></div>` : ""}
       <div class="arc-meta">${meta}</div>
     </article>`;
-  }).join("");
+}
+
+function seriesItem(x) {
+  const going = x.status === "running" || x.status === "summary";
+  const status = x.status === "done" ? "" : `<span class="arc-status ${going ? "running" : esc(x.status)}">${esc(SERIES_STATUS[x.status] || x.status)}</span> `;
+  const meta = [niceDate({ id: x.id, date: seriesDate(x) }), MODE_NAME[x.mode] || "", `серия из ${x.total} ${plural(x.total, "части", "частей", "частей")}`,
+    money(x.cost)].filter(Boolean).map(esc).join(" · ");
+  const parts = x.status === "done" ? "Готово: все части и сводный отчёт"
+    : `Готово частей: ${x.done} из ${x.total}${x.summary ? (x.summary.status === "done" ? " · сводный отчёт есть" : "") : ""}`;
+  return `<article class="arc-item arc-series">
+      <div class="arc-q" data-open-series="${esc(x.id)}" tabindex="0" role="link" title="${esc(shortTitle(x.title, 300))}">${status}${esc(shortTitle(x.title))}</div>
+      <div class="arc-actions"><button type="button" class="icon-btn" data-ser-del="${esc(x.id)}" aria-label="Удалить серию" title="Удалить серию"><svg class="ic"><use href="#i-trash"/></svg></button></div>
+      <div class="arc-win"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg>${esc(parts)}</div>
+      <div class="arc-meta">${meta}</div>
+    </article>`;
+}
+
+async function deleteSeries(id, title, total) {
+  const ok = await ask({ title: "Удалить серию?", danger: true, ok: "Удалить",
+    html: `<p>«${esc(title)}»: все части (${total}), сводный отчёт и их файлы будут удалены. Если серия ещё идёт, она остановится — потраченное не вернётся. Это нельзя отменить.</p>` });
+  if (!ok) return false;
+  try { await api(`/api/series/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (err) { toast(err.message); return false; }
+  toast("Серия удалена");
+  return true;
 }
 
 const SERIES_STATUS = { running: "идёт", summary: "совет сводит", done: "готова", ready: "части готовы", stopped: "остановлена" };
 const PART_STATUS = { queued: "в очереди", running: "идёт", done: "готова", paused: "на паузе", interrupted: "прервана (перезапуск)",
   error: "ошибка", cancelled: "остановлена", missing: "нет данных" };
-
-async function loadSeriesList(show) {
-  let box = $("seriesList");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "seriesList";
-    box.className = "series-list";
-    $("archiveList").before(box);
-  }
-  if (!show) { box.hidden = true; return; }
-  let data;
-  try { data = await api("/api/series"); } catch { box.hidden = true; return; }
-  const items = (data && data.items) || [];
-  box.hidden = !items.length;
-  box.innerHTML = items.length ? `<h2 class="sub-h">Серии</h2>` + items.map((x) => `<a class="ser-row" href="#/series/${encodeURIComponent(x.id)}">
-      <span class="ser-t">${esc(shortTitle(x.title, 100))}</span>
-      <span class="arc-status ${x.status === "running" || x.status === "summary" ? "running" : esc(x.status)}">${esc(SERIES_STATUS[x.status] || x.status)}</span>
-      <span class="muted small">частей ${x.done}/${x.total}${x.summary ? " · сводка" : ""} · ${money(x.cost)}</span></a>`).join("") : "";
-}
 
 let seriesTimer = null;
 async function openSeries(id) {
@@ -1417,7 +1451,8 @@ async function renderSeries(id) {
         ${stopped ? `<button type="button" class="btn" id="serCont">Продолжить серию</button>` : ""}
         ${canSum ? `<button type="button" class="btn ${v.done === v.total ? "primary" : ""}" id="serSum">${stale ? "Свести заново" : v.done === v.total ? "Свести части советом" : `Свести готовые (${v.done} из ${v.total})`}</button>` : ""}
       </div>
-    </section>`;
+    </section>
+    <div class="row-actions ser-del"><button type="button" class="btn danger" id="serDel"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>Удалить серию</button></div>`;
   const rch = $("serRecheck");
   if (rch && !canSum) rch.onchange = () => api(`/api/series/${encodeURIComponent(id)}/summary_recheck`, { method: "POST", body: { recheck: rch.checked } }).catch((e) => toast(e.message));
   const cont = $("serCont");
@@ -1429,6 +1464,11 @@ async function renderSeries(id) {
     try { const r = await api(`/api/series/${encodeURIComponent(id)}/summary`, { method: "POST", body: { recheck: !!($("serRecheck") && $("serRecheck").checked) } }); toast("Совет сводит части"); if (r && r.id) loadHistory(); }
     catch (e) { toast(e.message); }
     renderSeries(id);
+  };
+  $("serDel").onclick = async () => {
+    $("serDel").disabled = true;
+    if (await deleteSeries(id, v.title, v.total)) { clearTimeout(seriesTimer); loadHistory(); openArchive(); return; }
+    if ($("serDel")) $("serDel").disabled = false;
   };
   if (v.status === "running" || v.status === "summary") seriesTimer = setTimeout(() => renderSeries(id), 5000);
 }
@@ -1583,12 +1623,26 @@ $("archiveList").addEventListener("click", async (e) => {
     if (await deleteSession(del.dataset.arcDel, title)) { loadArchive(); loadHistory(); }
     return;
   }
+  const sdel = e.target.closest("[data-ser-del]");
+  if (sdel) {
+    const row = sdel.closest(".arc-item");
+    const total = (row.querySelector(".arc-meta").textContent.match(/серия из (\d+)/) || [])[1] || "все";
+    sdel.disabled = true;
+    if (await deleteSeries(sdel.dataset.serDel, row.querySelector(".arc-q").textContent.trim(), total)) { loadArchive(); loadHistory(); }
+    sdel.disabled = false;
+    return;
+  }
+  const ser = e.target.closest("[data-open-series]");
+  if (ser) { openSeries(ser.dataset.openSeries); return; }
   const open = e.target.closest("[data-open]");
   if (open) openSession(open.dataset.open);
 });
 $("archiveList").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const ser = e.target.closest("[data-open-series]");
+  if (ser) { e.preventDefault(); openSeries(ser.dataset.openSeries); return; }
   const open = e.target.closest("[data-open]");
-  if (open && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openSession(open.dataset.open); }
+  if (open) { e.preventDefault(); openSession(open.dataset.open); }
 });
 
 $("history").addEventListener("click", async (e) => {
@@ -1985,7 +2039,6 @@ function render(s) {
   renderTally(s);
   renderProposals(s);
   renderMatrix(s);
-  syncPath(s);
 
   $("failSec").hidden = !s.failures.length;
   $("redoBox").hidden = !(s.done && s.failures.length);
@@ -2807,30 +2860,6 @@ $("proposals").addEventListener("click", (e) => {
   if (b && current) openProposal(current, b.dataset.full);
 });
 
-// карта идей (этап К1, проба): под итогом «Дебатов», если включена на устройстве; сбой карты не трогает остальной экран
-function syncPath(s) {
-  const box = $("pathSec");
-  if (!box) return;
-  const DP = window.DecisionPath;
-  try {
-    if (!DP || document.documentElement.dataset.decisionPath !== "on" || s !== current || view !== "session") {
-      box.hidden = true;
-      if (DP) DP.dispose();
-      return;
-    }
-    const active = () => s === current && view === "session";
-    box.hidden = !DP.update(s, {
-      active,
-      proposal: (l) => active() && openProposal(s, l),
-      review: (m, l) => active() && openReviewer(s, m, l),
-      answer: () => active() && $("vAnswer").scrollIntoView({ block: "start", behavior: "smooth" }),
-    });
-  } catch (e) {
-    box.hidden = true;
-    console.warn("«Путь к решению» недоступен", e);
-  }
-}
-
 function renderMatrix(s) {
   const reviewers = Object.keys(s.critiques);
   $("critiqueSec").hidden = !reviewers.length;
@@ -3490,6 +3519,9 @@ function route() {
   route();
   window.addEventListener("hashchange", route);
   window.addEventListener("popstate", route);
+  let after = "";  // страница открылась заново после обновления программы (см. settings.js, startPolling)
+  try { after = sessionStorage.getItem("afterRestart") || ""; sessionStorage.removeItem("afterRestart"); } catch { /* приватный режим */ }
+  if (after) toast({ update: "Программа обновлена", rollback: "Возвращена прошлая версия программы" }[after] || "Программа перезапущена");
 })();
 
 

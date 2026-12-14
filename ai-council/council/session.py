@@ -224,7 +224,7 @@ class Council:
         # сколько каждая модель писала на длинных этапах в прошлых заседаниях; и её потолок по каталогу
         self.model_out: dict[str, dict[str, int]] = dict((stage_out or {}).get("by_model") or {})
         self.model_max_out: dict[str, int] = {}
-        # общий учёт лимита ключа сайта и бота: остаток лимита и запросы всех идущих заседаний
+        # общий учёт лимита ключа для всех заседаний: остаток лимита и запросы всех идущих заседаний
         self.key_limit = key_limit
         self.shared = InFlight(shared_dir, session_id) if shared_dir and session_id else None
         # дата и время старта — метка заседания в журнале; 4 знака от полного номера различают заседания, начатые
@@ -410,16 +410,22 @@ class Council:
         self.journal.cost(member.name, 1, comp.prompt_tokens, comp.completion_tokens,
                           getattr(comp, "cached_tokens", 0) or 0, comp.cost)
         self._emit("cost", member=member.name, total=self.total_cost)
-        if not self._budget_warned and self.budget and self.total_cost >= self.budget * self.BUDGET_WARN:
-            self._budget_warned = True
-            self._emit("budget_warning", spent=round(self.total_cost, 4), budget=self.budget)
+        self._warn_budget(self._spent)
 
     BUDGET_WARN = 0.8  # при такой доле потраченного бюджета интерфейс предлагает его поднять
+
+    def _warn_budget(self, committed: float) -> None:
+        """Предупреждение «бюджет почти исчерпан» (интерфейс предлагает поднять лимит). committed — потрачено вместе
+        с запросами в работе и следующим запросом: резерв бюджета ставит паузу раньше, чем потрачено 80%, и
+        предупреждение должно прийти до паузы, а не после."""
+        if not self._budget_warned and self.budget and committed >= self.budget * self.BUDGET_WARN:
+            self._budget_warned = True
+            self._emit("budget_warning", spent=round(self.total_cost, 4), budget=self.budget)
 
     def set_budget(self, budget: float) -> None:
         """Поднять (или изменить) лимит бюджета прямо во время заседания."""
         self.budget = float(budget)
-        self._budget_warned = self.total_cost >= self.budget * self.BUDGET_WARN
+        self._budget_warned = self._spent >= self.budget * self.BUDGET_WARN
         self._emit("budget", budget=self.budget, spent=round(self.total_cost, 4))
         self._wake_gate()  # бюджет подняли — ждавшие «по два» запускаются сразу
 
@@ -606,6 +612,8 @@ class Council:
                 )
             cost_est = self._call_estimate(member, messages, max_tokens, web_search, stage) if self.cfg.budget_reserve else 0.0
             await self._check_key(cost_est)
+            if self.cfg.budget_reserve:  # лимит можно поднять прямо в обработчике (тогда проверка ниже — с новым)
+                self._warn_budget(self._spent + self._reserved + cost_est)
             log.debug("%sрезерв: %s · %s — этот запрос ≈$%.4f, в работе ≈$%.4f (%d), потрачено $%.4f из $%g",
                       self._tag, name, stage, cost_est, self._reserved, self._in_flight, self.total_cost, self.budget)
             if self.cfg.budget_reserve and self._spent + self._reserved + cost_est >= self.budget:
@@ -881,7 +889,7 @@ class Council:
 
     async def _check_key(self, cost_est: float) -> None:
         """Общий лимит ключа OpenRouter: остаток минус потраченное с последней сверки, минус запросы в работе у всех
-        заседаний сайта и бота. Не хватает — пауза «лимит ключа» до того, как ключ откажет посреди этапа."""
+        заседаний. Не хватает — пауза «лимит ключа» до того, как ключ откажет посреди этапа."""
         if not (self.cfg.key_reserve and self.key_limit):
             return
         now = time.monotonic()
@@ -1192,7 +1200,7 @@ class Council:
 
     def _setup_warnings(self, mode: str) -> None:
         """Состав совета, который портит итог или расход (аудит G-02, G-04, B-05). Заседание не останавливается —
-        предупреждение видно в ленте, в отчёте и в боте."""
+        предупреждение видно в ленте и в отчёте."""
         members = self.cfg.active_members
         if mode == "selection":
             return

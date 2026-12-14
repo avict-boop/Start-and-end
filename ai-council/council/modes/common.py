@@ -1,7 +1,7 @@
 """Общие этапы «классических» режимов — подробного обсуждения, быстрого ответа и выбора из вариантов.
 
 Каждый этап — функция, которой передаётся заседание (Council): через него идут запросы к моделям, учёт денег,
-события для сайта и бота, журнал для паузы. Порядок этапов задаёт файл режима (debate.py, quick.py,
+события для сайта, журнал для паузы. Порядок этапов задаёт файл режима (debate.py, quick.py,
 evaluate.py); исследование устроено иначе — research.py.
 """
 from __future__ import annotations
@@ -330,7 +330,7 @@ class Count:
 
 def count(c: Council, b: Board, rankings: dict[str, list[str]], *, decisive_notes: bool = True,
           **extra: Any) -> Count:
-    """Подсчёт голосов и диагностика бюллетеней; событие «tally» для сайта и бота."""
+    """Подсчёт голосов и диагностика бюллетеней; событие «tally» для сайта."""
     labels = list(b.proposals)
     rows = tally(labels, rankings, b.critiques)
     flags = ballot_flags(rows, rankings)

@@ -164,7 +164,7 @@ def rows(sel: dict[str, Any]) -> list[dict[str, Any]]:
 
 def unprocessed(sel: dict[str, Any], rs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Сколько кандидатов не обработано и почему: не проверены (предел), не удалось проверить, досье не собрано.
-    Одна строка для экрана решения, отчёта, Excel, файла финалистов и бота."""
+    Одна строка для экрана решения, отчёта, Excel и файла финалистов."""
     rs = rows(sel) if rs is None else rs
     pend = sum(1 for r in rs if r["status"] == "pending")
     unch = sum(1 for r in rs if r["status"] == "unchecked")

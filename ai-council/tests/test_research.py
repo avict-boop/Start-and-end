@@ -79,9 +79,13 @@ def test_research_pause_and_resume_replays_paid_answers(tmp_path):
     with pytest.raises(BudgetExceeded):
         run(Council(make_cfg(mode="research", max_cost_usd=0.009), MockClient(delay=0), seed=5,
                     journal=Journal(j)).run("Вопрос?"))
+    # сколько ответов успели оплатить до паузы: резерв останавливает раньше (по оценке цены запроса), чем лимит
+    import json
+    paid = sum(1 for line in j.read_text(encoding="utf-8").splitlines() if "parsed" in json.loads(line))
+    assert paid >= 3
     c = Council(make_cfg(mode="research", max_cost_usd=5), MockClient(delay=0), seed=5, journal=Journal(j))
     res = run(c.run("Вопрос?"))
-    assert c.replayed >= 8 and res.research["ledger"]["claims"]
+    assert c.replayed == paid and res.research["ledger"]["claims"]
 
 
 def test_chair_failure_gives_honest_fallback():

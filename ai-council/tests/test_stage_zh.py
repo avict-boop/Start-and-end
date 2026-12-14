@@ -19,7 +19,6 @@ from council.reports.html import render_html
 from council.reports.md import render_md
 from council.reports.view import View
 from council.reports.xlsx import selection_xlsx
-from council.telegram.bot import _status_lines
 from tests.test_dossier import _council as dossier_council
 from tests.test_selection import _council as table_council
 
@@ -202,8 +201,7 @@ def test_screen_and_bot_show_unprocessed(dossier_session):
     scr = summarize(d)
     assert "Не обработано: 2 — не проверены из-за предела: 1; досье не собрано: 1 (остались «под вопросом»)." \
         in scr["coverage"]["lines"]
-    lines = "\n".join(_status_lines(View(d)))
-    assert "Не обработано: 2" in lines
+    assert "Не обработано: 2" in render_md(View(d))
 
 
 def test_old_session_text_is_rebuilt_from_data_and_bad_data_keeps_it(dossier_session):

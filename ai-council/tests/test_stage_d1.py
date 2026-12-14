@@ -17,7 +17,6 @@ from council.reports.html import render_html
 from council.reports.md import render_md
 from council.reports.view import View
 from council.session import Council
-from council.telegram.bot import _status_lines
 from council.web.app import events_from_result
 
 
@@ -233,8 +232,6 @@ def test_dossier_screen_is_a_list_with_coverage_everywhere(tmp_path):
     from docx import Document
     doc = "\n".join(p.text for p in Document(io.BytesIO(render_docx(v))).paragraphs)
     assert "Охват: Найдено кандидатов: 1" in doc
-    bot = "\n".join(_status_lines(v, 2))
-    assert "🔎" in bot and "Что может изменить список" in bot
     ev = events_from_result(d, "x")
     assert any(e["type"] == "decision" and e["status"] == "list" for e in ev)
 

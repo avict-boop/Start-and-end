@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_FILES = 10
-MAX_FILE_BYTES = 20 * 1024 * 1024        # как у Telegram Bot API
+MAX_FILE_BYTES = 20 * 1024 * 1024        # предел одного файла
 MAX_DOC_CHARS = 60_000                    # на один документ
 MAX_TOTAL_DOC_CHARS = 150_000             # на все документы запроса
 # Тяжёлые файлы Office (аудит, А-01…А-03): .docx и .xlsx — это zip-архивы; 1 МБ сжатого текста может

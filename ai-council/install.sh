@@ -14,10 +14,8 @@ BRANCH="${BRANCH:-claude/multi-ai-comparison-tool-50nc5z}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/ai-council}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 ACCESS_FILE="${ACCESS_FILE:-/root/ai-council-access.txt}"
-TELEGRAM_API="${TELEGRAM_API:-https://api.telegram.org}"
 OPENROUTER_API="${OPENROUTER_API:-https://openrouter.ai/api/v1}"
 INSTALL_URL="https://raw.githubusercontent.com/avict-boop/Start-and-end/refs/heads/$BRANCH/ai-council/install.sh"
-ID_WAIT="${ID_WAIT:-300}"             # сколько секунд ждать сообщения боту
 HTTPS_WAIT="${HTTPS_WAIT:-180}"       # сколько ждать выпуска HTTPS-сертификата
 ASSUME_YES="${ASSUME_YES:-0}"         # 1 — без вопросов (значения из переменных окружения, остальное по умолчанию)
 SKIP_DEPS="${SKIP_DEPS:-0}"           # для тестов: не ставить пакеты и Docker
@@ -143,16 +141,6 @@ except Exception as e:
 
 # ------------------------------------------------------------------ HTTP
 
-TG_TOKEN=""
-tg() {  # tg метод '{json}' [таймаут]
-  local data="${2:-}"; [[ -n "$data" ]] || data='{}'
-  curl -sS --max-time "${3:-40}" -H 'Content-Type: application/json' -d "$data" \
-    "$TELEGRAM_API/bot$TG_TOKEN/$1" 2>/dev/null
-}
-tg_send() {
-  local body; body="$(jq -n --arg c "$1" --arg t "$2" '{chat_id: ($c|tonumber), text: $t, disable_web_page_preview: true}')"
-  tg sendMessage "$body" >/dev/null || true
-}
 or_status() {  # HTTP-код запроса к OpenRouter с ключом
   curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: Bearer $1" "$OPENROUTER_API/$2" 2>/dev/null || echo 000
 }
@@ -174,9 +162,7 @@ intro() {
   printf '%s  Несколько нейросетей решают вашу задачу как совет экспертов и выбирают лучший вариант.%s\n' "$C_DIM" "$C_END" >&2
   guide "Что понадобится (если чего-то нет — по ходу покажу, как получить)" \
     "1. Аккаунт OpenRouter с ключом и балансом от \$5 — через него работают все нейросети" \
-    "2. Telegram-бот — создаётся за минуту у @BotFather" \
-    "3. Telegram на телефоне или компьютере — чтобы подтвердить, что бот ваш" \
-    "4. По желанию: свой домен для веб-интерфейса (если нет — дам бесплатный адрес)" \
+    "2. По желанию: свой домен для веб-интерфейса (если нет — дам бесплатный адрес)" \
     "" \
     "Займёт 10–15 минут. Ключи и пароли остаются только на этом сервере."
   pause "Нажмите Enter, чтобы начать…"
@@ -317,64 +303,11 @@ setup_openrouter() {
   done
 }
 
-guide_botfather() {
-  guide "Как создать Telegram-бота" \
-    "1. Откройте в Telegram @BotFather (официальный, с синей галочкой): https://t.me/BotFather" \
-    "2. Нажмите «Запустить» и отправьте команду /newbot" \
-    "3. Введите имя бота — как он будет называться в чатах, например: Совет нейросетей" \
-    "4. Введите адрес (username) латиницей, обязательно на «bot», например: my_ai_council_bot" \
-    "   Если адрес занят, BotFather попросит другой." \
-    "5. BotFather пришлёт токен вида 1234567890:AAH…xyz — скопируйте его целиком." \
-    "" \
-    "Бот уже есть, но токен потерян: @BotFather → /mybots → ваш бот → API Token."
-}
-
-setup_telegram() {
-  step "Telegram-бот"
-  local token existing resp tries=0
-  existing="$(env_get TELEGRAM_BOT_TOKEN)"
-  token="${TELEGRAM_BOT_TOKEN:-}"
-  if [[ -z "$token" && -n "$existing" ]] && confirm "Оставить сохранённый токен бота $(mask "$existing")?" Y; then token="$existing"; fi
-  if [[ -z "$token" && -n "$TTY" ]] && ! confirm "Бот в Telegram уже создан?" N; then
-    guide_botfather; pause "Когда токен будет скопирован, нажмите Enter…"
-  fi
-  while :; do
-    if [[ -z "$token" ]]; then
-      token="$(ask_secret "Вставьте токен бота (ввод скрыт):")"
-      [[ -n "$token" ]] || fail "Без токена бот работать не может. Создайте бота у @BotFather и запустите скрипт снова."
-    fi
-    if [[ ! "$token" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]]; then
-      oops "Это не похоже на токен бота: он выглядит как 1234567890:AAH…xyz"
-      token=""; [[ -z "$TTY" ]] && fail "Неверный формат токена бота"; continue
-    fi
-    TG_TOKEN="$token"
-    if ! resp="$(tg getMe '{}' 20)" || [[ -z "$resp" ]]; then
-      fail "Сервер не может связаться с api.telegram.org. Вероятно, Telegram заблокирован в сети провайдера — возьмите сервер в другой стране."
-    fi
-    if [[ "$(printf '%s' "$resp" | jq -r '.ok')" == true ]]; then
-      BOT_USERNAME="$(printf '%s' "$resp" | jq -r '.result.username')"
-      ok "Бот найден: @$BOT_USERNAME"
-      break
-    fi
-    tries=$((tries + 1))
-    ((tries >= 3)) && fail "Telegram не принимает токен. Проверьте его: @BotFather → /mybots → бот → API Token."
-    oops "Telegram не принял токен: $(printf '%s' "$resp" | jq -r '.description // "ошибка"'). Скопируйте его ещё раз."
-    token=""; [[ -z "$TTY" ]] && fail "Неверный токен бота"
-  done
-  env_set TELEGRAM_BOT_TOKEN "$token"
-  local hook
-  hook="$(tg getWebhookInfo '{}' 20 | jq -r '.result.url // ""' 2>/dev/null || true)"
-  if [[ -n "$hook" ]]; then
-    warn "У бота настроен webhook ($hook) — с ним бот не получит сообщения"
-    if confirm "Отключить webhook?" Y; then tg deleteWebhook '{}' >/dev/null && ok "Webhook отключён"; fi
-  fi
-}
-
 build_image() {
   step "Сборка программы"
   if [[ "$SKIP_BUILD" == 1 ]]; then ok "Пропущено (SKIP_BUILD=1)"; return; fi
   info "При первом запуске это займёт 1–3 минуты…"
-  dc build -q bot >/tmp/ai-council-build.log 2>&1 || { tail -n 20 /tmp/ai-council-build.log >&2; fail "Сборка не удалась (подробности выше)"; }
+  dc build -q web >/tmp/ai-council-build.log 2>&1 || { tail -n 20 /tmp/ai-council-build.log >&2; fail "Сборка не удалась (подробности выше)"; }
   rm -f /tmp/ai-council-build.log
   ok "Программа собрана"
 }
@@ -506,78 +439,6 @@ setup_budget() {
   info "Совет: задайте ещё общий лимит на сам ключ — https://openrouter.ai/settings/keys → ключ → Credit limit."
 }
 
-wait_for_message() {  # печатает «id<TAB>имя<TAB>username» первого личного сообщения боту или ничего
-  local wait="$1" resp offset="" deadline found="" last
-  resp="$(tg getUpdates '{"timeout":0}' 20 || true)"
-  if [[ "$(printf '%s' "$resp" | jq -r '.error_code // 0' 2>/dev/null)" == 409 ]]; then
-    fail "Этот бот уже запущен где-то ещё (например, на вашем компьютере). Остановите его там и запустите скрипт снова."
-  fi
-  offset="$(printf '%s' "$resp" | jq -r '[.result[]?.update_id] | max // empty | . + 1' 2>/dev/null || true)"
-  deadline=$((SECONDS + wait))
-  while ((SECONDS < deadline)); do
-    resp="$(tg getUpdates "{\"timeout\":25${offset:+,\"offset\":$offset}}" 35 || true)"
-    [[ -z "$resp" ]] && { sleep 3; continue; }
-    [[ "$(printf '%s' "$resp" | jq -r '.error_code // 0')" == 409 ]] && fail "Этот бот уже запущен где-то ещё. Остановите другой экземпляр и запустите скрипт снова."
-    last="$(printf '%s' "$resp" | jq -r '[.result[]?.update_id] | max // empty')"
-    [[ -n "$last" ]] && offset=$((last + 1))
-    found="$(printf '%s' "$resp" | jq -r '[.result[]? | (.message // .edited_message // empty) | select(.chat.type == "private") | .from]
-               | first // empty | "\(.id)\t\(.first_name // "-")\t\(.username // "")"')"
-    if [[ -n "$found" ]]; then
-      tg getUpdates "{\"timeout\":0,\"offset\":$offset}" 20 >/dev/null || true   # пометить прочитанным
-      printf '%s' "$found"; return
-    fi
-  done
-}
-
-catch_user() {  # catch_user "кто" -> ID в stdout (или пусто)
-  local who="$1" found uid name uname
-  printf '\n%s  ➜ %s: откройте Telegram и напишите боту @%s любое сообщение, например «привет».%s\n' \
-    "$C_STEP" "$who" "$BOT_USERNAME" "$C_END" >&2
-  info "Ссылка на бота: https://t.me/$BOT_USERNAME"
-  if ((ID_WAIT >= 60)); then info "Жду до $((ID_WAIT / 60)) мин…"; else info "Жду до $ID_WAIT с…"; fi
-  found="$(wait_for_message "$ID_WAIT")"
-  if [[ -z "$found" ]]; then warn "Сообщение не пришло за отведённое время"; return 0; fi
-  IFS=$'\t' read -r uid name uname <<<"$found"
-  if confirm "Сообщение от: ${name}${uname:+ (@$uname)}, ID $uid. Дать доступ?" Y; then printf '%s' "$uid"; fi
-}
-
-setup_users() {
-  step "Кто может пользоваться ботом"
-  info "Бот тратит ваш баланс OpenRouter, поэтому отвечает только тем, кому вы открыли доступ."
-  local existing allowed uid
-  existing="$(env_get TELEGRAM_ALLOWED_USERS)"
-  allowed="${TELEGRAM_ALLOWED_USERS:-}"
-  if [[ -z "$allowed" && -n "$existing" ]] && confirm "Оставить доступ для ID: $existing?" Y; then allowed="$existing"; fi
-  dc stop bot >/dev/null 2>&1 || true   # пока бот запущен, он сам забирает сообщения
-  if [[ -z "$allowed" ]]; then
-    uid="$(catch_user "Вы")"
-    if [[ -n "$uid" ]]; then
-      allowed="$uid"
-      tg_send "$uid" "✅ Доступ открыт. Ещё пара минут — и совет будет готов к работе."
-    fi
-    while [[ ! "$allowed" =~ ^-?[0-9]+(,-?[0-9]+)*$ ]]; do
-      [[ -z "$TTY" ]] && fail "Не удалось определить ваш Telegram ID. Задайте его: TELEGRAM_ALLOWED_USERS=<id>"
-      info "Свой ID можно узнать у бота @userinfobot (он ответит числом)."
-      allowed="$(ask "Введите ваш Telegram ID:" "" | tr -d '[:space:]')"
-    done
-  fi
-  while [[ -n "$TTY" ]] && confirm "Дать доступ ещё кому-нибудь (семья, коллеги)?" N; do
-    info "Попросите человека найти бота @$BOT_USERNAME (ссылка: https://t.me/$BOT_USERNAME) и написать ему."
-    uid="$(catch_user "Другой человек")"
-    if [[ -z "$uid" ]]; then
-      uid="$(ask "Или введите его Telegram ID вручную (Enter — пропустить):" "" | tr -d '[:space:]')"
-    fi
-    if [[ "$uid" =~ ^-?[0-9]+$ ]]; then
-      [[ ",$allowed," == *",$uid,"* ]] || allowed="$allowed,$uid"
-      tg_send "$uid" "✅ Вам открыт доступ к «Совету нейросетей». Скоро бот заработает."
-      ok "Добавлен ID $uid"
-    fi
-  done
-  env_set TELEGRAM_ALLOWED_USERS "$allowed"
-  ALLOWED="$allowed"
-  ok "Доступ у ID: $allowed"
-}
-
 guide_dns() {
   guide "Как направить домен на сервер" \
     "Откройте управление DNS у регистратора домена (Reg.ru, Namecheap, Cloudflare и т. п.):" \
@@ -592,28 +453,26 @@ resolves_to() { getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | grep -qx "
 
 setup_web() {
   step "Веб-интерфейс"
-  info "Это то же, что бот, но в браузере: ход дебатов вживую, таблица оценок, история заседаний."
+  info "Через него вы задаёте вопросы совету: ход дебатов вживую, таблица оценок, история заседаний."
   local mode existing_mode choice def=1
   existing_mode="$(env_get WEB_MODE)"
   mode="${WEB_MODE:-}"
   if [[ -z "$mode" ]]; then
     printf '\n    1) Из любого места по адресу https://… с логином и паролем (рекомендуется)\n' >&2
-    printf '    2) Не нужен — только Telegram-бот\n' >&2
-    printf '    3) Только через SSH-туннель (для продвинутых)\n\n' >&2
-    case "$existing_mode" in none) def=2 ;; tunnel) def=3 ;; esac
+    printf '    2) Только через SSH-туннель (для продвинутых)\n\n' >&2
+    [[ "$existing_mode" == tunnel ]] && def=2
     while :; do
       choice="$(ask "Ваш выбор [$def]:" "$def")"
-      case "$choice" in 1) mode=https; break ;; 2) mode=none; break ;; 3) mode=tunnel; break ;; esac
-      oops "Введите 1, 2 или 3"; [[ -z "$TTY" ]] && fail "Неверный выбор"
+      case "$choice" in 1) mode=https; break ;; 2) mode=tunnel; break ;; esac
+      oops "Введите 1 или 2"; [[ -z "$TTY" ]] && fail "Неверный выбор"
     done
   fi
-  [[ "$mode" =~ ^(none|tunnel|https)$ ]] || fail "WEB_MODE должен быть none, tunnel или https"
+  # «none» осталось от версий с Telegram-ботом: теперь сайт — единственный вход, без домена — через туннель
+  [[ "$mode" == none ]] && mode=tunnel
+  [[ "$mode" =~ ^(tunnel|https)$ ]] || fail "WEB_MODE должен быть tunnel или https"
   env_set WEB_MODE "$mode"
   WEB_MODE="$mode"
-  case "$mode" in
-    none)   ok "Веб-интерфейс не нужен (включить позже: ai-council reconfigure)"; return ;;
-    tunnel) ok "Веб-интерфейс будет доступен через SSH-туннель"; return ;;
-  esac
+  if [[ "$mode" == tunnel ]]; then ok "Веб-интерфейс будет доступен через SSH-туннель"; return; fi
 
   local ip domain existing_domain
   ip="$(public_ip)"
@@ -683,35 +542,30 @@ setup_web() {
 }
 
 compose_profiles() {
-  case "${WEB_MODE:-none}" in https) echo "--profile https" ;; tunnel) echo "--profile web" ;; *) echo "" ;; esac
+  case "${WEB_MODE:-tunnel}" in https) echo "--profile https" ;; *) echo "" ;; esac
 }
 
 start_services() {
   step "Запуск"
   local profiles; profiles="$(compose_profiles)"
-  case "${WEB_MODE:-none}" in  # убрать то, что больше не нужно
-    none)   dc --profile https rm -sf web caddy >/dev/null 2>&1 || true ;;
-    tunnel) dc --profile https rm -sf caddy >/dev/null 2>&1 || true ;;
-  esac
+  [[ "${WEB_MODE:-tunnel}" == https ]] || dc --profile https rm -sf caddy >/dev/null 2>&1 || true  # убрать то, что больше не нужно
+  # --remove-orphans убирает и контейнер Telegram-бота, если он остался от прошлой версии
   # shellcheck disable=SC2086
-  dc $profiles up -d --force-recreate >/tmp/ai-council-up.log 2>&1 || { tail -n 15 /tmp/ai-council-up.log >&2; fail "Не удалось запустить контейнеры (подробности выше)"; }
+  dc $profiles up -d --force-recreate --remove-orphans >/tmp/ai-council-up.log 2>&1 || { tail -n 15 /tmp/ai-council-up.log >&2; fail "Не удалось запустить контейнеры (подробности выше)"; }
   rm -f /tmp/ai-council-up.log
 
-  local deadline=$((SECONDS + 60)) logs=""
+  local deadline=$((SECONDS + 90)) up=0
   while ((SECONDS < deadline)); do
-    logs="$(dc logs --no-color bot 2>&1 || true)"
-    if grep -q "бот @.* запущен" <<<"$logs"; then ok "Бот @$BOT_USERNAME работает"; break; fi
-    grep -q "Неверный TELEGRAM_BOT_TOKEN" <<<"$logs" && fail "Бот не принял токен"
+    if curl -fs --max-time 5 -o /dev/null http://127.0.0.1:8000/healthz 2>/dev/null; then up=1; break; fi
     sleep 2
   done
-  if ! grep -q "бот @.* запущен" <<<"$logs"; then
-    printf '%s\n' "$logs" | tail -n 15 >&2
-    grep -q "Telegram недоступен" <<<"$logs" && fail "Бот не может подключиться к Telegram с этого сервера (выше логи)."
-    fail "Бот не запустился за минуту (выше логи)"
+  if ((up == 0)); then
+    dc logs --no-color --tail 15 web >&2 2>/dev/null || true
+    fail "Программа не запустилась за полторы минуты (выше логи)"
   fi
+  ok "Программа работает"
 
-  if [[ "${WEB_MODE:-none}" == tunnel ]]; then ok "Веб-интерфейс запущен (доступ через SSH-туннель)"; fi
-  [[ "${WEB_MODE:-none}" == https ]] || return 0
+  if [[ "${WEB_MODE:-tunnel}" == tunnel ]]; then ok "Веб-интерфейс запущен (доступ через SSH-туннель)"; return 0; fi
   info "Получаю HTTPS-сертификат для $DOMAIN (обычно до минуты)…"
   local code="000" k=()
   [[ "$HTTPS_INSECURE" == 1 ]] && k=(-k)
@@ -727,7 +581,7 @@ start_services() {
     [[ "$nopass" == 401 ]] && ok "Без пароля вход закрыт"
   else
     dc --profile https logs --no-color --tail 15 caddy >&2 2>/dev/null || true
-    warn "Веб-интерфейс по адресу https://$DOMAIN пока не открывается. Частые причины: в панели провайдера закрыты порты 80/443 или домен ещё не указывает на сервер. Бот при этом работает."
+    warn "Веб-интерфейс по адресу https://$DOMAIN пока не открывается. Частые причины: в панели провайдера закрыты порты 80/443 или домен ещё не указывает на сервер. Сама программа при этом работает: её видно через SSH-туннель (ssh -L 8000:127.0.0.1:8000)."
   fi
 }
 
@@ -744,21 +598,21 @@ install_helper() {
 set -e
 cd "$APP_DIR"
 mode="\$(grep -E '^WEB_MODE=' .env 2>/dev/null | tail -n1 | cut -d= -f2)"
-case "\$mode" in https) P=(--profile https) ;; tunnel) P=(--profile web) ;; *) P=() ;; esac
+case "\$mode" in https) P=(--profile https) ;; *) P=() ;; esac
 dc() { docker compose "\${P[@]}" "\$@"; }
 case "\${1:-help}" in
   status)  dc ps ;;
-  logs)    docker compose --profile https logs -f --tail 100 "\${2:-bot}" ;;
-  restart) dc up -d --force-recreate ;;
+  logs)    docker compose --profile https logs -f --tail 100 "\${2:-web}" ;;
+  restart) dc up -d --force-recreate --remove-orphans ;;
   stop)    docker compose --profile https down ;;
   start)   dc up -d ;;
   update)  bash "$APP_DIR/deploy/web-control.sh" update-now ;;
-  ask)     shift; docker compose run --rm bot python -m council ask "\$@" ;;
-  archive) shift; docker compose run --rm bot python -m council archive "\$@" ;;
-  reports) shift; docker compose run --rm bot python -m council reports "\$@" ;;
-  stats)   docker compose run --rm bot python -m council stats ;;
-  models)  shift; docker compose run --rm bot python -m council models "\$@" ;;
-  search-test) shift; docker compose run --rm bot python -m council search-test "\$@" ;;
+  ask)     shift; docker compose run --rm web python -m council ask "\$@" ;;
+  archive) shift; docker compose run --rm web python -m council archive "\$@" ;;
+  reports) shift; docker compose run --rm web python -m council reports "\$@" ;;
+  stats)   docker compose run --rm web python -m council stats ;;
+  models)  shift; docker compose run --rm web python -m council models "\$@" ;;
+  search-test) shift; docker compose run --rm web python -m council search-test "\$@" ;;
   config)  "\${EDITOR:-nano}" config.yaml && echo "Сохранено: изменения подхватятся со следующего заседания." ;;
   password)
     read -r -s -p "Новый пароль веб-интерфейса (от 10 символов): " p1 && echo
@@ -769,10 +623,10 @@ case "\${1:-help}" in
     dc up -d --force-recreate web && echo "Пароль изменён." ;;
   access)  cat "$ACCESS_FILE" ;;
   reconfigure) curl -fsSL "$INSTALL_URL" | bash ;;
-  backup)  d="runs-backup-\$(date +%F)"; docker compose cp bot:/app/runs "\$d" && echo "Отчёты скопированы в $APP_DIR/\$d" ;;
+  backup)  d="runs-backup-\$(date +%F)"; docker compose cp web:/app/runs "\$d" && echo "Отчёты скопированы в $APP_DIR/\$d" ;;
   *) cat <<'HELP'
 ai-council — управление «Советом нейросетей»
-  status         состояние              logs [bot|web|caddy]  логи
+  status         состояние              logs [web|caddy]      логи
   restart        перезапуск             stop / start          остановить / запустить
   update         обновить программу     reconfigure           заново пройти настройку
   config         участники и модели     password              сменить пароль веб-интерфейса
@@ -789,16 +643,13 @@ EOF
 }
 
 write_access_file() {
-  local ip=""; [[ "${WEB_MODE:-none}" == tunnel ]] && ip="$(public_ip)"
+  local ip=""; [[ "${WEB_MODE:-tunnel}" == tunnel ]] && ip="$(public_ip)"
   (
     umask 077
     {
       echo "Совет нейросетей — данные доступа (файл виден только root)"
       echo "Создан: $(date '+%Y-%m-%d %H:%M')"
-      echo
-      echo "Telegram-бот: https://t.me/$BOT_USERNAME"
-      echo "Доступ у Telegram ID: ${ALLOWED:-}"
-      case "${WEB_MODE:-none}" in
+      case "${WEB_MODE:-tunnel}" in
         https)
           echo
           echo "Веб-интерфейс: https://$DOMAIN"
@@ -809,7 +660,7 @@ write_access_file() {
           echo "Веб-интерфейс: ssh -L 8000:127.0.0.1:8000 root@$ip, затем http://localhost:8000" ;;
       esac
       echo
-      echo "Ключ OpenRouter и токен бота: $APP_DIR/.env"
+      echo "Ключ OpenRouter: $APP_DIR/.env"
       echo "Участники и модели: $APP_DIR/config.yaml  (команда: ai-council config)"
       echo "Управление: ai-council help"
     } >"$ACCESS_FILE"
@@ -818,17 +669,10 @@ write_access_file() {
 }
 
 summary() {
-  local web_line="" first="${ALLOWED%%,*}"
-  [[ "${WEB_MODE:-none}" == https ]] && web_line="
-Веб-интерфейс: https://$DOMAIN (логин: $WEB_USER, пароль — у администратора сервера)"
-  [[ -n "$first" ]] && tg_send "$first" "🏛 Совет нейросетей запущен на сервере и готов к работе.
-Напишите любой вопрос — я покажу настройки и оценку стоимости. Справка: /help${web_line}"
-
   printf '\n%s══════════════════════════════════════════════════════%s\n' "$C_OK" "$C_END" >&2
   printf '%s ✅ Готово! Совет нейросетей работает.%s\n' "$C_OK" "$C_END" >&2
   printf '%s══════════════════════════════════════════════════════%s\n\n' "$C_OK" "$C_END" >&2
-  info "${C_B}Telegram:${C_END} https://t.me/$BOT_USERNAME — напишите вопрос (бот уже прислал приветствие)"
-  case "${WEB_MODE:-none}" in
+  case "${WEB_MODE:-tunnel}" in
     https)
       info "${C_B}Веб-интерфейс:${C_END} https://$DOMAIN"
       info "${C_B}Логин:${C_END} $WEB_USER   ${C_B}Пароль:${C_END} $WEB_PASSWORD"
@@ -841,7 +685,7 @@ summary() {
   info ""
   info "Все адреса и пароли сохранены в $ACCESS_FILE (виден только root)."
   info "Управление: ${C_B}ai-council${C_END} — status, logs, restart, update, config, password, access…"
-  info "Бот сам перезапускается после сбоев и перезагрузки сервера."
+  info "Программа сама перезапускается после сбоев и перезагрузки сервера."
   if ((${#WARNINGS[@]})); then
     printf '\n%s  Обратите внимание:%s\n' "$C_WARN" "$C_END" >&2
     local w; for w in "${WARNINGS[@]}"; do printf '%s  • %s%s\n' "$C_WARN" "$w" "$C_END" >&2; done
@@ -855,12 +699,10 @@ main() {
   install_deps
   fetch_code
   setup_openrouter
-  setup_telegram
   build_image
   choose_members
   check_models
   setup_budget
-  setup_users
   setup_web
   start_services
   install_helper

@@ -77,7 +77,7 @@ def download_name(stem: str, kind: str) -> str:
 
 
 def key_of(stem: str) -> str:
-    """Короткий ключ заседания (для кнопок Telegram, где callback_data ограничен 64 байтами)."""
+    """Короткий ключ заседания (для командной строки: ask --followup <ключ>)."""
     return hashlib.sha1(stem.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 
 

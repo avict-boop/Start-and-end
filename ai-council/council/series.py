@@ -55,6 +55,15 @@ def load(runs: Path, sid: str) -> dict[str, Any] | None:
         return None
 
 
+def remove(runs: Path, sid: str) -> bool:
+    """Удаляет файл серии (её заседания удаляет сайт — по номерам из этого файла)."""
+    try:
+        path_of(runs, sid).unlink()
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def all_series(runs: Path) -> list[dict[str, Any]]:
     d = series_dir(runs)
     out = []
@@ -136,8 +145,8 @@ def settings_for(n_objects: int, facts: int, base_checks: int, base_claims: int)
 
 
 def apply_spec(council: Any, spec: dict[str, Any], archive: Any) -> None:
-    """Что заседание серии берёт из своего «паспорта» — одинаково на сайте и в Telegram-боте (бот тоже умеет
-    продолжать приостановленные заседания сайта): объекты части задаёт программа, сводке — реестры частей."""
+    """Что заседание серии берёт из своего «паспорта» — одинаково при первом запуске и при
+    «Продолжить»/«Доделать»: объекты части задаёт программа, сводке — реестры частей."""
     # «Доделать» из архива собирает паспорт заново из записи заседания: тогда объекты и части берутся из
     # request.series (13.11 сводка после «Доделать» прошла без реестров частей — охват «3 из 22»)
     ser = dict((spec.get("request") or {}).get("series") or {})

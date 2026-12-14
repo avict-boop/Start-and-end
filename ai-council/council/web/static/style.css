@@ -824,6 +824,9 @@ a.brand:hover .brand-name { color: var(--accent); }
 .p-rewind select { max-width: 100%; }
 .paused-row input { width: 7.5rem; }
 .hist-paused { color: var(--warn); font-weight: 600; }
+.paused-head { display: flex; align-items: flex-start; gap: .5rem; }
+.paused-head p { margin: .55rem 0 0; flex: 1; min-width: 0; }
+.paused-head .icon-btn { flex: none; margin: -.45rem -.65rem 0 0; }
 .paused-list { margin: .5rem 0 0; padding: 0; list-style: none; display: grid; gap: .35rem; }
 .paused-list a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .05rem .8rem; align-items: center; padding: .5rem .7rem;
   border-radius: var(--radius-sm); background: var(--surface); color: var(--text); text-decoration: none; border: 1px solid transparent; }
@@ -1050,9 +1053,8 @@ details[open] > summary .params-edit { visibility: hidden; }
 .warn-text { color: var(--warn); }
 
 /* серии */
-.series-list { display: grid; gap: .4rem; margin-bottom: 1rem; }
-.ser-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .7rem .9rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: inherit; text-decoration: none; }
-.ser-row:hover { border-color: var(--line-strong); }
+.arc-series .arc-win .ic { width: 16px; height: 16px; margin-right: .35rem; vertical-align: -3px; color: var(--muted); }
+.ser-del { margin-top: .4rem; }
 .ser-t { font-weight: 600; flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 .row-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
 .split-part { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: .6rem .8rem; margin: .6rem 0; display: grid; gap: .4rem; }
@@ -1278,72 +1280,3 @@ details[open] > summary .params-edit { visibility: hidden; }
 .dscr-cov b { font-weight: 600; }
 .sel-plan { list-style: none; padding: 0; margin: .3rem 0 0; }
 .sel-plan li { padding: .4rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-
-/* ------------------------------------------------------------ путь к решению (этап К1, проба; включается в «Программе»)
-   Простой список на цветах приложения: итог сверху, дальше варианты по местам голосования. Правила — внутри #pathSec. */
-#pathSec .dp { display: grid; gap: .9rem; max-width: 780px; padding-top: .8rem; }
-#pathSec .dp-steps { margin: 0; font-size: .87rem; line-height: 1.45; color: var(--muted); }
-#pathSec .dp button { min-height: 0; padding: 0; border: 0; background: none; font-weight: inherit; font-size: inherit; color: inherit;
-  text-align: left; justify-content: flex-start; line-height: inherit; border-radius: var(--radius-sm); }
-#pathSec .dp-top { display: grid; gap: .45rem; justify-items: start; padding: .85rem 1rem; border: 1px solid var(--line);
-  border-left: 4px solid var(--ok); border-radius: var(--radius); background: var(--surface); min-width: 0; }
-#pathSec .dp-top[data-tone="warn"] { border-left-color: var(--warn); }
-#pathSec .dp-top[data-tone="bad"] { border-left-color: var(--bad); }
-#pathSec .dp button.dp-answer { display: block; font-size: 1.2rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
-#pathSec .dp button.dp-answer:hover { text-decoration: underline; text-underline-offset: 3px; }
-#pathSec .dp-top ul { margin: 0; padding-left: 1.1rem; font-size: .93rem; line-height: 1.45; }
-#pathSec .dp-top li { margin: .15rem 0; overflow-wrap: anywhere; }
-#pathSec .dp-h { margin-top: .35rem; font-size: .9rem; font-weight: 600; color: var(--muted); }
-#pathSec .dp-top ul.dp-inputs { list-style: none; padding: 0; display: grid; gap: .4rem; }
-#pathSec .dp-arrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .45rem; padding: .4rem .6rem; border-radius: var(--radius-sm);
-  background: var(--dec-soft); font-size: .93rem; line-height: 1.4; overflow-wrap: anywhere; }
-#pathSec .dp-arrow .lbl { width: 24px; height: 24px; font-size: .8rem; border-radius: 6px; }
-#pathSec .dp-from { font-weight: 600; color: var(--dec); white-space: nowrap; }
-#pathSec .dp-quote { min-width: 0; }
-#pathSec .dp-arrow .dp-why { flex-basis: 100%; }
-#pathSec .dp-why { color: var(--muted); font-size: .87rem; line-height: 1.4; overflow-wrap: anywhere; }
-#pathSec .dp button.dp-more, #pathSec .dp button.dp-link { color: var(--muted); font-size: .9rem; text-decoration: underline; text-underline-offset: 3px; padding: .15rem 0; }
-#pathSec .dp button.dp-link { color: var(--text); font-weight: 600; }
-#pathSec .dp-list-h { margin: .3rem 0 0; font-size: 1rem; }
-#pathSec .dp-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
-#pathSec .dp-row { display: grid; gap: .4rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; }
-#pathSec .dp-rhead { display: flex; align-items: flex-start; gap: .6rem; min-width: 0; }
-#pathSec .dp-row[data-basis] { border-color: var(--dec-line); box-shadow: inset 0 0 0 1px var(--dec-line); }
-#pathSec .dp-row[data-tone="bad"] { background: color-mix(in srgb, var(--bad-soft) 45%, var(--surface)); }
-#pathSec .dp-place { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--surface-2);
-  font-weight: 700; font-size: 1rem; color: var(--muted); }
-#pathSec .dp-row[data-basis] .dp-place { background: var(--dec-fill); color: var(--dec-on); }
-#pathSec .dp-main { display: grid; gap: .3rem; min-width: 0; justify-items: start; padding-left: 2.6rem; }
-#pathSec .dp button.dp-title { display: flex; align-items: flex-start; gap: .5rem; min-width: 0; padding-top: .2rem; font-weight: 600; font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
-#pathSec .dp-title .lbl { width: 26px; height: 26px; font-size: .82rem; border-radius: 6px; margin-top: -.05rem; }
-#pathSec .dp button.dp-title:hover span:last-child { text-decoration: underline; text-underline-offset: 3px; }
-#pathSec .dp-meta { font-size: .87rem; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
-#pathSec .dp-cond { display: flex; gap: .4rem; font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; }
-#pathSec .dp-cond b { flex: none; }
-#pathSec .dp-cond.ok b { color: var(--ok); } #pathSec .dp-cond.warn b { color: var(--warn); } #pathSec .dp-cond.bad { color: var(--bad); }
-#pathSec .dp-role { font-size: .92rem; font-weight: 600; line-height: 1.35; padding: .15rem .5rem; border-radius: 4px; color: var(--muted); }
-#pathSec .dp-role.plain { padding-inline: 0; }
-#pathSec .dp-role.ok { background: var(--ok-soft); color: var(--ok); }
-#pathSec .dp-role.warn { background: var(--warn-soft); color: var(--warn); }
-#pathSec .dp-role.bad { background: var(--bad-soft); color: var(--bad); }
-#pathSec .dp-arrow.out { margin-top: .1rem; }
-#pathSec .dp-fate { font-size: .87rem; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
-#pathSec .dp button.dp-obj { display: grid; gap: .1rem; width: 100%; margin-top: .2rem; padding: .45rem .6rem; border-left: 3px solid var(--bad);
-  background: var(--surface-2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: .93rem; line-height: 1.4; }
-#pathSec .dp-obj small { color: var(--muted); font-size: .8rem; font-weight: 600; }
-#pathSec .dp-clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
-#pathSec .dp-objs { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; width: 100%; }
-#pathSec .dp button.dp-obj-item { display: block; width: 100%; padding: .35rem .6rem; border-left: 2px solid var(--line-strong); font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; }
-#pathSec .dp button.dp-obj-item:hover, #pathSec .dp button.dp-obj:hover { background: var(--surface-3); }
-#pathSec .dp-note { margin: 0; font-size: .87rem; color: var(--muted); }
-@media (max-width: 560px) {
-  #pathSec .dp-row { padding: .7rem .75rem; }
-  #pathSec .dp-main { padding-left: 0; }
-  #pathSec .dp-place { width: 1.8rem; height: 1.8rem; font-size: .95rem; }
-  #pathSec .dp-top { padding: .75rem .8rem; }
-  #pathSec .dp button.dp-answer { font-size: 1.1rem; }
-}
-@media (forced-colors: active) {
-  #pathSec .dp-top, #pathSec .dp-row { border: 1px solid CanvasText; }
-  #pathSec .dp-role { border: 1px solid CanvasText; }
-}

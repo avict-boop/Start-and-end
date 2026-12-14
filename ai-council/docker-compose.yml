@@ -1,7 +1,6 @@
 # Запуск (обычно это делает install.sh):
-#   docker compose up -d                        — только Telegram-бот
-#   docker compose --profile web up -d          — + веб-интерфейс на localhost сервера (доступ через SSH-туннель)
-#   docker compose --profile https up -d        — + веб-интерфейс из интернета по HTTPS с паролем (нужны DOMAIN и WEB_PASSWORD в .env)
+#   docker compose up -d                        — веб-интерфейс на localhost сервера (доступ через SSH-туннель)
+#   docker compose --profile https up -d        — он же из интернета по HTTPS с паролем (нужны DOMAIN и WEB_PASSWORD в .env)
 # Подробности — DEPLOY.md
 
 x-common: &common
@@ -11,7 +10,7 @@ x-common: &common
   restart: unless-stopped
   volumes:
     - ./config.yaml:/app/config.yaml:ro   # правьте config.yaml на сервере без пересборки
-    - council-runs:/app/runs              # отчёты, стенограммы, настройки чатов бота
+    - council-runs:/app/runs              # архив заседаний: стенограммы, отчёты, вложения
     - ./branding:/app/branding:ro         # логотип для отчётов (см. branding в config.yaml)
   logging:
     driver: json-file
@@ -21,13 +20,8 @@ x-common: &common
   # mem_limit: 700m
 
 services:
-  bot:
-    <<: *common
-    command: ["python", "-m", "council", "telegram"]
-
   web:
     <<: *common
-    profiles: ["web", "https"]
     command: ["python", "-m", "council", "web", "--host", "0.0.0.0", "--port", "8000"]
     # Веб-интерфейс может менять настройки (config.yaml, логотип) и оставлять заявки на обновление
     # и перезапуск в control/ — их выполняет служба на сервере (deploy/web-control.sh install).

@@ -42,7 +42,6 @@ jobs:
       - name: Тесты (без настоящих моделей — только демо)
         env:
           OPENROUTER_API_KEY: ""
-          TELEGRAM_BOT_TOKEN: ""
         run: python -m pytest -q -p no:cacheprovider tests
       - name: Проверенная версия → ветка stable
         working-directory: .

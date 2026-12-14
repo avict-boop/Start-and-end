@@ -39,6 +39,17 @@ compose() {
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+drop_old_bot() {  # Telegram-бота в программе больше нет: контейнер, оставшийся от прошлой версии, убираем
+  local ids
+  ids="$(docker ps -aq --filter label=com.docker.compose.service=bot \
+    --filter "label=com.docker.compose.project.working_dir=$APP_DIR" 2>/dev/null || true)"
+  # shellcheck disable=SC2086
+  if [[ -n "$ids" ]] && docker rm -f $ids >/dev/null 2>&1; then
+    echo "== Остановлен Telegram-бот от прошлой версии: он больше не входит в программу"
+  fi
+  return 0
+}
+
 json_escape() { python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().rstrip("\n")))' 2>/dev/null \
   || sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/' | tr -d '\n'; }
 
@@ -87,7 +98,8 @@ rebuild() {
   echo "== Сборка образа (может занять несколько минут)"
   compose build -q || { echo "!! Ошибка сборки образа"; return 1; }
   echo "== Перезапуск"
-  compose up -d --force-recreate || { echo "!! Ошибка перезапуска"; return 1; }
+  drop_old_bot
+  compose up -d --force-recreate --remove-orphans || { echo "!! Ошибка перезапуска"; return 1; }
 }
 
 fix_permissions() {
@@ -189,8 +201,9 @@ do_backup() {
   echo "== Резервная копия — $(now)"
   mkdir -p "$BACKUPS"
   tmp="$(mktemp -d)"
-  if ! compose cp bot:/app/runs "$tmp/runs" >/dev/null 2>&1; then
-    # бот остановлен — данные берём прямо из тома Docker
+  drop_old_bot
+  if ! compose cp web:/app/runs "$tmp/runs" >/dev/null 2>&1; then
+    # программа остановлена — данные берём прямо из тома Docker
     vol="$(docker volume ls -q | grep -E '(^|_)council-runs$' | head -n1)"
     if [[ -z "$vol" ]] || ! docker run --rm -v "$vol:/from:ro" -v "$tmp:/to" alpine sh -c 'cp -a /from /to/runs' >/dev/null 2>&1; then
       echo "!! Не удалось скопировать данные программы"; rm -rf "$tmp"; return 1
@@ -231,12 +244,12 @@ do_restore() {  # do_restore ФАЙЛ — восстановление пове�
   if [[ -f "$tmp/config.yaml" ]]; then cp "$tmp/config.yaml" "$APP_DIR/config.yaml"; fi
   if [[ -d "$tmp/branding" ]]; then mkdir -p "$APP_DIR/branding"; cp -r "$tmp/branding/." "$APP_DIR/branding/"; fi
   fix_permissions
-  compose up -d bot >/dev/null
+  compose up -d web >/dev/null
   if [[ -d "$tmp/runs" ]]; then
-    compose cp "$tmp/runs/." bot:/app/runs || { echo "!! Не удалось вернуть данные программы"; rm -rf "$tmp"; return 1; }
+    compose cp "$tmp/runs/." web:/app/runs || { echo "!! Не удалось вернуть данные программы"; rm -rf "$tmp"; return 1; }
   fi
   rm -rf "$tmp"
-  compose up -d --force-recreate >/dev/null   # при запуске программа вернёт себе права на данные
+  compose up -d --force-recreate --remove-orphans >/dev/null   # при запуске программа вернёт себе права на данные
   echo "== Готово: данные восстановлены, программа перезапущена"
 }
 
@@ -257,7 +270,8 @@ install_backup_timer() {  # ночная резервная копия (systemd)
 
 do_restart() {
   echo "== Перезапуск — $(now)"
-  compose up -d --force-recreate && echo "== Готово"
+  drop_old_bot
+  compose up -d --force-recreate --remove-orphans && echo "== Готово"
 }
 
 run_action() {  # run_action update|restart  (вывод — в журнал)
@@ -326,7 +340,8 @@ EOF
     sed -i "s|^  update) .*|  update)  bash \"$APP_DIR/deploy/web-control.sh\" update-now ;;|" "$helper"
   fi
   # пересоздать контейнеры, чтобы веб получил доступ на запись к настройкам
-  compose up -d >/dev/null 2>&1 || true
+  drop_old_bot
+  compose up -d --remove-orphans >/dev/null 2>&1 || true
 }
 
 cmd_backup_now() {  # ночная копия (таймер) и из терминала: свой журнал, статус кнопок сайта не трогает

@@ -1,6 +1,6 @@
 """Этап Г2 (повторный аудит 13.12): экран решения — статус итога (окончательный, предварительный, подходящих нет,
 проверка не завершена), допуск вариантов с причинами и «что может изменить выбор». Одна структура из сохранённого
-результата для сайта (вживую и из архива), отчётов и бота."""
+результата для сайта (вживую и из архива) и отчётов."""
 from __future__ import annotations
 
 import pytest
@@ -12,7 +12,6 @@ from council.reports.docx import render_docx
 from council.reports.html import render_html
 from council.reports.md import render_md
 from council.reports.view import View
-from council.telegram.bot import _status_lines
 from council.web.app import events_from_result
 from tests.test_stage_g1 import OPTS3, _r02, _r03, _r06, _s17, go, ideas_ok
 
@@ -94,8 +93,9 @@ def test_03_no_direct_comparison_of_finalists_is_preliminary():
             return follows(meta)
     r, _ = go(reply, n=3, mode="quick", q="Как назвать кофейню?")
     d = dec(r)
+    # неполный бюллетень (назван один вариант) засчитывается, но неназванный в нём — не прямое сравнение
     assert d["evidence"]["pair"]["n"] == 0 and d["status"] == "preliminary"
-    assert "напрямую" in texts(d) and "ни один судья" in texts(d)
+    assert "напрямую" in texts(d).lower() and "ни один судья" in texts(d)
 
 
 def test_10_deviation_is_preliminary_and_names_both():
@@ -149,13 +149,6 @@ def test_reports_show_status_changes_and_admission_without_repeats():
     assert "Статус итога: предварительный результат" in html and "<h3>Допуск вариантов</h3>" in html
     assert render_docx(View(r.to_dict()))[:2] == b"PK"
     assert "Статус итога" in render_md(View(r.to_dict()), decision=True)
-
-
-def test_bot_lines():
-    r, _ = go(_r03(down), options=OPTS3)
-    lines = _status_lines(View(r.to_dict()))
-    assert lines[0].startswith("⛔ <b>Статус итога: проверка не завершена</b>")
-    assert "<b>Что может изменить выбор:</b>" in lines
 
 
 @pytest.mark.parametrize("make", ["live", "archive"])
