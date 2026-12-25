@@ -49,6 +49,9 @@ def editable(cfg: CouncilConfig) -> dict[str, Any]:
             "members": [{k: m.get(k) for k in MEMBER_KEYS} for m in d["members"]]}
 
 
+MAX_BUDGET = 1000.0  # предел бюджета одного заседания, $: один и тот же в настройках, в форме и при продолжении
+
+
 def validate(data: dict[str, Any], base: CouncilConfig) -> CouncilConfig:
     """Проверка новых настроек: берём текущий конфиг и накладываем изменения."""
     merged = base.model_dump()
@@ -75,6 +78,12 @@ def validate(data: dict[str, Any], base: CouncilConfig) -> CouncilConfig:
         merged["members"] = members
     if merged.get("devil_advocate") == "":
         merged["devil_advocate"] = None
+    try:
+        too_much = float(merged.get("max_cost_usd") or 0) > MAX_BUDGET
+    except (TypeError, ValueError):
+        too_much = False  # не число — объяснит проверка ниже
+    if too_much:  # иначе заседание с такими настройками не запустится (аудит 25.12, F7)
+        raise SettingsError(f"лимит заседания — не больше ${MAX_BUDGET:g}")
     try:
         return CouncilConfig.model_validate(merged)
     except ValidationError as e:
@@ -164,7 +173,7 @@ def save(path: Path, data: dict[str, Any], *, backups: Path | None = None) -> Co
         except PermissionError as e:  # папку данных скопировали от root (перенос на новый сервер)
             raise SettingsError(
                 "нет прав на запись в папку данных (runs). На сервере выполните: cd /opt/ai-council/ai-council && "
-                "docker compose exec -u root bot chown -R 1000:1000 /app/runs") from e
+                "docker compose exec -u root web chown -R 1000:1000 /app/runs") from e
     write_config_text(path, new_text, text)
     return cfg
 

@@ -169,8 +169,8 @@ function renderSettings() {
       <p class="muted small">Значения по умолчанию для новых заседаний (в форме вопроса их можно поменять для отдельного заседания).</p>
       <div class="row2">
         <label class="field"><span>Режим по умолчанию</span>${sel("sMode", MODES, d.mode, ro)}</label>
-        <label class="field"><span>Раундов критики</span><input type="number" id="sRounds" min="0" max="5" value="${d.debate_rounds}" ${ro}></label>
-        <label class="field"><span>Лимит заседания, $</span><input type="number" id="sBudget" min="0.01" step="any" value="${d.max_cost_usd}" ${ro}></label>
+        <label class="field"><span>Раундов критики</span><input type="number" id="sRounds" min="0" max="5" value="${d.debate_rounds}" ${ro}><small class="hint">0 — без критики и доработки: варианты сразу идут в голосование</small></label>
+        <label class="field"><span>Лимит заседания, $</span><input type="number" id="sBudget" min="0.01" max="1000" step="any" value="${d.max_cost_usd}" ${ro}></label>
         <label class="field"><span>Кворум</span><input type="number" id="sQuorum" min="1" value="${d.min_quorum}" ${ro}><small class="hint">минимум вариантов, чтобы продолжить; при 4+ авторах в обсуждении и исследовании — не меньше «Кворума при 4+ авторах» (сейчас ${esc(String(d.quorum_large ?? 3))}, «Тонкая настройка»)</small></label>
         <label class="field"><span>Глубина рассуждений</span>${sel("sEffort", EFFORTS.slice(1), d.reasoning_effort, ro)}<small class="hint">для «думающих» моделей</small></label>
         <label class="field"><span>Лимит длины ответа, токенов</span><input type="number" id="sMaxTokens" min="500" step="500" value="${d.max_tokens}" ${ro}><small class="hint">платится только написанное; при меньшем пределе длинные ответы дописываются продолжениями, и каждое заново читает весь вход — рекомендуем 16000</small></label>
@@ -1076,7 +1076,7 @@ function githubBlock(sys, v) {
     : "";
   return `<h2 style="margin-top:1.2rem">Доступ к закрытому репозиторию</h2>
     <p class="muted small">Если репозиторий программы на GitHub закрыт, сервер скачивает обновления по своему ключу —
-      служба создаёт его сама, и его можно только читать: изменить программу на GitHub с ним нельзя.</p>
+      служба создаёт его сама. Ключ даёт только чтение: изменить программу на GitHub с ним нельзя.</p>
     ${server}
     ${k ? `<details class="small"><summary>Ключ сервера</summary><p class="muted">Отпечаток: <code class="key-text">${esc(k.fingerprint)}</code>.
       Открытая часть (её можно показывать):</p><pre class="sys-log key-text">${esc(k.public)}</pre></details>` : ""}

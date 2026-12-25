@@ -298,6 +298,12 @@ async function api(path, opts = {}) {
 let config = null;
 let mode = "debate";
 
+// число раундов из формы: 0 — настоящий выбор (без критики и доработки), а не «не задано»
+function roundsValue() {
+  const raw = $("rounds").value.trim(), n = Number(raw);
+  return raw === "" || !Number.isFinite(n) ? 1 : Math.max(0, Math.min(5, Math.round(n)));
+}
+
 // Е2: где поле формы действует — одна карта и для показа, и для запроса. Поле, которое в режиме ничего не
 // меняет, не показывается и не уходит в запрос (тест test_stage_e сверяет карту с веткой, которая выполняется)
 const FIELD_MODES = {
@@ -458,7 +464,7 @@ function updateParamsSummary() {
   const n = selectedMembers().length;
   const bits = [`${n} ${plural(n, "модель", "модели", "моделей")}`];  // свой ли состав — в «Изменено вручную»
   if ($("chair").value) bits.push(`председатель ${$("chair").value}`);
-  if (mode === "debate") { const r = Number($("rounds").value) || 1; bits.push(`${r} ${plural(r, "раунд", "раунда", "раундов")}`); }
+  if (mode === "debate") { const r = roundsValue(); bits.push(r ? `${r} ${plural(r, "раунд", "раунда", "раундов")}` : "без критики"); }
   bits.push(`бюджет $${Number($("budget").value) || config.budget}`);
   if ($("compact").checked && mode !== "research" && mode !== "creative") bits.push("компактно");
   if (mode === "research") bits.push(noLimit() ? "вариант без ограничения длины"
@@ -487,7 +493,7 @@ function manualChanges() {
   if (fieldOn("devilField") && ($("devil").value || "") !== (config.devil_advocate || "")) out.push("адвокат дьявола");
   const defWeb = config.members.filter((m) => m.enabled && m.web_search).map((m) => m.name).sort().join();
   if (fieldOn("webField") && [...lineup.web].filter((n) => selectedMembers().includes(n)).sort().join() !== defWeb) out.push("поиск у участников");
-  if (fieldOn("roundsField") && (Number($("rounds").value) || 1) !== Math.max(1, config.rounds || 1)) out.push("раунды");
+  if (fieldOn("roundsField") && roundsValue() !== (config.rounds ?? 1)) out.push("раунды");
   if ($("criteria").value.trim()) out.push("критерии");
   if (fieldOn("compactRow") && $("compact").checked !== !!(config.compact && config.compact.enabled)) out.push("компактные варианты");
   if (fieldOn("factCheckRow") && $("factCheck").checked !== !!(config.fact_check && config.fact_check.enabled)) out.push("проверка фактов");
@@ -506,7 +512,7 @@ function manualChanges() {
 function resetManual() {
   resetModels();
   resetToggles();
-  $("rounds").value = Math.max(1, config.rounds || 1);
+  $("rounds").value = config.rounds ?? 1;
   $("criteria").value = "";
   researchTuned = {};
   renderResearchTuned();
@@ -679,7 +685,7 @@ function payload() {
   return {
     question: $("question").value.trim(),
     mode,
-    rounds: fieldOn("roundsField") ? Number($("rounds").value) || 1 : null,
+    rounds: fieldOn("roundsField") ? roundsValue() : null,
     criteria: $("criteria").value.split(",").map((s) => s.trim()).filter(Boolean),
     options: mode === "evaluate" ? parseOptions($("options").value) : null,
     context: $("context").value.trim() || null,
@@ -814,7 +820,7 @@ $("repeatBtn").addEventListener("click", async () => {
   const r = data.request || {};
   $("question").value = r.question || "";
   setMode(["debate", "quick", "evaluate", "research", "creative", "selection"].includes(r.mode) ? r.mode : "debate");
-  if (r.rounds) $("rounds").value = r.rounds;
+  if (r.rounds != null) $("rounds").value = r.rounds;
   $("criteria").value = (r.criteria || []).join(", ");
   $("options").value = (r.options || []).join("\n---\n");
   $("context").value = r.context || "";
@@ -1020,7 +1026,7 @@ async function initForm() {
   refreshRoleSelects();
   resetToggles();
   $("budget").value = config.budget;
-  $("rounds").value = Math.max(1, config.rounds);
+  $("rounds").value = config.rounds ?? 1;
   $("mock").checked = !config.has_key;
   const ks = $("keyStatus");
   ks.innerHTML = config.has_key ? "OpenRouter подключён" : '<span class="hide-sm">Нет ключа — </span>только демо';
@@ -1072,8 +1078,7 @@ for (const id of ["chairProposes", "chair"]) $(id).addEventListener("change", up
 for (const id of ["chairProposes", "chair"]) $(id).addEventListener("change", () => { if (config) renderWebMembers(); });
 for (const b of document.querySelectorAll("[data-step]")) {
   b.addEventListener("click", () => {
-    const r = $("rounds");
-    r.value = Math.max(1, Math.min(5, (Number(r.value) || 1) + Number(b.dataset.step)));
+    $("rounds").value = Math.max(0, Math.min(5, roundsValue() + Number(b.dataset.step)));
     formChanged();
   });
 }
@@ -1813,7 +1818,7 @@ function apply(s, ev) {
       logAdd(s, `Бюджет заседания поднят до ${money(ev.budget)}`, "k-ok");
       break;
     case "paused":
-      s.paused = ev; s.stage = null; s.work = {};
+      s.paused = ev; s.stage = null; s.work = {}; s.saving = false;
       if (ev.reason === "retry") {  // остановка ради повтора — сервер сам продолжит через пару секунд
         s.retryPlanned = false;
         logAdd(s, "Этап закончен — заседание продолжается: не ответившим задаются запросы заново", "k-ok");
@@ -1904,9 +1909,10 @@ function apply(s, ev) {
       break;
     case "factcheck":
       s.facts = ev.results || {};
+      s.factFailed = Object.fromEntries(Object.entries(ev.failed || {}).filter(([l]) => !s.facts[l]));
       s.factModel = ev.model || "";
       if (s.stage === "factcheck") s.work = {};
-      logAdd(s, `Проверка фактов: ${Object.keys(s.facts).join(", ") || "нет результатов"}`);
+      logAdd(s, `Проверка фактов: ${Object.keys(s.facts).join(", ") || "не состоялась"}${Object.keys(s.facts).length && Object.keys(s.factFailed).length ? `; не проверены: ${Object.keys(s.factFailed).join(", ")}` : ""}`);
       break;
     case "cost":
       s.cost = ev.total;
@@ -2227,7 +2233,7 @@ function renderFraming(s) {
   $("fReqs").innerHTML = reqs.map((r, i) => {
     const id = `R${i + 1}`;
     const mine = (s.userConditions || []).includes(r);  // с формы, дословно
-    const tag = mine ? "ваше условие" : kinds[i] === "format" ? "оформление ответа" : kinds[i] === "condition" ? "условие к варианту" : "";
+    const tag = mine ? "ваше условие" : kinds[i] === "format" ? "оформление ответа" : kinds[i] === "task" ? "часть задания" : kinds[i] === "condition" ? "условие к варианту" : "";
     const marks = Object.keys(opts).sort().filter((l) => (opts[l].items || {})[id]).map((l) => {
       const x = opts[l].items[id];
       const [k, t] = COND_BADGE[x.status] || COND_BADGE.unknown;
@@ -2314,7 +2320,11 @@ function stageResult(s, key) {
   if (key === "critique") { const k = Object.keys(s.critiques).length; return k ? `${k} ${plural(k, "рецензия", "рецензии", "рецензий")}` : "готово"; }
   if (key === "revision") { const k = Object.keys(s.revised).length; return k ? `доработано: ${k}` : "готово"; }
   if (key === "vote") return s.tally && s.tally[0] ? `лидирует вариант ${s.tally[0].label}` : "готово";
-  if (key === "factcheck") return s.facts ? "проверено" : "готово";
+  if (key === "factcheck") {
+    const miss = Object.keys(s.factFailed || {});
+    if (!Object.keys(s.facts || {}).length) return "не состоялась";
+    return miss.length ? `проверено, кроме ${miss.join(", ")}` : "проверено";
+  }
   if (key === "verdict") return s.verdict ? (s.verdict.acceptable === false ? "ни один вариант не подходит" : `выбран вариант ${s.verdict.winner}`) : "готово";
   return "готово";
 }
@@ -2351,7 +2361,7 @@ function renderActivity(s) {
   const finished = !!(s.done || s.error || s.paused);
   const now = Date.now();
   $("progressSec").hidden = !!s.done;
-  $("cancelBtn").hidden = finished;
+  $("cancelBtn").hidden = finished || !!s.saving;  // итог уже получен и сохраняется — останавливать нечего
   const plan = stagePlan(s);
   const idx = plan.findIndex(([k]) => k === s.stage);
   const doneN = plan.filter(([k]) => s.doneStages.has(k)).length;
@@ -2697,7 +2707,7 @@ function renderVerdict(s) {
   renderResearch(s);
   renderSelection(s);
 
-  $("vFacts").hidden = !s.facts || !Object.keys(s.facts).length;
+  $("vFacts").hidden = !Object.keys(s.facts || {}).length && !Object.keys(s.factFailed || {}).length;
   $("vFacts").innerHTML = s.facts ? factsHtml(s) : "";
   $("vWhy").innerHTML = md(v.why);
   $("vDissentBox").hidden = !(v.dissent || []).length;
@@ -2770,7 +2780,9 @@ function flagsHtml(s) {
 
 function factsHtml(s) {
   const safeUrl = (u) => /^https?:\/\//i.test(u) ? u : "";
+  const miss = Object.entries(s.factFailed || {});
   return `<h3>Проверка фактов <span class="muted small">(${esc(s.factModel || "")}, поиск в интернете)</span></h3>`
+    + (miss.length ? `<p class="alert warn small">Не удалось проверить ${miss.length > 1 ? "варианты" : "вариант"} ${miss.map(([l]) => esc(l)).join(", ")}: ${esc(miss[0][1])}</p>` : "")
     + Object.entries(s.facts).map(([label, r]) => `<div class="fact-block"><b>Вариант ${esc(label)}</b>${
       (s.proposals[label] || {}).title ? ` — ${esc(s.proposals[label].title)}` : ""}${r.summary ? `<div class="muted small">${inline(r.summary)}</div>` : ""}
       <ul>${(r.claims || []).map((c) => `<li class="fact-${esc(c.status)}">${FACT_ICON[c.status] || "❔"} <b>${FACT_NAME[c.status] || esc(c.status)}:</b> ${inline(c.claim)}${
@@ -3741,6 +3753,8 @@ function basisBadge(s) {
   }
   const facts = s.facts ? Object.values(s.facts).flatMap((r) => r.claims || []) : [];
   if (!facts.length && s.mode === "creative") return '<span class="badge plain" title="Креатив: идеи, а не факты — товарные знаки и домены проверьте отдельно">Идеи · знаки не проверялись</span>';
+  if (!facts.length && Object.keys(s.factFailed || {}).length)
+    return `<span class="badge warn" title="${esc(Object.values(s.factFailed)[0])}">Проверка фактов не состоялась</span>`;
   if (!facts.length) return '<span class="badge plain" title="Факты поиском не проверялись — вывод опирается на рассуждения моделей">Факты не проверялись</span>';
   const ok = facts.filter((c) => c.status === "confirmed").length;
   return `<span class="badge ${ok * 2 < facts.length ? "warn" : "ok"}">Факты: подтверждено ${ok} из ${facts.length}</span>`;

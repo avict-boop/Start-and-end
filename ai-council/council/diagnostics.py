@@ -1,6 +1,6 @@
 """Журналы для разбора ошибок.
 
-- Журнал программы: runs/logs/<web|bot|cli>.log с ротацией — ошибки, предупреждения, ход работы.
+- Журнал программы: runs/logs/<web|cli>.log с ротацией — ошибки, предупреждения, ход работы.
 - Журнал событий заседания: runs/<id>.events.jsonl — каждое событие с временем (запросы, повторы, сбои).
 - Упавшие и остановленные заседания: runs/failed/<id>.json — вопрос, ошибка, события и частичная
   стенограмма с сырыми ответами моделей (обычные заседания сохраняются только при успехе).
@@ -238,6 +238,21 @@ README = """Пакет для разбора ошибок «Совета ней�
 """
 
 
+def _tail(path: Path, limit: int) -> tuple[str, int]:
+    """Последние limit байт журнала целыми строками (короткий журнал — весь) и сколько байт взято. Раньше журнал
+    больше предела пропускался целиком — и в пакете для разбора его не было вовсе (аудит 25.12, F3)."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        if size <= limit:
+            raw = f.read(limit)
+            return raw.decode("utf-8", errors="replace"), len(raw)
+        f.seek(size - limit)
+        raw = f.read(limit)
+    body = raw.split(b"\n", 1)[-1]  # первая строка обрезана посередине — не показываем
+    head = f"… начало журнала пропущено: показаны последние {len(body)} из {size} байт\n"
+    return head + body.decode("utf-8", errors="replace"), len(raw)
+
+
 def bundle(runs_dir: str | Path, config_path: str | Path | None = None, *, stem: str | None = None,
            control_dir: str | Path | None = None, max_log_bytes: int = 3_000_000) -> bytes:
     """Zip-пакет для разбора: журналы программы, упавшие заседания, выбранное заседание, версия, настройки."""
@@ -255,12 +270,13 @@ def bundle(runs_dir: str | Path, config_path: str | Path | None = None, *, stem:
         logs = sorted((runs / LOG_DIR).glob("*.log*"), key=lambda p: p.stat().st_mtime, reverse=True) \
             if (runs / LOG_DIR).is_dir() else []
         used = 0
-        for p in logs:
-            size = p.stat().st_size
-            if used + size > max_log_bytes:
-                continue
-            used += size
-            z.writestr(f"logs/{p.name}", redact(p.read_text(encoding="utf-8", errors="replace")))
+        for p in logs:  # от новых к старым; не помещается целиком — конец файла (там последние события)
+            room = max_log_bytes - used
+            if room <= 0:
+                break
+            text, taken = _tail(p, room)
+            used += taken
+            z.writestr(f"logs/{p.name}", redact(text))
         failed = sorted((runs / FAILED_DIR).glob("*.json"), reverse=True)[:10] if (runs / FAILED_DIR).is_dir() else []
         for p in failed:
             z.writestr(f"failed/{p.name}", p.read_text(encoding="utf-8", errors="replace"))

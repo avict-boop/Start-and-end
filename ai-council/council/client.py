@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
@@ -86,8 +87,13 @@ def _credit_error(code: int, body: str, model: str) -> Exception:
                          "и лимит длины ответа.")
 
 
+KEY_SPEND = re.compile(r"\bkey(?:'s|’s)?\s+(?:spend(?:ing)?\s+|credit\s+|usage\s+)?limit\b", re.I)
+
+
 def _key_error(code: int, body: str, model: str) -> Exception | None:
-    """HTTP 401/403 от OpenRouter про сам ключ (лимит расходов ключа, неверный ключ) — или None, если это другое."""
+    """Ошибка OpenRouter про сам ключ (лимит расходов ключа, неверный ключ) — или None, если это другое. Лимит ключа
+    приходит не только как 403: платный поиск отвечает HTTP 400 «This API key's spend limit does not cover another
+    paid tool call» (аудит 25.12, F1: проверка фактов молча пропускалась вместо паузы)."""
     try:
         err = (json.loads(body) or {}).get("error") or {}
     except ValueError:
@@ -97,8 +103,9 @@ def _key_error(code: int, body: str, model: str) -> Exception | None:
     meta = err.get("metadata") if isinstance(err.get("metadata"), dict) else {}
     msg = str(err.get("message") or body)
     low = msg.lower()
-    if code == 403 and (meta.get("scope") == "key_limit" or "key_limit" in str(meta.get("limit_source", ""))
-                        or "key limit" in low or "limit exceeded" in low):
+    if (code == 403 and (meta.get("scope") == "key_limit" or "key_limit" in str(meta.get("limit_source", ""))
+                         or "key limit" in low or "limit exceeded" in low)
+            or code in (400, 402, 403) and KEY_SPEND.search(msg)):
         spent, limit, resets = meta.get("spend_usd"), meta.get("limit_usd"), str(meta.get("resets_at") or "")
         bits = []
         if spent is not None and limit is not None:
@@ -629,7 +636,7 @@ class OpenRouterClient:
                     raise _Retryable(_http_reason(resp.status_code, body))
                 if resp.status_code == 402:
                     body = (await resp.aread()).decode("utf-8", "replace")
-                    err = _credit_error(402, body, model)
+                    err = _key_error(402, body, model) or _credit_error(402, body, model)
                     if isinstance(err, _Retryable) and err.retry_after is None and resp.headers.get("retry-after"):
                         try:
                             err.retry_after = float(resp.headers["retry-after"])

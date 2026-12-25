@@ -99,8 +99,9 @@ class SessionResult:
     leader_without_flagged: str | None = None                         # лидер без них (если пометки есть)
     fact_check: dict[str, dict[str, Any]] = field(default_factory=dict)    # метка -> итоги проверки фактов
     fact_checker: str = ""                                            # модель, проверявшая факты
+    fact_failed: dict[str, str] = field(default_factory=dict)         # метка -> почему факты не удалось проверить
     requirements: list[str] = field(default_factory=list)             # жёсткие требования запроса
-    requirement_kinds: list[str] = field(default_factory=list)        # condition | format по каждому требованию
+    requirement_kinds: list[str] = field(default_factory=list)        # condition | task | format по каждому требованию
     conditions: dict[str, Any] = field(default_factory=dict)          # условия к варианту и статусы по вариантам
     kept_originals: dict[str, str] = field(default_factory=dict)      # сохранённая исходная версия → чья (метка)
     co_leaders: list[str] = field(default_factory=list)               # ничья за 1-е место (если была)
@@ -147,6 +148,7 @@ class SessionResult:
             "leader_without_flagged": self.leader_without_flagged,
             "fact_check": self.fact_check,
             "fact_checker": self.fact_checker,
+            "fact_failed": self.fact_failed,
             "requirements": self.requirements,
             "requirement_kinds": self.requirement_kinds,
             "conditions": self.conditions,
@@ -293,7 +295,8 @@ class Council:
         self.chair_judge = False  # председатель без своего варианта (только судья и автор итога)
         self.head = ""            # общее начало запросов этапов 1–6 (вопрос) — для кэша провайдера
         self.requirements: list[str] = []  # жёсткие требования запроса (из постановки задачи)
-        self.requirement_kinds: list[str] = []  # по каждому: condition (к варианту) | format (к оформлению ответа)
+        self.requirement_kinds: list[str] = []  # по каждому: condition (к варианту) | task (к работе) | format (к ответу)
+        self.fact_failed: dict[str, str] = {}  # метка -> почему факты не удалось проверить (проверка была включена)
         # «Компактные варианты»: число слов для участников (0 — обычный режим, полный формат у всех)
         self.compact = config.compact_proposals and config.compact_words or 0
 
@@ -819,7 +822,7 @@ class Council:
                         {"role": "user", "content": prompts.continue_answer()},
                     ]
                     self._call(name, stage, "retry", started,
-                               detail=f"ответ длинный, упёрся в лимит {max_tokens} токенов — прошу продолжить "
+                               detail=f"ответ длинный, {_limit_text(comp, max_tokens)} — прошу продолжить "
                                       f"с места остановки (часть {continuations + 1})")
                     continue
                 acc = ""
@@ -873,7 +876,7 @@ class Council:
         """Сколько вариантов нужно: при 4+ авторах в обсуждении и исследовании — не меньше quorum_large
         (при двух вариантах у судьи один чужой, выбор по сути делает председатель)."""
         if mode in ("debate", "research", "creative") and authors >= 4:
-            return max(self.cfg.min_quorum, self.cfg.quorum_large)
+            return max(self.cfg.min_quorum, min(self.cfg.quorum_large, authors))  # больше, чем авторов, не бывает
         return self.cfg.min_quorum
 
     async def _complete(self, member: MemberConfig, messages: list, temperature: float, max_tokens: int, effort: str,
@@ -1465,6 +1468,14 @@ def check_substance(p: Proposal, *, previous: Proposal | None = None, compact: b
 def _normalize_revision(r: Revision) -> Revision:
     pos = POSITION_ALIASES.get(str(r.position).strip().lower().split()[0] if str(r.position).strip() else "", "improved")
     return r.model_copy(update={"position": pos})
+
+
+def _limit_text(comp: Any, max_tokens: int) -> str:
+    """Во что упёрся длинный ответ: в лимит из настроек или раньше — в потолок самой модели."""
+    got = int(getattr(comp, "completion_tokens", 0) or 0)
+    if 0 < got < max_tokens * 0.9:
+        return f"модель остановилась на {got} токенах — это её собственный предел"
+    return f"упёрся в лимит {max_tokens} токенов"
 
 
 def readable_error(e: Exception) -> str:

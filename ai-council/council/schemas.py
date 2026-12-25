@@ -99,22 +99,42 @@ FORMAT_REQ = re.compile(
     r"\bheading|\bsummary)", re.I)
 
 
+# Поручение к самой работе (что искать, изучить, сравнить; вес критерия), а не свойство варианта. Если считать его
+# условием, вариант «не подтверждён» просто потому, что в нём не сказано про вес критерия (аудит 25.12, F11).
+WEIGHT_REQ = re.compile(r"\b(?:с\s+)?вес(?:ом|а)?\s*[—:=-]?\s*\d+\s*%|\bweight(?:ed)?\b[^.]{0,20}\d+\s*%", re.I)
+TASK_REQ = re.compile(
+    r"^\W*(?:отдельно\s+)?(?:цель\b|задача\b|оцени(?:ть|вать)|рассм(?:отреть|атривать)|проанализир|изуч(?:ить|ать)|"
+    r"исследовать|сравни(?:ть|вать)|искать|поиск\s+(?:нач|вести)|начать\s+поиск|проверить,?\s+(?:не\s|есть\s|нет\s|ли\b)|"
+    r"проверить\s+(?:наличие|присутствие)|goal\b|(?:evaluate|assess|analy[sz]e|compare|research|search|study|consider)\b)", re.I)
+LIMIT_REQ = re.compile(r"не\s+(?:более|менее|выше|ниже|дороже|дешевле|позже|раньше|больше|меньше)|\b(?:до|от)\s+\d|максимум|"
+                       r"минимум|строго|обязан|нельзя|запрещ|\b(?:at most|at least|no more than|must|under \d)", re.I)
+
+
+def is_task(text: str) -> bool:
+    """Вес критерия — всегда поручение; «оценить…», «рассмотреть…» — если в тексте нет предела или запрета."""
+    t = text or ""
+    return bool(WEIGHT_REQ.search(t) or (TASK_REQ.search(t) and not LIMIT_REQ.search(t)))
+
+
 def requirement_kind(text: str) -> str:
-    """Вид требования без подсказки модели: «format» — оформление ответа, иначе «condition» — условие к варианту."""
-    return "format" if FORMAT_REQ.search(text or "") else "condition"
+    """Вид требования без подсказки модели: «format» — оформление ответа, «task» — поручение к работе, иначе
+    «condition» — условие к варианту."""
+    return "format" if FORMAT_REQ.search(text or "") else "task" if is_task(text) else "condition"
 
 
 def _kind_word(k: Any, text: str) -> str:
     k = str(k or "").strip().lower()
     if k.startswith(("format", "формат", "present", "answer", "оформ")):
         return "format"
+    if k.startswith(("task", "scope", "process", "work", "goal", "criteri", "method", "поруч", "задан", "задач", "цель")):
+        return "task"
     if k.startswith(("cond", "услов", "constraint", "option", "hard", "must", "огранич")):
-        return "condition"
+        return "task" if is_task(text) else "condition"
     return requirement_kind(text)
 
 
 def _requirements(data: dict) -> None:
-    """requirements: строки или объекты {"text", "kind"} → тексты и виды (condition | format) с одними номерами R1…"""
+    """requirements: строки или объекты {"text", "kind"} → тексты и виды (condition | task | format) с одними номерами R1…"""
     reqs = data.get("requirements")
     if reqs is None:
         reqs = _pick(data, "hard_requirements", "must_have", "constraints")
@@ -175,7 +195,7 @@ class Framing(BaseModel):
     refined_question: str
     criteria: list[str] = Field(min_length=1, max_length=7)
     requirements: list[str] = Field(default_factory=list)  # жёсткие требования запроса пользователя
-    requirement_kinds: list[str] = Field(default_factory=list)  # по каждому: condition (к варианту) | format (к ответу)
+    requirement_kinds: list[str] = Field(default_factory=list)  # по каждому: condition (к варианту) | task | format (к ответу)
     input_gaps: list[str] = Field(default_factory=list)    # что во входе обрезано или недоступно (по мнению председателя)
 
     @model_validator(mode="before")

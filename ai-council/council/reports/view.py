@@ -753,10 +753,12 @@ class View:
         """«проверены варианты B, A: ✅ 4 · ❌ 1 · ❔ 2» или пустая строка."""
         if not self.fact_check:
             return ""
+        from ..decision import fact_failures
         c = self.fact_counts
         return (f"проверены варианты {', '.join(self.fact_check)}: ✅ {c['confirmed']} подтверждено · "
                 f"❌ {c['refuted']} опровергнуто · ❔ {c['unclear']} не удалось проверить"
-                + (f" · 📄 {c['user_doc']} из документов пользователя" if c["user_doc"] else ""))
+                + (f" · 📄 {c['user_doc']} из документов пользователя" if c["user_doc"] else "")
+                + (f"; не удалось проверить: {', '.join(miss)}" if (miss := fact_failures(self.d)) else ""))
 
     # ------------------------------------------------------------ требования, ничья, решающие голоса, покрытие
 
@@ -771,7 +773,7 @@ class View:
         mine = set(self.d.get("user_conditions") or [])  # заданные на форме (этап Е) — дословно
         if not kinds and not mine:
             return self.requirements
-        tag = {"condition": "условие к варианту", "format": "оформление ответа"}
+        tag = {"condition": "условие к варианту", "task": "часть задания", "format": "оформление ответа"}
         return [r + (" — ваше условие" if r in mine else
                      f" — {tag[kinds[i]]}" if i < len(kinds) and kinds[i] in tag else "")
                 for i, r in enumerate(self.requirements)]

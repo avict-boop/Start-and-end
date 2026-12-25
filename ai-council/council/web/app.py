@@ -38,7 +38,8 @@ from .push import Push
 
 log = logging.getLogger("council.web")
 from .. import series as SR  # noqa: E402
-from ..decision import summarize as summarize_decision  # noqa: E402
+from ..decision import fact_failures, summarize as summarize_decision  # noqa: E402
+from ..settings import MAX_BUDGET  # noqa: E402
 from ..diagnostics import bundle, list_failed, save_events, save_failed, setup_logging, stamp  # noqa: E402
 STATIC = Path(__file__).parent / "static"
 ID_RE = re.compile(r"^[\w\-]{1,120}$", re.U)
@@ -140,9 +141,11 @@ def events_from_result(d: dict[str, Any], session_id: str) -> list[dict[str, Any
         ev.append({"type": "conditions", **d["conditions"]})
     if (d.get("creative") or {}).get("coverage"):  # «Креатив»: пул идей (этап Д3)
         ev.append({"type": "creative_pool", "coverage": d["creative"]["coverage"]})
-    if d.get("fact_check"):
+    fact_failed = fact_failures(d)
+    if d.get("fact_check") or fact_failed:
         ev.append({"type": "stage", "stage": "factcheck", "title": "Проверка фактов"})
-        ev.append({"type": "factcheck", "results": d["fact_check"], "model": d.get("fact_checker", "")})
+        ev.append({"type": "factcheck", "results": d.get("fact_check") or {}, "model": d.get("fact_checker", ""),
+                   "failed": fact_failed})
     ev.append({"type": "stage", "stage": "verdict", "title": "Итоговое решение"})
     for name, s in d.get("stats", {}).items():
         for f in s.get("failures", []):
@@ -191,7 +194,7 @@ class RunRequest(BaseModel):
     models: dict[str, str] | None = None
     extra_members: list[dict[str, str]] | None = None
     web_search: list[str] | None = None
-    budget: float | None = Field(default=None, gt=0, le=100)
+    budget: float | None = Field(default=None, gt=0, le=MAX_BUDGET)
     answer_size: Literal["full", "brief"] | None = None  # объём итога на это заседание
     mock: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=MAX_FILES)  # id загрузок
@@ -272,7 +275,7 @@ class SplitAsk(BaseModel):
 
 
 class BudgetRequest(BaseModel):
-    budget: float = Field(gt=0, le=1000)
+    budget: float = Field(gt=0, le=MAX_BUDGET)
 
 
 class SearchTest(BaseModel):
@@ -281,17 +284,32 @@ class SearchTest(BaseModel):
 
 class RewindRequest(BaseModel):
     target: str = Field(min_length=1, max_length=40)
-    budget: float | None = Field(default=None, gt=0, le=1000)
+    budget: float | None = Field(default=None, gt=0, le=MAX_BUDGET)
 
 
 class ResumeRequest(BaseModel):
-    budget: float | None = Field(default=None, gt=0, le=1000)
+    budget: float | None = Field(default=None, gt=0, le=MAX_BUDGET)
     # спросить заново тех, кто не ответил (сбои из журнала), и ждать их ответа вдвое дольше
     retry_failed: bool = False
 
 
 class RetryRequest(BaseModel):
     on: bool = True
+
+
+async def uninterrupted(work: Any) -> Any:
+    """Довести работу до конца, даже если задачу попросили остановить. Для записи итога и журналов: остановка на
+    полпути оставляла заседание и в архиве, и «на паузе» (аудит 25.12, F4)."""
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+        except Exception:  # noqa: BLE001 — ошибку самой работы отдаёт task.result() ниже
+            break
+    return task.result()
 
 
 class RunState:
@@ -310,6 +328,8 @@ class RunState:
         # Только в памяти: не в событиях, не на диске, не в отчётах; модель ответила — её рассуждение удаляется.
         self.thoughts: dict[str, dict[str, Any]] = {}
         self.retry_planned = False  # «повторить не ответивших» после текущего этапа
+        self.saving = False   # итог получен и записывается: останавливать уже нечего (аудит 25.12, F4)
+        self.closing = False  # итог или пауза уже решены, дописываются журналы: новая остановка ничего не меняет
 
     THOUGHT_KEEP = 30000  # ≈ 10 тысяч токенов на модель — несколько экранов текста; только в памяти
 
@@ -1028,6 +1048,14 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         except Exception as e:  # noqa: BLE001
             log.warning("уведомление о заседании %s не отправлено: %s", sid, e)
 
+    async def settled(sid: str) -> RunState | None:
+        """Состояние заседания; если итог или пауза уже на экране, а журнал ещё дописывается, — дождаться конца записи,
+        чтобы кнопка, нажатая сразу («Продолжить», «Удалить», «Доделать»), сработала, а не ответила «идёт» (F10)."""
+        st = runs.get(sid)
+        if st is not None and st.status == "running" and st.closing and st.task is not None:
+            await asyncio.wait({st.task}, timeout=20)
+        return st
+
     def launch(cp: Checkpoint, client: Any) -> RunState:
         """Запускает новое или продолженное заседание по его «паспорту» на диске."""
         sid = cp.id
@@ -1098,12 +1126,17 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                         st.push({"type": "member_failed", "stage": "attachments", "member": "вложения", "error": w})
                     res = await council.run(sp["question"], attachments=atts, **cp.run_args())
                     res.request = {**(sp.get("request") or {}), "budget": council.budget}
+                    st.saving = True
                     st.push({"type": "saving"})
-                    await asyncio.to_thread(save, res, runs_dir(cfg), sid, atts, True, cp.remove)
-                    import shutil
-                    for uid in sp.get("uploads") or []:  # черновики больше не нужны: файлы уже в архиве заседания
-                        shutil.rmtree(uploads_dir() / uid, ignore_errors=True)
-                    await asyncio.to_thread(cp.remove)
+
+                    def store() -> None:
+                        import shutil
+                        save(res, runs_dir(cfg), sid, atts, True, cp.remove)
+                        for uid in sp.get("uploads") or []:  # черновики больше не нужны: файлы уже в архиве
+                            shutil.rmtree(uploads_dir() / uid, ignore_errors=True)
+                        cp.remove()
+                    await uninterrupted(asyncio.to_thread(store))
+                    st.closing = True
                     final = "done"
                     ser = (sp.get("request") or {}).get("series") or {}
                     if ser.get("id") and not ser.get("summary"):
@@ -1117,6 +1150,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                     if failures:
                         log.warning("заседание %s: сбои участников: %s", sid, failures)
                 except SR.SplitRequested as e:  # председатель разбил задание: дальше — серия частей
+                    st.saving = True  # остановка на полпути оставила бы и серию, и исходное заседание
                     req0 = {k: v for k, v in (sp.get("request") or {}).items()
                             if k in RunRequest.model_fields and k not in ("question", "parent", "attachments")}
                     rs = {**(req0.get("research") or (sp.get("request") or {}).get("research_overrides") or {}),
@@ -1136,6 +1170,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                              "objects": len(e.plan["objects"]), "notes": e.plan.get("notes") or []})
                     log.info("заседание %s: разбито на серию %s (%d частей)", sid, s["id"], len(e.plan["parts"]))
                 except (asyncio.CancelledError, Exception) as e:  # noqa: BLE001 — любая остановка = пауза
+                    st.saving, st.closing = False, True
                     reason, message = classify(e)
                     # бюджет, лимит ключа, баланс и ручная пауза — штатные остановки, а не сбой программы
                     if isinstance(e, CouncilError) or reason in ("credits", "stopped", "key_limit", "budget"):
@@ -1157,12 +1192,13 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                     if reason in ("error", "stopped"):
                         import traceback
                         expected = reason == "stopped" or isinstance(e, CouncilError)
-                        await asyncio.to_thread(keep_failed, "cancelled" if reason == "stopped" else
-                                                "error" if expected else "crash",
-                                                message if expected else traceback.format_exc())
+                        await uninterrupted(asyncio.to_thread(
+                            keep_failed, "cancelled" if reason == "stopped" else "error" if expected else "crash",
+                            message if expected else traceback.format_exc()))
                 finally:
                     st.council = None
-                    await asyncio.to_thread(save_events, runs_dir(cfg), sid, st.events)
+                    st.closing = True
+                    await uninterrupted(asyncio.to_thread(save_events, runs_dir(cfg), sid, st.events))
                     st.finish(final)  # статус «завершено» — только когда журнал уже на диске
                     await client.aclose()
                     if not auto_retry:
@@ -1233,7 +1269,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         plan = REWIND.get(body.target)
         if plan is None:
             raise HTTPException(400, "неизвестный этап")
-        st = runs.get(sid)
+        st = await settled(sid)
         if st is not None and st.status == "running":
             raise HTTPException(409, "заседание идёт — сначала поставьте его на паузу")
         cp = await asyncio.to_thread(Checkpoint.load, runs_dir(base_config()), sid)
@@ -1502,8 +1538,19 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             raise HTTPException(404, "копии нет (удалена по пределу папки или страница не скачивалась)")
         return await asyncio.to_thread(lambda: json.loads(gzip.decompress(f.read_bytes())))
 
+    resuming: set[str] = set()
+
     async def resume_session(sid: str, budget_in: float | None = None, retry_failed: bool = False) -> dict[str, Any]:
-        st = runs.get(sid)
+        if sid in resuming:  # двойное нажатие: второй запуск того же заседания не нужен
+            raise HTTPException(409, "заседание уже идёт")
+        resuming.add(sid)
+        try:
+            return await resume_paused(sid, budget_in, retry_failed)
+        finally:
+            resuming.discard(sid)
+
+    async def resume_paused(sid: str, budget_in: float | None, retry_failed: bool) -> dict[str, Any]:
+        st = await settled(sid)
         if st is not None and st.status == "running":
             raise HTTPException(409, "заседание уже идёт")
         d = runs_dir(base_config())
@@ -1968,13 +2015,17 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         if t is not None and not t.done():  # сначала очередь серии — чтобы не запустила следующую часть
             t.cancel()
             waits.append(t)
+        saving = False
         for x in sids:
             st = runs.get(x)
             if st is not None and st.status == "running" and st.task is not None:
-                st.task.cancel()
+                if st.saving:  # итог части записывается — дождаться, иначе она появится в архиве после удаления
+                    saving = True
+                elif not st.closing:
+                    st.task.cancel()
                 waits.append(st.task)
         if waits:
-            await asyncio.wait(waits, timeout=20)
+            await asyncio.wait(waits, timeout=90 if saving else 20)
         if any(runs.get(x) is not None and runs[x].status == "running" for x in sids):
             raise HTTPException(409, "часть серии ещё останавливается — повторите через минуту")
         series_wait.pop(series_id, None)
@@ -2027,7 +2078,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
     async def redo(sid: str, body: ResumeRequest | None = None) -> dict[str, Any]:
         """«Доделать» заседание из архива, где модели не ответили (лимит ключа, деньги, сбой): оплаченные ответы
         берутся из стенограммы, заново спрашиваются только недостающие шаги. Итог заменит архивную запись."""
-        st = runs.get(sid)
+        st = await settled(sid)
         if st is not None and st.status == "running":
             raise HTTPException(409, "заседание уже идёт")
         cfg = base_config()
@@ -2053,7 +2104,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
     @app.delete("/api/sessions/{sid}/paused")
     async def drop_paused(sid: str) -> dict[str, Any]:
         """Отказаться от приостановленного заседания (потраченное уже не вернуть)."""
-        st = runs.get(sid)
+        st = await settled(sid)
         if st is not None and st.status == "running":
             raise HTTPException(409, "заседание идёт — сначала остановите его")
         cp = await asyncio.to_thread(Checkpoint.load, runs_dir(base_config()), sid)
@@ -2199,7 +2250,10 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         st = runs.get(sid)
         if st is None or st.status != "running" or st.task is None:
             raise HTTPException(409, "заседание не идёт")
-        st.task.cancel()
+        if st.saving:
+            raise HTTPException(409, "итог уже получен и сохраняется — останавливать нечего")
+        if not st.closing:
+            st.task.cancel()
         return {"ok": True}
 
     @app.get("/api/sessions/{sid}/report", response_model=None)
@@ -2246,7 +2300,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
 
     @app.delete("/api/sessions/{sid}")
     async def delete(sid: str) -> dict[str, Any]:
-        st = runs.get(sid)
+        st = await settled(sid)
         if st and st.status == "running":
             raise HTTPException(409, "сначала остановите заседание")
         runs.pop(sid, None)

@@ -144,15 +144,18 @@ User question:
 
 JSON format:
 {{"refined_question": "...", "criteria": ["...", "..."],
-  "requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
+  "requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "task"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
 
 
 REQ_RULES = """List the HARD REQUIREMENTS the user stated explicitly: constraints, limits, things that must or must not
    be included, required structure, sections, tables, length, language. Copy them faithfully, one per item, do not
    soften or generalise them, do not invent new ones (at most {max_req}, merging only exact duplicates; an empty list
    if the request has none). They are checked separately from the criteria. Mark each with "kind":
-   "condition" — a property the chosen option itself must have (deadline, budget or price limit, location, a
-   must / must-not property of the solution); options that break it cannot be chosen;
+   "condition" — a limit or a must / must-not property of the chosen option itself (deadline, budget or price limit,
+   location): one can imagine an option that breaks it, and such an option must not be chosen;
+   "task" — what the answer has to do or how to work: the goal, what to search, study, compare or check, the order of
+   work, scoring criteria and their weights, instructions like "do not assume in advance"; it is not a property of an
+   option;
    "format" — how the answer must be written (structure, sections, tables, length, language, what to list or explain);
    the chair takes care of it in the final answer.
    If any input looks truncated or unavailable, say so in "input_gaps"."""
@@ -169,7 +172,7 @@ User question:
 {REQ_RULES.format(max_req=max_req)}
 
 JSON format:
-{{"requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
+{{"requirements": [{{"text": "...", "kind": "condition"}}, {{"text": "...", "kind": "task"}}, {{"text": "...", "kind": "format"}}], "input_gaps": ["..."]}}"""
 
 
 # Поиск у председателя при итоге — для проверки, а не для нового материала: после итога критики и голосования нет
@@ -181,6 +184,11 @@ CHAIR_WEB_NOTE = ("\n\nYou have web search while writing the final answer. Use i
 
 WEB_NOTE = ("\n\nYou have web search in this step: use it for current facts, prices, dates and news, and cite the URLs "
             "you actually used next to the claims they support. Do not cite pages you did not open.")
+
+# модель без поиска вместо ответа присылала отказ «поиск не предоставлен» (аудит 25.12, F12)
+NO_WEB_NOTE = ("\n\nYou have no web search in this step. Answer from your own knowledge and the materials above: a refusal, "
+               "or a plan of how the work could be done instead of the work itself, is not an answer. Never invent sources, "
+               "contacts or figures; mark what you are not sure of as needing verification.")
 
 
 def proposal(question: str, criteria: list[str], context: str | None, original: str | None = None,

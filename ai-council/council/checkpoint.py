@@ -361,7 +361,7 @@ class Checkpoint:
         folder = Path(runs_dir) / f"{sid}.files"
         authors = {k: v for k, v in (data.get("authors") or {}).items() if v}
         cp = cls.create(runs_dir, sid, cfg=cfg, question=data.get("question", ""), mode=req.get("mode") or data.get("mode"),
-                        rounds=req.get("rounds") or 1, criteria=req.get("criteria") or None,
+                        rounds=1 if req.get("rounds") is None else req["rounds"], criteria=req.get("criteria") or None,
                         options=req.get("options") or None, context=req.get("context") or None, attachments=[],
                         conditions=req.get("conditions") or None, search_area=req.get("search_area") or "",
                         history=data.get("thread") or [], followup_of=data.get("followup_of") or "", vision=vision,

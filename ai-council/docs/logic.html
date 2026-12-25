@@ -167,7 +167,7 @@ svg text { font-family: "DejaVu Sans", sans-serif; }
 <h3>Слои</h3>
 <table>
 <tr><th style="width:28%">Слой</th><th>Ответственность</th></tr>
-<tr><td>Интерфейсы (<code>cli.py</code>, <code>web/app.py</code>, <code>telegram/bot.py</code>)</td>
+<tr><td>Интерфейсы (<code>cli.py</code>, <code>web/app.py</code>)</td>
     <td>Приём вопроса и настроек, загрузка вложений, показ хода заседания в реальном времени, выдача результата и отчётов, архив.</td></tr>
 <tr><td>Оркестратор (<code>session.py</code>, класс <code>Council</code>)</td>
     <td>Последовательность этапов, параллельные вызовы, анонимизация, проверка ответов, кворум, бюджет, стенограмма, события прогресса.</td></tr>
@@ -696,7 +696,7 @@ pairwise(вариант) = побед − поражений</pre>
     <code>models --upgrades</code> — более новые версии моделей совета.</td></tr>
 <tr><td><code>archive</code>, <code>reports</code></td><td>Список заседаний; (пере)сборка отчётов.</td></tr>
 <tr><td><code>stats</code></td><td>Статистика.</td></tr>
-<tr><td><code>web</code>, <code>telegram</code></td><td>Запуск веб-сервера или бота.</td></tr>
+<tr><td><code>web</code></td><td>Запуск веб-сервера.</td></tr>
 </table>
 
 <h3>Веб-интерфейс</h3>
@@ -835,7 +835,6 @@ pairwise(вариант) = побед − поражений</pre>
 <tr><td><code>council/reports/</code></td><td><code>view.py</code> (представление), <code>html.py</code>/<code>pdf.py</code>, <code>docx.py</code>, <code>md.py</code>, <code>brand.py</code>.</td></tr>
 <tr><td><code>council/cli.py</code></td><td>Командная строка.</td></tr>
 <tr><td><code>council/web/</code></td><td><code>app.py</code> (API, SSE), <code>auth.py</code> (пароль), <code>static/</code> (страница).</td></tr>
-<tr><td><code>council/telegram/</code></td><td><code>bot.py</code> (логика бота), <code>api.py</code> (Bot API), <code>format.py</code>.</td></tr>
 <tr><td><code>council/mock.py</code></td><td>Демо-клиент без затрат (для тестов и пробы).</td></tr>
 <tr><td><code>config.yaml</code>, <code>install.sh</code>, <code>Dockerfile</code>, <code>docker-compose.yml</code></td><td>Настройки, установщик, развёртывание.</td></tr>
 <tr><td><code>tests/</code></td><td>Автотесты (154): оркестратор, клиент, оценка, вложения, отчёты, веб, бот, новые функции.</td></tr>

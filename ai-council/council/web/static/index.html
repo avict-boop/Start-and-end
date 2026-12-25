@@ -217,7 +217,7 @@
                 <small class="hint">Полный — в структуре, которую требует вопрос.</small></label>
               <div class="field budget-field">
                 <label for="budget" class="label">Бюджет заседания, $</label>
-                <input id="budget" type="number" min="0.01" max="100" step="any" inputmode="decimal">
+                <input id="budget" type="number" min="0.01" max="1000" step="any" inputmode="decimal">
                 <small class="hint">Не хватит — пауза, полученное сохранится.</small>
               </div>
             </div>
@@ -248,7 +248,7 @@
                 </div>
                 <div class="field" id="roundsField">
                   <label for="rounds" class="label">Раундов «критика → доработка»</label>
-                  <div class="stepper"><button type="button" data-step="-1" aria-label="Меньше">−</button><input id="rounds" type="number" min="1" max="5" value="1" inputmode="numeric"><button type="button" data-step="1" aria-label="Больше">+</button></div>
+                  <div class="stepper"><button type="button" data-step="-1" aria-label="Меньше">−</button><input id="rounds" type="number" min="0" max="5" value="1" inputmode="numeric"><button type="button" data-step="1" aria-label="Больше">+</button></div>
                   <small class="hint">Каждый раунд делает ответы точнее, но дороже и дольше.</small>
                 </div>
                 <div class="field">

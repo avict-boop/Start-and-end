@@ -171,7 +171,8 @@ async def propose(c: Council, b: Board) -> None:
     got = await c._parallel(
         "proposal",
         {m.name: c._ask(m, "proposal", prompts.proposal(b.refined, b.criteria, b.context, b.question, c.compact, req=b.req)
-                        + b.note("proposal", m.name) + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else ""),
+                        + b.note("proposal", m.name)
+                        + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else prompts.NO_WEB_NOTE),
                         Proposal,
                         check=lambda p: b.checked(check_substance(p, compact=bool(c.compact), need=b.min_letters), c),
                         web_search=m.web_search and b.web, meta=dict(b.meta) or None)
@@ -240,7 +241,7 @@ async def revise(c: Council, b: Board, title: str) -> None:
             m, "revision",
             prompts.revision(b.refined, b.criteria, own, b.proposals[own], feedback, b.others(m.name), b.question,
                              c.compact, req=b.req, context=b.context) + b.note("revision", m.name)
-            + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else ""),
+            + ((b.web_note or prompts.WEB_NOTE) if m.web_search and b.web else prompts.NO_WEB_NOTE),
             Revision,
             web_search=m.web_search and b.web,
             check=lambda r, prev=b.proposals[own]: b.checked(check_substance(_normalize_revision(r), previous=prev,
@@ -274,6 +275,9 @@ def keep_originals(c: Council, b: Board) -> None:
         orig = b.initial.get(own or "")
         if orig is None or not free or C._norm(orig.summary) in texts:
             continue
+        now = _letters(b.proposals[own].summary)
+        if now > 1500 and _letters(orig.summary) < now * 0.2:
+            continue  # не другой подход, а короткий черновик или отказ («без поиска ответить не могу»)
         texts.add(C._norm(orig.summary))
         new = free.pop(0)
         p = Proposal.model_validate({**orig.model_dump(), "title": f"{orig.title} (исходная версия {own})"})
@@ -439,11 +443,13 @@ async def fact_check(c: Council, question: str, proposals: dict[str, Proposal], 
         if isinstance(res, BaseException):
             c.stats[FACT_CHECKER].failures.append(f"factcheck: {label}: {res}")
             c._emit("member_failed", stage="factcheck", member=f"{FACT_CHECKER} ({label})", error=str(res))
+            c.fact_failed[label] = str(res)[:300]
             continue
         out[label] = res.model_dump()
+        c.fact_failed.pop(label, None)
         if labels:
             out[label]["after_verdict"] = True
-    c._emit("factcheck", results={**(known or {}), **out}, model=fc.model)
+    c._emit("factcheck", results={**(known or {}), **out}, model=fc.model, failed=dict(c.fact_failed))
     return out
 
 
@@ -700,6 +706,7 @@ def result(c: Council, b: Board, k: Count, v: Any, ideas: list[dict[str, Any]], 
         requirement_kinds=c.requirement_kinds, kept_originals=dict(b.kept),
         conditions=({"items": b.conds, "options": k.elig} | ({} if k.enforce else {"enforced": False})) if b.conds else {},
         co_leaders=k.tied if len(k.tied) > 1 else [], decisive=k.decisive, coverage=k.cover,
-        fact_check=facts, fact_checker=c.cfg.fact_check.model if facts else "", ideas=ideas,
+        fact_check=facts, fact_checker=c.cfg.fact_check.model if facts or c.fact_failed else "", ideas=ideas,
+        fact_failed=dict(c.fact_failed),
         user_conditions=list(c.user_conditions), **extra,
     )

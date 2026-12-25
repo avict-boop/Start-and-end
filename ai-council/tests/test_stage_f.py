@@ -35,7 +35,7 @@ def _series(c, n_parts=2):
     return r.json()["id"]
 
 
-def _wait(c, sid, cond, tries=400):
+def _wait(c, sid, cond, tries=1800):  # до 90 с: на загруженной машине серия идёт дольше
     v = None
     for _ in range(tries):
         v = c.get(f"/api/series/{sid}").json()

@@ -55,6 +55,23 @@ def summarize(d: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def fact_failures(d: dict[str, Any]) -> dict[str, str]:
+    """Метка → почему проверка фактов этого варианта не состоялась. У заседаний до 25.12 — из записанных сбоев
+    проверяющей модели («factcheck: C: …»)."""
+    if d.get("mode") not in COUNCIL_MODES:
+        return {}
+    failed = d.get("fact_failed")
+    if failed is None:
+        failed = {}
+        for f in ((d.get("stats") or {}).get("факт-чек") or {}).get("failures") or []:
+            stage, _, rest = str(f).partition(": ")
+            label, _, why = rest.partition(": ")
+            if stage == "factcheck" and label in (d.get("proposals") or {}):
+                failed[label] = why[:300]
+    done = d.get("fact_check") or {}
+    return {k: v for k, v in failed.items() if k not in done}
+
+
 # ------------------------------------------------------------------ совет: дебаты, быстрый ответ, выбор из вариантов
 
 
@@ -140,6 +157,7 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
         return name(nxt) if nxt else "подходящих не останется"
 
     fc = d.get("fact_check") or {}
+    unchecked = fact_failures(d)  # проверка была включена, но не состоялась
     refuted = [c.get("claim", "") for c in (fc.get(winner) or {}).get("claims", []) if c.get("status") == "refuted"]
     lead = ok_lead or vote_lead
     deviated = bool(lead and winner and lead != winner and winner not in tied and not chair_down and not rejected)
@@ -191,6 +209,10 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
             change("action", "Повторить голосование, когда не ответившие модели будут доступны.")
         if refuted:
             reasons.append(f"У решения опровергнуто: {'; '.join(refuted[:2])}.")
+        if unchecked and winner and winner not in fc:
+            reasons.append(f"Проверка фактов включена, но не состоялась — факты {winner} не проверены"
+                           + (f" ({unchecked[winner].rstrip('. ')})." if unchecked.get(winner) else "."))
+            change("action", "Нажать «Доделать»: оплаченные ответы сохранятся, заново пройдут проверка фактов и итог.")
         if deviated:
             reasons.append(f"Председатель выбрал {winner} вопреки голосам ("
                            + (f"лидеры — {_join(tied)}" if tied else f"лидер — {lead}") + ")"
@@ -235,7 +257,7 @@ def _council(d: dict[str, Any]) -> dict[str, Any]:
         if refuted:
             change("facts", f"Опровергнуто у {winner}: {'; '.join(refuted[:3])}. Если это существенно — "
                             f"{after(winner)}.")
-        elif fc and winner not in fc:
+        elif fc and winner not in fc and not unchecked:
             change("facts", f"Факты {winner} не проверены (проверялись {', '.join(fc)}).")
     if st == "none_fit" and not changes:
         change("action", "Ослабить условие или добавить варианты — и повторить заседание.")

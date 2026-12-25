@@ -574,7 +574,7 @@ tr.winner td { background: var(--dec-soft); }
 .proposal .body { max-height: 11rem; overflow: hidden; position: relative; font-size: .93rem; }
 /* без затухания текста: показан фрагмент — это видно по рамке и подписи «Открыть полный ответ» */
 .proposal .body:not(.short) { border-bottom: 1px dashed var(--line-strong); padding-bottom: .3rem; }
-.proposal .open-full { align-self: flex-start; min-height: 32px; padding: 0 .6rem; font-size: .85rem; font-weight: 500; background: transparent; border-color: var(--line-strong); }
+.proposal .open-full { align-self: flex-start; min-height: 44px; padding: 0 .6rem; font-size: .85rem; font-weight: 500; background: transparent; border-color: var(--line-strong); }
 .proposal h3.clickable { cursor: pointer; }
 .proposal h3.clickable:hover { color: var(--accent); }
 .proposal .lists { font-size: .86rem; display: grid; gap: .3rem; }
