@@ -79,7 +79,9 @@ const MODE_NAME = { debate: "Подробное обсуждение", quick: "�
 /* участники: у каждого свой цвет — на табличке, у буквы его варианта, в голосовании и статистике (style.css, --m-N).
    Цвет — помощь глазу, имя всегда написано рядом; незнакомые участники — нейтральные */
 const SEAT_NO = { claude: 1, chatgpt: 2, gemini: 3, kimi: 4, deepseek: 5, grok: 6, qwen: 7, mistral: 8 };
-const seatStyle = (name) => { const k = SEAT_NO[String(name || "").toLowerCase()] || 0; return ` style="--c:var(--m-${k});--cp:var(--p-${k})"`; };
+const seatStyle = (name) => { const k = SEAT_NO[String(name || "").toLowerCase()] || 0; return ` style="--c:var(--m-${k})"`; };
+// под закреплённой шапкой видна линия, пока страница прокручена
+addEventListener("scroll", () => document.documentElement.classList.toggle("scrolled", window.scrollY > 6), { passive: true });
 const whoHtml = (name, text) => `<span class="who"${seatStyle(name)}>${esc(text || name)}</span>`;
 // буква варианта — цветом автора (пока автор скрыт или вариант ваш — нейтральная)
 function lblHtml(s, label) {

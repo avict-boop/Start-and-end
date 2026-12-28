@@ -189,18 +189,18 @@ def login_page(error: str = "", user: str = "") -> str:
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#1b4b3c">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f1f0f0" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1c1b1a" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Совет">
 <title>Вход — Совет нейросетей</title><style>
-:root {{ --cloth:#1b4b3c; --surface:#fff; --field:#fff; --text:#15211b; --muted:#54645b; --line:#7d8c83; --accent:#17604a; --primary:#17604a; --on:#fff; --bad:#a92a1f; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --cloth:#1d4537; --surface:#1a2e25; --field:#12221b; --text:#eef2ea; --muted:#a6bab0; --line:#64877a;
-  --accent:#a5d6bd; --primary:#eef1e6; --on:#13241d; --bad:#f0948a; }} }}
+:root {{ --bg:#f1f0f0; --surface:#fff; --field:#fff; --text:#272625; --muted:#61605f; --line:#898786; --accent:#2d5a45; --primary:#2d5a45; --on:#fff; --bad:#9e4239; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#1c1b1a; --surface:#252423; --field:#1c1b1a; --text:#e0dfde; --muted:#aaa9a7; --line:#777674;
+  --accent:#9dc3af; --primary:#3d6752; --on:#f8f6f5; --bad:#e09b91; }} }}
 @font-face {{ font-family:"Golos Text"; font-weight:400 900; src:url("/static/fonts/golos-text-cyrillic-500-normal.woff2") format("woff2"); }}
 @font-face {{ font-family:"Fira Sans Condensed"; font-weight:600; src:url("/static/fonts/fira-sans-condensed-cyrillic-600-normal.woff2") format("woff2"); }}
 * {{ box-sizing: border-box; }}
-body {{ margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:var(--cloth); color:var(--text);
+body {{ margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:var(--bg); color:var(--text);
   font: 16px/1.5 "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }}
 form {{ width:100%; max-width:370px; background:var(--surface); border-radius:10px; padding:26px 24px 24px; }}

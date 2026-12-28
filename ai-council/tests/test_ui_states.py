@@ -9,6 +9,8 @@ import subprocess
 
 import pytest
 
+from council.web.auth import login_page
+
 STATIC = pathlib.Path(__file__).parent.parent / "council" / "web" / "static"
 APP = (STATIC / "app.js").read_text(encoding="utf-8")
 PAGE = (STATIC / "index.html").read_text(encoding="utf-8")
@@ -53,3 +55,54 @@ def test_page_text_has_no_dot_separators():
         for n, line in enumerate((STATIC / f).read_text(encoding="utf-8").splitlines(), 1):
             if " · " in line and "replace(/ · /g" not in line:
                 assert line.lstrip().startswith(("//", "/*", "*")), f"{f}:{n}: {line.strip()[:120]}"
+
+
+# ---------------------------------------------------------------- палитра: спокойная основа, один акцент
+
+def _tokens(block: str) -> dict[str, str]:
+    return dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6});", block))
+
+
+def _palettes() -> dict[str, dict[str, str]]:
+    light = _tokens(re.search(r"\n:root \{(.*?)\n\}", CSS, re.S)[1])
+    chosen = _tokens(re.search(r'\n:root\[data-theme="dark"\] \{(.*?)\n\}', CSS, re.S)[1])
+    system = _tokens(re.search(r':root:not\(\[data-theme="light"\]\) \{(.*?)\n  \}', CSS, re.S)[1])
+    assert chosen == system, "тёмная тема «как в системе» и выбранная вручную разошлись"
+    return {"light": light, "dark": {**light, **chosen}}
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(h: str) -> float:
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c]
+        return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_palette_is_calm_and_readable(theme):
+    """Большие поверхности — без цвета (на зелёных «рябило в глазах»), а текст и рамки полей читаются."""
+    t = _palettes()[theme]
+    for name in ("bg", "surface", "surface-2", "surface-3", "line", "bar", "bar-2", "btn", "text", "muted"):
+        rgb = [int(t[name][i:i + 2], 16) for i in (1, 3, 5)]
+        assert max(rgb) - min(rgb) <= 8, f"{theme}: --{name} {t[name]} окрашен"
+    pairs = [("text", b) for b in ("bg", "surface", "surface-3", "btn", "btn-hover", "bar-2", "plate", "table", "accent-soft")]
+    pairs += [("muted", b) for b in ("bg", "surface", "surface-2", "bar-2", "plate", "table")]
+    pairs += [("accent", b) for b in ("bg", "surface", "accent-soft")] + [("on-primary", "primary"), ("on-primary", "primary-hover")]
+    pairs += [(s, b) for s in ("ok", "warn", "bad") for b in ("bg", "surface", "bar-2", f"{s}-soft")]
+    low = [f"{a}/{b} {_contrast(t[a], t[b]):.2f}" for a, b in pairs if _contrast(t[a], t[b]) < 4.5]
+    low += [f"{a}/{b} {_contrast(t[a], t[b]):.2f}" for a in ("line-strong", *(f"m-{i}" for i in range(9))) for b in ("surface",)
+            if _contrast(t[a], t[b]) < 3]
+    assert not low, f"{theme}: слабый контраст {low}"
+
+
+def test_status_bar_matches_page_background():
+    """Шапка на телефоне — того же цвета, что страница: строка состояния iPhone не должна выделяться полосой."""
+    p = _palettes()
+    light, dark = p["light"]["bg"], p["dark"]["bg"]
+    assert f'content="{light}" media="(prefers-color-scheme: light)"' in PAGE and f'content="{dark}" media="(prefers-color-scheme: dark)"' in PAGE
+    assert 'status-bar-style" content="default"' in PAGE, "на светлой шапке белые часы iPhone не видны"
+    assert f'light: "{light}", dark: "{dark}"' in (STATIC / "theme.js").read_text(encoding="utf-8")
+    login = login_page()
+    assert f"--bg:{light};" in login and f"--bg:{dark};" in login
