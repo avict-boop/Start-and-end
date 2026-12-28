@@ -25,6 +25,16 @@ class MemberConfig(BaseModel):
     web_search: bool = False
 
 
+class ModelsUpdateConfig(BaseModel):
+    """Автообновление моделей по списку OpenRouter (council/autoupdate.py): модель меняется на новую версию своей
+    линейки при запуске программы, при открытии приложения и раз в несколько часов."""
+
+    enabled: bool = True
+    # Новая версия дороже прежней больше чем во столько раз — не менять самой, а предложить; 0 — без предела
+    max_price_ratio: float = Field(default=2.0, ge=0, le=100)
+    keep: list[str] = Field(default_factory=list)  # закреплённые модели (id OpenRouter): сами не меняются
+
+
 class BrandingConfig(BaseModel):
     """Фирменное оформление отчётов (необязательно)."""
 
@@ -273,7 +283,7 @@ class SelectionConfig(BaseModel):
     # именно. Крупные заводы, о которых главная страница молчит, отсев иначе оставлял «не выяснено»
     expert: bool = True
     expert_model: str = ""  # прежняя настройка (один участник); experts важнее
-    # эксперты — любые модели OpenRouter («deepseek/deepseek-chat», «openai/gpt-5»…), сколько угодно; пусто —
+    # эксперты — любые модели OpenRouter («deepseek/deepseek-v4-pro-0813», «openai/gpt-6.2-sol»…), сколько угодно; пусто —
     # председатель. «Да» хоть одного — кандидат подходит
     experts: list[str] = Field(default_factory=list)
 
@@ -435,7 +445,8 @@ class CouncilConfig(BaseModel):
     selection: SelectionConfig = Field(default_factory=SelectionConfig)
     fetch: FetchConfig = Field(default_factory=FetchConfig)
     advisor: AdvisorConfig = Field(default_factory=AdvisorConfig)
-    transcribe_model: str = "google/gemini-2.5-flash"  # модель OpenRouter для расшифровки голосовых
+    transcribe_model: str = "google/gemini-helium"  # модель OpenRouter для расшифровки голосовых
+    models_update: ModelsUpdateConfig = Field(default_factory=ModelsUpdateConfig)
     members: list[MemberConfig]
 
     @model_validator(mode="after")

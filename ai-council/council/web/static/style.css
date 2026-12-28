@@ -835,7 +835,7 @@ body.modal-open { overflow: hidden; }
 .set-notice.warn { background: var(--warn-soft); }
 .set-notice.bad { background: var(--bad-soft); }
 .set-notice ul { margin: .3rem 0 0; padding-left: 1.1rem; }
-.set-notice code, .upg code, .sys-grid code { font-size: .85em; word-break: break-all; }
+.set-notice code, .upd code, .sys-grid code { font-size: .85em; word-break: break-all; }
 /* модели: строка «табличка, модель, участвует»; остальное раскрывается */
 .set-model { border-top: 1px solid var(--line); }
 .set-model:first-child { border-top: 0; }
@@ -854,8 +854,13 @@ body.modal-open { overflow: hidden; }
 .set-model.open .set-model-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .8rem 1.1rem; }
 .set-model-body .wide { grid-column: 1 / -1; }
 .set-model-body .field { margin: 0; }
-.upg { padding: .7rem 0; border-bottom: 1px solid var(--line); }
-.upg-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .4rem 0 0 1rem; }
+/* обновление моделей: когда загружен список, что ждёт решения, что заменено */
+.upd-state { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; flex-wrap: wrap; margin: .8rem 0; }
+.upd-list { list-style: none; margin: 0; padding: 0; }
+.upd { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .65rem 0; border-top: 1px solid var(--line); }
+.upd-main { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+.upd-main small { display: block; color: var(--muted); font-size: .88rem; }
+.upd .btn { flex: none; }
 .color-row, .logo-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .color-row input[type="color"] { width: 3rem; height: 44px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: none; }
 .color-row input[type="text"] { flex: 1; min-width: 8rem; }

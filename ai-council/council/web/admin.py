@@ -25,10 +25,11 @@ from pydantic import BaseModel
 
 log = logging.getLogger("council.web.admin")
 
-from ..catalog import created, date, family, is_text_model, modalities, provider, sort_newest, upgrades
+from .. import autoupdate
+from ..catalog import created, date, family, is_text_model, modalities, provider, sort_newest, successor, upgrades
 from ..config import CouncilConfig, config_problem
 from ..estimate import ModelCatalog, unknown_models
-from ..settings import SettingsError, editable, save
+from ..settings import SettingsError, editable, save, validate
 
 GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
 CHECK_TTL = 300
@@ -96,9 +97,10 @@ def created_of(models: list[dict[str, Any]], mid: str) -> int:
     return next((created(m) for m in models if m.get("id") == mid), 0)
 
 
-def recommended(cfg: CouncilConfig) -> dict[str, Any] | None:
+def recommended(cfg: CouncilConfig, models: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """Рекомендуемые значения настроек (по умолчанию программы) — с вашими участниками и ролями: на странице
-    настроек отмечено, что отличается от рекомендуемого, и это можно вернуть (этап Е)."""
+    настроек отмечено, что отличается от рекомендуемого, и это можно вернуть (этап Е). Модели по умолчанию — в их
+    нынешней версии (models — список OpenRouter), а не в той, что была при выпуске программы."""
     own = {"members": [m.model_dump() for m in cfg.members], "chair": cfg.chair, "devil_advocate": cfg.devil_advocate}
     try:
         base = CouncilConfig.model_validate(own)
@@ -110,6 +112,11 @@ def recommended(cfg: CouncilConfig) -> dict[str, Any] | None:
     d = editable(base)
     for k in ("members", "chair", "devil_advocate", "branding"):  # своё у каждого — не «отличие от рекомендуемого»
         d.pop(k, None)
+    d["models_update"].pop("keep")  # закреплённые модели — тоже свои
+    for path in autoupdate.ONE:
+        node = d if len(path) == 1 else d[path[0]]
+        if node[path[-1]] and (new := successor(node[path[-1]], models or [], need=autoupdate.NEED.get(path, ()))):
+            node[path[-1]] = new["id"]
     return d
 
 
@@ -133,7 +140,7 @@ class _WriteFailed(Exception):
 
 
 def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilConfig],
-             runs_dir: Callable[[CouncilConfig], Path], catalog: ModelCatalog) -> None:
+             runs_dir: Callable[[CouncilConfig], Path], catalog: ModelCatalog, settings_lock: asyncio.Lock) -> None:
     control = config_path.parent / "control"
     branding_dir = config_path.parent / "branding"
     check_cache: dict[str, Any] = {}
@@ -169,7 +176,9 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
     @app.get("/api/settings")
     async def get_settings() -> dict[str, Any]:
         cfg = base_config()
-        return {"settings": editable(cfg), "writable": writable(config_path), "defaults": recommended(cfg),
+        state = await asyncio.to_thread(autoupdate.load_state, runs_dir(cfg))
+        return {"settings": editable(cfg), "writable": writable(config_path), "defaults": recommended(cfg, catalog.items),
+                "models_rev": state["rev"],
                 "logo": (cfg.branding.logo or ""), "logo_writable": writable(branding_dir),
                 "config_problem": config_problem(config_path)}
 
@@ -181,25 +190,35 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
             raise HTTPException(400, "ожидался JSON с настройками") from e
         if not isinstance(data, dict):
             raise HTTPException(400, "ожидался объект с настройками")
-        backups = runs_dir(base_config()) / "config-backups"
-        before = editable(base_config())
-        try:
-            cfg = await asyncio.to_thread(save, config_path, data, backups=backups)
-        except SettingsError as e:
-            log.warning("настройки не сохранены: %s", e)
-            raise HTTPException(400, str(e)) from e
+        rev = data.pop("models_rev", None)  # какие замены моделей видела форма (council/autoupdate.py)
+        pinned: list[dict[str, Any]] = []
+        async with settings_lock:
+            backups = runs_dir(base_config()) / "config-backups"
+            before = editable(base_config())
+            state = await asyncio.to_thread(autoupdate.load_state, runs_dir(base_config()))
+            try:
+                autoupdate.catch_up(data, state, rev)
+                after = editable(validate(data, base_config()))
+                keep, pinned = autoupdate.tidy_keep(before, after, catalog.items, state)
+                if keep != after["models_update"]["keep"]:
+                    data["models_update"] = {**after["models_update"], "keep": keep}
+                cfg = await asyncio.to_thread(save, config_path, data, backups=backups)
+            except SettingsError as e:
+                log.warning("настройки не сохранены: %s", e)
+                raise HTTPException(400, str(e)) from e
         changed = _diff(before, editable(cfg))
         log.info("настройки сохранены: %s", "; ".join(changed) if changed else "без изменений")
         from ..diagnostics import setup_logging
         setup_logging(runs_dir(cfg), "web", level=cfg.log_level, file_mb=cfg.log_file_mb, files=cfg.log_files)
-        warnings = []
+        warnings = [f"«{i['title']}»: {i['from_name']} — не самая новая в линейке (есть {i['to_name']}). Модель закреплена, "
+                    "сама обновляться не будет" for i in pinned]
         models = await catalog.get()
         if models:
             for model, near in unknown_models(cfg, {m["id"] for m in models}).items():
                 warnings.append(f"модели «{model}» нет на OpenRouter" + (f" — похожие: {', '.join(near)}" if near else ""))
             if cfg.fact_check.enabled and cfg.fact_check.model not in {m["id"] for m in models}:
                 warnings.append(f"модели проверки фактов «{cfg.fact_check.model}» нет на OpenRouter")
-        return {"ok": True, "settings": editable(cfg), "warnings": warnings}
+        return {"ok": True, "settings": editable(cfg), "warnings": warnings, "models_rev": state["rev"]}
 
     def config_backups_dir() -> Path:
         """Папка копий настроек — и когда config.yaml повреждён (аудит F-01): копии нужны именно тогда."""
@@ -222,7 +241,7 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
         if not src.is_file():
             raise HTTPException(404, "копия не найдена")
         import yaml
-        from ..settings import validate, write_config_text
+        from ..settings import write_config_text
 
         def restore() -> None:
             text = src.read_text(encoding="utf-8")
@@ -240,7 +259,8 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
                 raise _WriteFailed(str(e)) from e
 
         try:
-            await asyncio.to_thread(restore)
+            async with settings_lock:
+                await asyncio.to_thread(restore)
         except _WriteFailed as e:
             raise HTTPException(500, str(e)) from e
         except (SettingsError, ValueError) as e:
@@ -610,8 +630,10 @@ def register(app: FastAPI, config_path: Path, base_config: Callable[[], CouncilC
                                      "sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install") from e
         cfg = base_config()
         try:
-            await asyncio.to_thread(save, config_path, {"branding": {**cfg.branding.model_dump(), "logo": "branding/logo.png"}},
-                                    backups=runs_dir(cfg) / "config-backups")
+            async with settings_lock:
+                await asyncio.to_thread(save, config_path,
+                                        {"branding": {**cfg.branding.model_dump(), "logo": "branding/logo.png"}},
+                                        backups=runs_dir(cfg) / "config-backups")
         except SettingsError as e:
             raise HTTPException(400, str(e)) from e
         return {"ok": True, "logo": "branding/logo.png"}

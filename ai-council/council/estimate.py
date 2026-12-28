@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import difflib
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from .config import CouncilConfig, Mode
 
@@ -405,36 +406,91 @@ def vision_map(cfg: CouncilConfig, models: list[dict[str, Any]] | None) -> dict[
 
 
 class ModelCatalog:
-    """Кэшированный список моделей OpenRouter (для проверки id и цен)."""
+    """Список моделей OpenRouter (для проверки id, цен и автообновления). Последний удачный хранится и на диске
+    (cache — где): если OpenRouter не отвечает при запуске, программа работает на нём, а не без цен."""
 
-    def __init__(self, ttl: float = 600) -> None:
+    def __init__(self, ttl: float = 600, cache: Callable[[], Path] | None = None) -> None:
         self.ttl = ttl
+        self.cache = cache
+        self.fetched_at = 0.0  # когда список получен от OpenRouter (0 — ещё ни разу)
+        self.error = ""        # почему не удалась последняя загрузка
         self._ts = 0.0
         self._models: list[dict[str, Any]] | None = None
 
+    @property
+    def items(self) -> list[dict[str, Any]] | None:
+        """Список, который уже есть, — без обращения к OpenRouter."""
+        return self._models
+
     async def get(self) -> list[dict[str, Any]] | None:
+        import time
+
+        if self._models is None or time.time() - self._ts >= self.ttl:
+            await self._load()
+        return self._models
+
+    async def refresh(self, max_age: float = 0) -> bool:
+        """Загрузить список заново, если он старше max_age секунд. True — список свежий, False — не удалось."""
+        import time
+
+        if self._models is not None and time.time() - self.fetched_at < max_age:
+            return True
+        return await self._load()
+
+    async def _load(self) -> bool:
+        import asyncio
         import logging
         import os
         import time
 
         from .client import OpenRouterClient
 
-        if self._models is not None and time.time() - self._ts < self.ttl:
-            return self._models
+        log = logging.getLogger("council")
         client = OpenRouterClient(os.environ.get("OPENROUTER_API_KEY", ""), timeout=20)
         try:
             models = await client.list_models()
+            if not models:
+                raise ValueError("OpenRouter прислал пустой список")
         except Exception as e:  # noqa: BLE001 — проверка необязательна
+            self.error = str(e) or type(e).__name__
+            if self._models is None:
+                await asyncio.to_thread(self._read_cache)
             if self._models is not None:  # сбой загрузки — прежний список ещё годен (аудит E-01), снова — через минуту
-                logging.getLogger("council").warning("не удалось обновить список моделей (%r) — беру прежний", e)
+                log.warning("не удалось обновить список моделей (%r) — беру прежний", e)
                 self._ts = time.time() - self.ttl + 60
-                return self._models
-            logging.getLogger("council").warning("не удалось получить список моделей: %r", e)
-            return None
+            else:
+                log.warning("не удалось получить список моделей: %r", e)
+            return False
         finally:
             await client.aclose()
-        self._models, self._ts = models, time.time()
-        return models
+        self._models, self.error = models, ""
+        self._ts = self.fetched_at = time.time()
+        await asyncio.to_thread(self._write_cache)
+        return True
+
+    def _read_cache(self) -> None:
+        import json
+
+        try:
+            d = json.loads(self.cache().read_text(encoding="utf-8")) if self.cache else {}
+            if isinstance(d.get("models"), list) and d["models"]:
+                self._models, self.fetched_at = d["models"], float(d.get("at") or 0)
+        except Exception:  # noqa: BLE001 — нет копии или она повреждена: просто работаем без неё
+            pass
+
+    def _write_cache(self) -> None:
+        import json
+        import logging
+
+        from .safefile import write_atomic
+
+        try:
+            if self.cache:
+                p = self.cache()
+                p.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(p, json.dumps({"at": self.fetched_at, "models": self._models}, ensure_ascii=False))
+        except Exception as e:  # noqa: BLE001 — копия на диске необязательна
+            logging.getLogger("council").warning("список моделей не сохранён на диск: %r", e)
 
 
 # ------------------------------------------------------------------ длины ответов по прошлым заседаниям

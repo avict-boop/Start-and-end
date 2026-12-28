@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..client import OpenRouterClient, ProviderError
+from .. import autoupdate
 from ..config import CouncilConfig, Mode, OverrideError, config_problem, load_config, with_overrides
 from ..estimate import max_out_map, ModelCatalog, estimate, learn_lengths, parse_pricing, similar_actual, unknown_models, vision_map
 from ..mock import MockClient
@@ -515,7 +516,8 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
         return resp
 
     runs: dict[str, RunState] = {}
-    catalog = ModelCatalog(MODELS_TTL)
+    catalog = ModelCatalog(MODELS_TTL, cache=lambda: runs_dir(base_config()) / autoupdate.FOLDER / autoupdate.CACHE)
+    settings_lock = asyncio.Lock()  # config.yaml меняют и человек, и автообновление моделей — по очереди
 
     def base_config() -> CouncilConfig:
         try:
@@ -553,7 +555,11 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             raise HTTPException(400, str(e)) from e
 
     from .admin import register as register_admin
-    register_admin(app, config_path, base_config, runs_dir, catalog)
+    register_admin(app, config_path, base_config, runs_dir, catalog, settings_lock)
+    from .models_api import register as register_models
+    # части серии запускаются по очереди, на текущих настройках: пока серия идёт, модели не менять
+    register_models(app, config_path, base_config, runs_dir, catalog, settings_lock,
+                    busy=lambda: any(not t.done() for t in series_tasks.values()))
 
     archives: dict[Path, Archive] = {}
 
@@ -819,7 +825,11 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
     @app.get("/api/config")
     async def get_config() -> dict[str, Any]:
         cfg = base_config()
+        state = await asyncio.to_thread(autoupdate.load_state, runs_dir(cfg))
         return {
+            # автообновление моделей: последняя замена (для сообщения) и «было → стало» (для повтора старых вопросов)
+            "models_rev": state["rev"], "models_replaced": autoupdate.replaced(state),
+            "models_news": next((h for h in reversed(state["history"]) if h["auto"]), None),
             "upload": {"accept": ACCEPT, "max_files": MAX_FILES, "max_mb": MAX_FILE_BYTES // 1024 // 1024},
             "members": [{"name": m.name, "model": m.model, "enabled": m.enabled, "web_search": m.web_search} for m in cfg.members],
             "chair": cfg.chair,
@@ -1464,6 +1474,9 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             except (KeyError, OSError, AttachmentError):
                 continue
         old = await asyncio.to_thread(arch.request_of, sid)
+        if old.get("models"):  # модели отбора с тех пор могли обновиться — обсуждать на нынешних
+            now = autoupdate.replaced(await asyncio.to_thread(autoupdate.load_state, runs_dir(base_config())))
+            old = {**old, "models": {n: now.get(m, m) for n, m in old["models"].items()}}
         title = await asyncio.to_thread(lambda: arch.view(sid).title_text)
         files = (f"приложенных файлах {', '.join('«' + a.name + '»' for a in atts[:len(docs)])}" if len(docs) > 1
                  else "приложенном файле «finalisty.md»")
@@ -1572,7 +1585,9 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
             # а не те, что были при запуске: поменяли настройку на паузе — она действует (17.11 «без предела
             # кандидатов» не срабатывало — заседание помнило свои 600). Настройки, заданные этому заседанию
             # при запуске, сохраняются поверх.
-            sel = base_config().selection.model_dump(mode="json")
+            now = base_config()
+            sel = autoupdate.for_paused(now.selection.model_dump(mode="json"), cp.spec["config"].get("selection") or {},
+                                        autoupdate.load_state(runs_dir(now)), catalog.items)
             sel.update((cp.spec.get("request") or {}).get("selection_overrides") or {})
             cp.update(config={**cp.spec["config"], "selection": sel})
         client = make_client(cp.config(), bool(cp.spec.get("mock")))

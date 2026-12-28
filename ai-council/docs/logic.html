@@ -204,13 +204,23 @@ svg text { font-family: "DejaVu Sans", sans-serif; }
 <h3>Состав совета по умолчанию</h3>
 <table>
 <tr><th>Имя</th><th>Модель (OpenRouter)</th><th>Включена</th><th>Роль</th></tr>
-<tr><td>claude</td><td><code>anthropic/claude-sonnet-4.5</code></td><td>да</td><td>председатель</td></tr>
-<tr><td>chatgpt</td><td><code>openai/gpt-5</code></td><td>да</td><td>—</td></tr>
-<tr><td>gemini</td><td><code>google/gemini-2.5-pro</code></td><td>да</td><td>—</td></tr>
-<tr><td>kimi</td><td><code>moonshotai/kimi-k2</code></td><td>да</td><td>—</td></tr>
-<tr><td>deepseek</td><td><code>deepseek/deepseek-chat</code></td><td>да</td><td>адвокат дьявола</td></tr>
-<tr><td>grok, qwen, mistral, llama, perplexity</td><td><code>x-ai/grok-4</code>, <code>qwen/qwen3-max</code>, <code>mistralai/mistral-large</code>, <code>meta-llama/llama-4-maverick</code>, <code>perplexity/sonar-pro</code></td><td>нет</td><td>резерв</td></tr>
+<tr><td>claude</td><td><code>anthropic/claude-sonnet-5.6</code></td><td>да</td><td>председатель</td></tr>
+<tr><td>chatgpt</td><td><code>openai/gpt-6.2-sol</code></td><td>да</td><td>—</td></tr>
+<tr><td>gemini</td><td><code>google/gemini-4-carbon</code></td><td>да</td><td>—</td></tr>
+<tr><td>kimi</td><td><code>moonshotai/kimi-k3.1-pro</code></td><td>да</td><td>—</td></tr>
+<tr><td>deepseek</td><td><code>deepseek/deepseek-v4-pro-0813</code></td><td>да</td><td>адвокат дьявола</td></tr>
+<tr><td>grok, qwen, mistral, llama, perplexity</td><td><code>x-ai/grok-4.7</code>, <code>qwen/qwen4-max</code>, <code>mistralai/mistral-large-4-0</code>, <code>meta-llama/llama-4-maverick</code>, <code>perplexity/sonar-pro</code></td><td>нет</td><td>резерв</td></tr>
 </table>
+<h3>Автообновление моделей (<code>models_update</code>)</h3>
+<ul>
+  <li>Список моделей OpenRouter загружается при запуске сайта, при открытии приложения (если он старше 10 минут) и раз в 6 часов. Последний удачный хранится в <code>runs/notes/models.json</code>: если OpenRouter не отвечает при запуске, программа работает на нём.</li>
+  <li>Модель меняется только на более новую <b>в своей линейке</b>. Линейку определяют указатели OpenRouter <code>~…-latest</code> (<code>alias_target</code>): программа помнит, какие из них показывали на вашу модель, и идёт за ними, даже если новое поколение называется иначе. Где указателя нет — сравнивается имя без версии и даты; размер (27b) и вариант (<code>:free</code>, <code>:tee</code>) — часть линейки.</li>
+  <li>Сами не ставятся: пробные версии (preview, exp), модели с объявленным отключением, модели, которые не видят картинки, если прежняя видела, а для расшифровки голоса — не понимающие звук.</li>
+  <li>Сама не меняется закреплённая модель (<code>keep</code>) и та, чья новая версия дороже больше чем в <code>max_price_ratio</code> раза (цена считается как 4 части входа и 1 часть ответа): она ждёт решения в настройках. Модель, которой больше нет на OpenRouter, заменяется всегда.</li>
+  <li>Прежний <code>config.yaml</code> остаётся в <code>runs/config-backups</code>, журнал замен — в <code>runs/notes/models_state.json</code>. «Вернуть» ставит прежнюю модель и закрепляет её. Повтор старого вопроса идёт на нынешних версиях.</li>
+  <li>Идущие заседания и заседания на паузе работают на своём снимке настроек; «Отбор» с паузы тоже остаётся на своих моделях. Пока идёт серия, замена откладывается до её конца.</li>
+  <li>Если список пришёл неполным (меньше 100 моделей) или <code>config.yaml</code> нельзя записать, ничего не меняется, а причина видна в настройках.</li>
+</ul>
 
 <h3>Роли</h3>
 <ul>
@@ -252,7 +262,8 @@ svg text { font-family: "DejaVu Sans", sans-serif; }
 <tr><td><code>json_retries</code></td><td>2</td><td>повторы, если ответ не соответствует схеме</td></tr>
 <tr><td><code>max_concurrency</code></td><td>8</td><td>максимум одновременных запросов к моделям</td></tr>
 <tr><td><code>language</code></td><td>Russian</td><td>язык ответов</td></tr>
-<tr><td><code>transcribe_model</code></td><td>google/gemini-2.5-flash</td><td>модель расшифровки голосовых сообщений</td></tr>
+<tr><td><code>transcribe_model</code></td><td>google/gemini-helium</td><td>модель расшифровки голосовых сообщений</td></tr>
+<tr><td><code>models_update</code></td><td>включено, ×2</td><td>автообновление моделей: <code>enabled</code>, <code>max_price_ratio</code>, <code>keep</code> (см. выше)</td></tr>
 <tr><td><code>branding</code></td><td>пусто</td><td>название, логотип, цвет и колонтитул отчётов</td></tr>
 </table>
 <p>Все настройки меняются и на странице «Настройки» веб-интерфейса. При загрузке проверяется: имена участников уникальны; председатель и адвокат дьявола входят во включённых участников;

@@ -1,7 +1,7 @@
 /* Страница «Настройки»: участники и модели, параметры заседания, проверка фактов, оформление, версия программы.
    Использует общие функции из app.js: $, esc, api, showView, closeStream, markActiveHistory, initForm. */
 
-const SET = { data: null, orig: "", tab: "members", writable: true, logo: "", models: null, upgrades: null,
+const SET = { data: null, orig: "", tab: "members", writable: true, logo: "", models: null, updates: null, rev: 0,
   sys: null, check: null, poll: null, restarting: false };
 const EFFORTS = [["", "как в общих"], ["none", "не задавать"], ["low", "низкая"], ["medium", "средняя"], ["high", "высокая"]];
 const MODES = [["debate", "Подробное обсуждение"], ["research", "Исследование"], ["quick", "Быстрый ответ"]];
@@ -32,6 +32,7 @@ async function openSettings(tab = "") {
   try {
     const r = await api("/api/settings");
     SET.data = r.settings; SET.orig = JSON.stringify(r.settings); SET.writable = r.writable; SET.logo = r.logo;
+    SET.rev = r.models_rev || 0;
     SET.defaults = r.defaults || null;
     SET.logoWritable = r.logo_writable;
     if (typeof showConfigProblem === "function") showConfigProblem(r.config_problem);
@@ -44,6 +45,7 @@ async function openSettings(tab = "") {
       + "На сервере один раз выполните:<br><code>sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install</code>", "warn");
   }
   loadModels();
+  loadUpdates();
   renderSettings();
   setDirty();
 }
@@ -61,13 +63,12 @@ function settingsRoute(tab) {
 window.settingsRoute = settingsRoute;
 
 async function loadModels() {
-  if (SET.models) return;
   try {
     const r = await api("/api/models?limit=2000");
     SET.models = r.available ? r.items : [];
     $("modelList").innerHTML = SET.models.map((m) => `<option value="${esc(m.id)}">${esc(m.date)}, $${m.prompt}/$${m.completion}</option>`).join("");
     if (SET.tab === "members") renderSettings();
-  } catch { SET.models = []; }
+  } catch { SET.models = SET.models || []; }
 }
 
 function modelInfo(id) {
@@ -150,16 +151,19 @@ function renderSettings() {
   let html = "";
   if (src === "members") {
     const enabled = d.members.filter((m) => m.enabled).map((m) => [m.name, m.name]);
+    const upd = d.models_update;
     html = `
       <h2>Участники</h2>
       <p class="muted small">Переключатель — садится ли модель за стол по умолчанию. Нажмите на строку, чтобы сменить модель или глубину рассуждений. Изменения действуют со следующего заседания.</p>
       <div class="set-models">${d.members.map((m, i) => {
         const open = SET.openModel === m.name;
         const role = [m.name === d.chair ? "председатель" : "", m.name === d.devil_advocate ? "возражает" : ""].filter(Boolean).join(", ");
+        const about = [m.reasoning_effort ? `рассуждения: ${EFFORTS.find(([v]) => v === m.reasoning_effort)?.[1] || m.reasoning_effort}` : "",
+          upd.enabled && upd.keep.includes(m.model) ? "закреплена" : ""].filter(Boolean).join(", ");
         return `<div class="set-model${m.enabled ? "" : " off"}${open ? " open" : ""}"${seatStyle(m.name)}>
           <div class="set-model-head">
             <button type="button" class="set-model-open" data-open-model="${esc(m.name)}" aria-expanded="${open}" aria-controls="smb${i}"><span class="plate"><b>${esc(m.name)}</b>${role ? `<small>${role}</small>` : ""}</span>
-              <span class="sm-model">${esc((m.model || "модель не выбрана").split("/").pop())}${m.reasoning_effort ? `<small>рассуждения: ${EFFORTS.find(([v]) => v === m.reasoning_effort)?.[1] || esc(m.reasoning_effort)}</small>` : ""}</span></button>
+              <span class="sm-model">${esc((m.model || "модель не выбрана").split("/").pop())}${about ? `<small>${esc(about)}</small>` : ""}</span></button>
             <label class="switch small" title="Участвует в заседаниях"><input type="checkbox" data-mi="${i}" data-f="enabled" ${m.enabled ? "checked" : ""} ${ro} aria-label="${esc(m.name)} участвует в заседаниях"><span class="sw" aria-hidden="true"></span></label>
             <svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg>
           </div>
@@ -170,11 +174,18 @@ function renderSettings() {
             <label class="field"><span>Глубина рассуждений</span>${sel(`eff${i}`, EFFORTS, m.reasoning_effort || "", `data-mi="${i}" data-f="reasoning_effort" ${ro}`)}</label>
             <label class="field"><span>Лимит ответа, токенов</span><input type="number" min="500" max="128000" step="1000" data-mi="${i}" data-f="max_tokens" value="${m.max_tokens ?? ""}" placeholder="${d.max_tokens}" ${ro}>
               <small class="hint">вместе со скрытыми рассуждениями; пусто — общий. Для глубины «средняя» и «высокая» — 16 000–24 000</small></label>
+            ${upd.enabled && m.model.includes("/") ? `<label class="switch wide"><input type="checkbox" data-keep="${i}" ${upd.keep.includes(m.model) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
+              <span><b>Закрепить эту модель</b><small>Программа не будет сама менять её на новую версию.</small></span></label>` : ""}
             <div class="wide row-actions">${SET.writable && m.model.includes("/") ? `<button type="button" class="btn small" data-family="${i}">Выбрать другую модель</button>` : ""}
               <button type="button" class="btn small danger" data-del="${i}" ${ro}>Удалить участника</button></div>
           </div></div>`;
       }).join("")}</div>
       <button type="button" class="btn" id="addMember" ${ro}><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Добавить участника</button>
+      <h2>Обновление моделей</h2>
+      <label class="switch"><input type="checkbox" id="uEnabled" ${upd.enabled ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
+        <span><b>Ставить новые версии автоматически</b><small>При каждом запуске программа загружает свежий список OpenRouter и меняет модель на новую версию той же линейки: Sonnet на Sonnet, Pro на Pro. Так же обновляются модели для поиска, проверки фактов и голоса.</small></span></label>
+      <div class="row2"><label class="field"><span>Спросить, если новая версия дороже</span><input type="number" id="uRatio" min="0" max="100" step="0.1" value="${upd.max_price_ratio}" ${ro}><small class="hint">больше чем во столько раз; 0 — ставить при любой цене</small></label></div>
+      <div id="modelUpdates" aria-live="polite"></div>
       <h2>Председатель и правила</h2>
       <div class="row2">
         <label class="field"><span>Председатель</span>${sel("sChair", enabled, d.chair, ro)}</label>
@@ -186,11 +197,7 @@ function renderSettings() {
       <label class="switch"><input type="checkbox" id="sChairFollows" ${d.chair_follows_vote ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Председатель следует голосованию</b><small>Другой вариант — только при опровергнутых фактах, серьёзном риске или если лидер не отвечает на вопрос.</small></span></label>
       <label class="switch"><input type="checkbox" id="sCondRules" ${d.condition_rules !== false ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
-        <span><b>Обязательные условия влияют на выбор</b><small>Вариант с установленным нарушением не может стать решением; если нарушают все — «подходящих нет»; исходная версия автора, сменившего подход, тоже идёт в голосование; в таблице «Отбора» первым не ставится объект с нарушенным условием. Выключите, чтобы выбирать только по голосам и баллам: нарушения будут показаны для сведения, в итоге и отчёте — пометка.</small></span></label>
-      <h2>Более новые модели</h2>
-      <p class="muted small">Сравнение моделей совета с каталогом OpenRouter: что вышло новее того же семейства и у того же разработчика.</p>
-      <button type="button" class="btn" id="checkUpgrades">Проверить, есть ли модели новее</button>
-      <div id="upgrades"></div>`;
+        <span><b>Обязательные условия влияют на выбор</b><small>Вариант с установленным нарушением не может стать решением; если нарушают все — «подходящих нет»; исходная версия автора, сменившего подход, тоже идёт в голосование; в таблице «Отбора» первым не ставится объект с нарушенным условием. Выключите, чтобы выбирать только по голосам и баллам: нарушения будут показаны для сведения, в итоге и отчёте — пометка.</small></span></label>`;
   } else if (src === "session") {
     html = `
       <p class="muted small">Значения по умолчанию для новых заседаний (в форме вопроса их можно поменять для отдельного заседания).</p>
@@ -400,7 +407,7 @@ function renderSettings() {
       <label class="switch"><input type="checkbox" data-sb="reuse_sessions" ${v("reuse_sessions", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Кандидаты прежних заседаний с тем же заданием</b><small>новое заседание с тем же текстом или заголовком задания бесплатно берёт всех кандидатов, найденных в прежних: поиск каждый раз находит разное, а однажды найденная компания не теряется</small></span></label>
       <label class="switch"><input type="checkbox" data-sb="expert" ${v("expert", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Мнение эксперта при отсеве</b><small>председатель (большая модель) по своей памяти, без поиска, говорит о каждом кандидате «подходит / нет / не знает» (≈ $0,5–1,5 на 700 кандидатов). В таблицу идёт тот, кому «да» сказал хоть кто-то — эксперт или проверка по страницам; в отчёте видно, кто именно</small></span></label>
       <label class="field"><span>Эксперты по умолчанию</span><textarea data-sx="experts" rows="2" placeholder="модели OpenRouter, по одной в строке; пусто — председатель" ${ro}>${esc((v("experts", []) || []).join("\n"))}</textarea>
-        <small class="hint">Любые модели из каталога OpenRouter, сколько угодно (например openai/gpt-5, deepseek/deepseek-chat). На экране вопроса можно выбрать других на одно заседание.</small></label>
+        <small class="hint">Любые модели из каталога OpenRouter, сколько угодно (например openai/gpt-6.2-sol, x-ai/grok-4.7). На экране вопроса можно выбрать других на одно заседание.</small></label>
       <label class="switch"><input type="checkbox" data-sb="shortlist_only_pass" ${v("shortlist_only_pass", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>В таблицу — только подтверждённые</b><small>отсевом по страницам или хотя бы одним экспертом; подробная проверка — самый дорогой этап: остальные «не выяснено» добавляйте на остановке вручную; где по категории подтверждённых мало, программа добавит лучших «не выяснено» сама</small></span></label>
       <label class="switch"><input type="checkbox" data-sb="discover_search_model" ${v("discover_search_model", false) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Модель поиска тоже ищет кандидатов</b><small>выключено — ищут разведчики (дешёвый Sonar, Haiku, GPT mini); по разбору модель поиска (Sonar Pro) давала мало новых компаний за заметные деньги</small></span></label>
       <label class="switch"><input type="checkbox" data-sb="no_deep_limit" ${v("max_deep", 40) === 0 ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Проверять подробно всех</b><small>в таблицу идут все прошедшие отсев и сомнительные, без предела «Проверять подробно» и числа из задания; подробная проверка — около $0,05 за кандидата (500 кандидатов ≈ $25), на остановке «короткий список» видна точная оценка</small></span></label>
@@ -458,7 +465,7 @@ function renderSettings() {
   setMarks();
   requestAnimationFrame(() => markAllScroll($("setBody")));
   if (SET.tab === "system" && !SET.query) { viewPrefRender(); renderSystem(true); if (typeof pwaRender === "function") pwaRender(); }
-  if (SET.tab === "members" && !SET.query && SET.upgrades) renderUpgrades();
+  if (SET.tab === "members" && !SET.query) renderUpdates();
 }
 
 /* ------------------------------------------------------------ этап Е: разделы, «Основное» и «Тонкая настройка»,
@@ -623,6 +630,7 @@ const SET_ID_PATH = {
   fEnabled: ["fact_check", "enabled"], fModel: ["fact_check", "model"], fTop: ["fact_check", "top"], fClaims: ["fact_check", "max_claims"],
   fFetch: ["fact_check", "fetch_pages"], fLeads: ["fact_check", "lead_pages"], sVoteReason: ["vote_reasoning"], sCritReason: ["critique_reasoning"],
   sProvSort: ["provider_sort"], sRevReason: ["revision_reasoning"], sEngine: ["search_engine"], sLogLevel: ["log_level"],
+  uEnabled: ["models_update", "enabled"], uRatio: ["models_update", "max_price_ratio"],
   tModel: ["transcribe_model"], pSolo: ["pilot_solo_model"], sChairProposes: ["chair_proposes"], sChairFollows: ["chair_follows_vote"], sCondRules: ["condition_rules"],
 };
 const SET_ATTR_PATH = [["k", null], ["kb", null], ["r", "research"], ["rn", "research"], ["rs", "research"], ["fn", "fetch"], ["ft", "fetch"],
@@ -770,7 +778,13 @@ function bindSettings() {
   on("sChairProposes", "change", (e) => { d.chair_proposes = e.target.checked; setDirty(); });
   on("sChairFollows", "change", (e) => { d.chair_follows_vote = e.target.checked; setDirty(); });
   on("sCondRules", "change", (e) => { d.condition_rules = e.target.checked; setDirty(); });
-  on("checkUpgrades", "click", checkUpgrades);
+  on("uEnabled", "change", (e) => { d.models_update.enabled = e.target.checked; setDirty(); renderSettings(); });
+  on("uRatio", "input", (e) => { d.models_update.max_price_ratio = num(e.target.value); setDirty(); });
+  for (const c of $("setBody").querySelectorAll("[data-keep]")) c.addEventListener("change", () => {
+    const id = d.members[+c.dataset.keep].model;
+    d.models_update.keep = c.checked ? [...d.models_update.keep, id] : d.models_update.keep.filter((x) => x !== id);
+    setDirty(); renderSettings();
+  });
   for (const b of $("setBody").querySelectorAll("[data-family]")) b.addEventListener("click", () => pickFromFamily(+b.dataset.family));
   $("setBody").addEventListener("click", (e) => { const b = e.target.closest("[data-card]"); if (b) openModelCard(b.dataset.card); });
   const bindVal = (id, fn) => on(id, id.startsWith("f") && $(id) && $(id).type === "checkbox" ? "change" : "input", (e) => { fn(e.target); setDirty(); });
@@ -889,16 +903,17 @@ async function saveSettings() {
   const d = SET.data;
   const bad = checkRanges();
   if (bad) { $("setState").textContent = `Не сохранено: ${bad}`; toast(`Не сохранено: ${bad}`); return; }
-  const body = { ...d, members: d.members.map(({ _new, ...m }) => m) };
+  const body = { ...d, members: d.members.map(({ _new, ...m }) => m), models_rev: SET.rev };
   $("setSave").disabled = true;
   $("setState").textContent = "Сохраняю…";
   try {
     const r = await api("/api/settings", { method: "PUT", body });
-    SET.data = r.settings; SET.orig = JSON.stringify(r.settings);
+    SET.data = r.settings; SET.orig = JSON.stringify(r.settings); SET.rev = r.models_rev;
     notice("Сохранено. Изменения действуют со следующего заседания."
       + (r.warnings && r.warnings.length ? `<ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""),
       r.warnings && r.warnings.length ? "warn" : "ok");
     renderSettings();
+    loadUpdates();
     try { await initForm(); } catch { /* форма обновится при следующем открытии */ }
   } catch (e) {
     notice(`Не сохранено: ${esc(e.message)}`, "bad");
@@ -968,35 +983,96 @@ async function pickFromFamily(i) {
   notice(`Модель участника «${esc(m.name)}» — <code>${esc(chosen)}</code>. Нажмите «Сохранить», а затем «Программа → Перезапустить», чтобы сбросить запомненные настройки рассуждений.`, "ok");
 }
 
-async function checkUpgrades() {
-  $("upgrades").innerHTML = '<div class="muted">Проверяю каталог OpenRouter…</div>';
-  try {
-    const r = await api("/api/models/upgrades");
-    if (!r.available) { $("upgrades").innerHTML = '<div class="error">Каталог OpenRouter сейчас недоступен.</div>'; return; }
-    SET.upgrades = r.items;
-    renderUpgrades();
-  } catch (e) { $("upgrades").innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+/* ------------------------------------------------------------ обновление моделей по списку OpenRouter */
+
+async function loadUpdates() {
+  try { SET.updates = await api("/api/models/updates"); } catch { return; }
+  renderUpdates();
 }
 
-function renderUpgrades() {
-  const box = $("upgrades");
-  if (!box || !SET.upgrades) return;
-  const row = (u, m, kind) => `<div class="upg-row"><code>${esc(m.id)}</code>
-    <span class="muted small">${esc(m.date)}, ${kind}, $${m.prompt} / $${m.completion} за 1M${m.image ? ", видит картинки" : ""}${m.audio ? ", понимает звук" : ""}</span>
-    ${SET.writable ? `<button type="button" class="btn small" data-use="${esc(u.name)}" data-model="${esc(m.id)}">Заменить</button>` : ""}</div>`;
-  box.innerHTML = SET.upgrades.map((u) => {
-    const cur = SET.data.members.find((m) => m.name === u.name);
-    const rows = u.same_family.map((m) => row(u, m, "того же семейства")).concat(u.newest.map((m) => row(u, m, "новинка разработчика")));
-    return `<div class="upg"><b>${esc(u.name)}</b>${u.enabled ? "" : ' <span class="muted small">(выключен)</span>'}:
-      <code>${esc(cur ? cur.model : u.model)}</code> <span class="muted small">${u.current ? `вышла ${esc(u.current.date)}` : '<span class="bad-text">такой модели нет на OpenRouter</span>'}</span>
-      ${rows.length ? rows.join("") : '<div class="muted small">новее ничего нет</div>'}</div>`;
-  }).join("");
-  for (const b of box.querySelectorAll("[data-use]")) {
-    b.addEventListener("click", () => {
-      const m = SET.data.members.find((x) => x.name === b.dataset.use);
-      if (m) { m.model = b.dataset.model; renderSettings(); setDirty(); notice(`Модель участника «${esc(m.name)}» заменена на <code>${esc(m.model)}</code> — нажмите «Сохранить».`, "ok"); }
-    });
+// «вход / выход за 1M»: во сколько раз новая дороже или дешевле
+function priceWord(it) {
+  const c = (v) => (v < 0.1 ? v : Math.round(v * 100) / 100), p = (x) => (x ? `$${c(x[0])} / $${c(x[1])}` : "");
+  if (!it.price_from) return `цена ${p(it.price_to)}`;
+  const same = p(it.price_from) === p(it.price_to), r = it.ratio;
+  const n = (x) => String(Math.round(x * 10) / 10).replace(".", ",");
+  if (same) return `цена та же: ${p(it.price_to)}`;
+  const how = !r ? "" : r >= 1.05 ? `дороже в ${n(r)} раза: ` : r <= 0.95 ? `дешевле в ${n(1 / r)} раза: ` : "";
+  return `${how}${p(it.price_to)} вместо ${p(it.price_from)}`;
+}
+
+const HELD_WHY = { price: "сама не поставлена из-за цены", pinned: "модель закреплена", off: "автоматическая замена выключена" };
+
+function renderUpdates() {
+  const box = $("modelUpdates"), u = SET.updates;
+  if (!box || !u) return;
+  const day = (s) => new Date(s * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+  const row = (it, sub, btn) => `<li class="upd"><div class="upd-main">${it.to ? `<b>${esc(it.to_name)}</b> вместо ${esc(it.from_name)}` : `<code>${esc(it.from)}</code>`}`
+    + `<small>${esc(it.title)}: ${sub}</small></div>${btn || ""}</li>`;
+  const btn = (act, it, rev, text) => (SET.writable
+    ? `<button type="button" class="btn small" data-upd="${act}" data-where="${esc(JSON.stringify(it.where))}" data-model="${esc(act === "accept" ? it.to : it.from)}" data-rev="${rev}">${text}</button>` : "");
+  const held = u.held.map((it) => row(it, `${esc(priceWord(it))}; ${HELD_WHY[it.why] || ""}`, btn("accept", it, 0, "Поставить")));
+  const missing = u.missing.map((it) => row(it, '<span class="bad-text">этой модели больше нет на OpenRouter, а замены в той же линейке нет — выберите другую</span>'));
+  const past = u.history.flatMap((h) => h.items.map((it) => row(it, `${esc(day(h.at))}, ${it.gone ? "прежней больше нет на OpenRouter" : esc(priceWord(it))}${it.reverted ? "; возвращена прежняя" : ""}`,
+    it.back && !it.reverted ? btn("revert", it, h.rev, "Вернуть") : "")));
+  const few = past.slice(0, 5), rest = past.slice(5);
+  const when = u.fetched_at ? `Список OpenRouter загружен ${new Date(u.fetched_at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}, в нём ${u.count} ${plural(u.count, "модель", "модели", "моделей")}.` : "Список OpenRouter ещё не загружен.";
+  box.innerHTML = `${u.error ? `<div class="set-notice warn">${esc(u.error)}</div>` : ""}
+    ${u.waiting ? '<div class="set-notice">Есть новые версии. Они встанут, когда закончится идущая серия.</div>' : ""}
+    <div class="upd-state"><span class="muted small">${when}</span><button type="button" class="btn" id="updNow">Проверить сейчас</button></div>
+    ${held.length || missing.length ? `<h3 class="sub-h">Ждут вашего решения</h3><ul class="upd-list">${missing.concat(held).join("")}</ul>` : ""}
+    ${past.length ? `<h3 class="sub-h">Что заменено</h3><ul class="upd-list">${few.join("")}</ul>
+      ${rest.length ? `<details><summary>Раньше (${rest.length})</summary><ul class="upd-list">${rest.join("")}</ul></details>` : ""}` : ""}`;
+  $("updNow").addEventListener("click", (e) => updateNow(e.currentTarget));
+  for (const b of box.querySelectorAll("[data-upd]")) b.addEventListener("click", () => switchModel(b));
+}
+
+const jsonSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// модели на сервере сменились, а форма открыта: взять новое, не потеряв несохранённые правки (was → now — на сервере)
+function mergeSettings(was, now, mine) {
+  if (jsonSame(was, now)) return mine;
+  if (jsonSame(was, mine)) return now;
+  if (Array.isArray(mine)) {
+    if (!Array.isArray(was) || !Array.isArray(now) || !mine.every((x) => x && x.name)) return mine;
+    const by = (list, n) => list.find((x) => x.name === n);
+    return mine.map((m) => (by(was, m.name) && by(now, m.name) ? mergeSettings(by(was, m.name), by(now, m.name), m) : m));
   }
+  if (mine && was && now && typeof mine === "object" && typeof was === "object" && typeof now === "object") {
+    return Object.fromEntries(Object.keys(mine).map((k) => [k, mergeSettings(was[k], now[k], mine[k])]));
+  }
+  return mine;
+}
+
+async function takeSettings(settings, rev) {
+  SET.data = mergeSettings(JSON.parse(SET.orig), settings, SET.data);
+  SET.orig = JSON.stringify(settings); SET.rev = rev;
+  renderSettings(); setDirty();
+  if (typeof refreshLineup === "function") await refreshLineup();
+}
+
+async function updateNow(btn) {
+  btn.disabled = true; btn.textContent = "Загружаю список…";
+  const before = SET.rev;
+  try {
+    const u = await api("/api/models/sync", { method: "POST", body: { force: true } });
+    SET.updates = u;
+    await loadModels();
+    if (u.rev !== before) await takeSettings((await api("/api/settings")).settings, u.rev);
+    toast(u.error ? "Список не обновлён" : u.rev !== before ? "Модели обновлены" : u.held.length ? "Новые версии ждут вашего решения" : "Все модели самые новые в своих линейках");
+  } catch (e) { toast(e.message); }
+  renderUpdates();
+}
+
+async function switchModel(b) {
+  const act = b.dataset.upd;
+  b.disabled = true;
+  try {
+    const r = await api(`/api/models/${act}`, { method: "POST", body: { where: JSON.parse(b.dataset.where), model: b.dataset.model, rev: Number(b.dataset.rev) } });
+    const { settings, ...u } = r;
+    SET.updates = u;
+    await takeSettings(settings, u.rev);
+    toast(act === "accept" ? "Модель поставлена" : "Прежняя модель возвращена и закреплена");
+  } catch (e) { toast(e.message); b.disabled = false; }
 }
 
 /* ------------------------------------------------------------ программа: версия, обновление, перезапуск */

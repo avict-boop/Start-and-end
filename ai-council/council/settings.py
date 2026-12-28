@@ -17,7 +17,7 @@ from ruamel.yaml.comments import CommentedMap
 
 from .safefile import write_in_place
 from .config import (AdvisorConfig, BrandingConfig, CouncilConfig, FactCheckConfig, MemberConfig, ResearchConfig,
-                     SelectionConfig, FetchConfig)
+                     ModelsUpdateConfig, SelectionConfig, FetchConfig)
 
 TOP_KEYS = ("language", "mode", "debate_rounds", "min_quorum", "max_cost_usd", "temperature", "max_tokens",
             "reasoning_effort", "chair", "chair_proposes", "chair_follows_vote", "condition_rules", "devil_advocate", "transcribe_model",
@@ -25,7 +25,8 @@ TOP_KEYS = ("language", "mode", "debate_rounds", "min_quorum", "max_cost_usd", "
             "max_requirements", "quick_keep", "evaluate_allow_none", "budget_reserve", "reserve_output_share", "answer_size", "chair_critiques", "chair_votes", "key_reserve", "web_tools", "search_engine", "search_uses", "search_unlimited", "search_results", "json_mode", "vote_reasoning", "critique_reasoning", "revision_reasoning", "log_level", "log_file_mb", "log_files", "quorum_large", "reports_memory_mb",
             "pilot_solo_model")
 SECTIONS = {"branding": BrandingConfig, "fact_check": FactCheckConfig, "research": ResearchConfig,
-            "advisor": AdvisorConfig, "selection": SelectionConfig, "fetch": FetchConfig}
+            "advisor": AdvisorConfig, "selection": SelectionConfig, "fetch": FetchConfig,
+            "models_update": ModelsUpdateConfig}
 MEMBER_KEYS = ("name", "model", "enabled", "reasoning_effort", "temperature", "max_tokens", "web_search")
 MAX_BACKUPS = 20
 

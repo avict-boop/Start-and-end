@@ -611,7 +611,7 @@ function selExpertAdd() {
   const inp = $("selExpertAdd");
   const v = inp.value.trim();
   if (!v) return;
-  if (!v.includes("/") || /\s/.test(v)) { toast("Модель OpenRouter вида «поставщик/модель», например deepseek/deepseek-chat"); return; }
+  if (!v.includes("/") || /\s/.test(v)) { toast("Модель OpenRouter вида «поставщик/модель», например x-ai/grok-4.7"); return; }
   if (!selExperts.includes(v)) selExperts.push(v);
   inp.value = "";
   selExpertsDraw();

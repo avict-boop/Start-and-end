@@ -1,6 +1,6 @@
 # Конфигурация «Совета нейросетей».
-# id моделей — это slug-и OpenRouter. Они периодически обновляются:
-# проверить актуальные можно командой `python -m council models <поиск>`.
+# id моделей — это slug-и OpenRouter. Новые версии сайт ставит сам (раздел models_update);
+# посмотреть список можно командой `python -m council models <поиск>`.
 
 language: Russian        # на каком языке модели пишут ответы
 mode: debate             # quick | debate | evaluate (evaluate включается сам при --option)
@@ -11,7 +11,7 @@ temperature: 0.7
 max_tokens: 16000        # потолок ответа; платится только за написанное. Меньше — длинные ответы дописываются
                          # продолжениями, а каждое продолжение заново читает весь вход (вопрос и вложения)
 max_tokens_cap: 32000    # если ответ обрезан, лимит удваивается до этого значения
-reasoning_effort: low    # глубина скрытых рассуждений «думающих» моделей (gpt-5, Gemini 2.5…): none|low|medium|high
+reasoning_effort: low    # глубина скрытых рассуждений «думающих» моделей (GPT, Gemini…): none|low|medium|high
 timeout_s: 180
 max_retries: 3           # ретраи при сетевых ошибках / 429 / 5xx
 json_retries: 2          # повторы, если модель вернула JSON не по схеме
@@ -200,29 +200,36 @@ advisor:
   max_arbitration_claims: 30  # потолок «утверждений на проверку», который советник вправе предложить
   max_words_cap: 2500     # потолок длины варианта исследования, который советник вправе предложить
 
-transcribe_model: google/gemini-2.5-flash  # модель для расшифровки голосовых (микрофон на сайте)
+transcribe_model: google/gemini-helium  # модель для расшифровки голосовых (микрофон на сайте)
+
+# Автообновление моделей. При запуске, при открытии приложения и раз в 6 часов программа загружает список OpenRouter
+# и ставит новую версию той же линейки: Sonnet меняется на Sonnet, Pro на Pro. Прежний файл остаётся в runs/config-backups.
+models_update:
+  enabled: true
+  max_price_ratio: 2.0    # новая версия дороже больше чем во столько раз — не ставить самой, а спросить (0 — без предела)
+  keep: []                # закреплённые модели (id OpenRouter): сами не меняются
 
 members:
   - name: claude
-    model: anthropic/claude-sonnet-4.5
+    model: anthropic/claude-sonnet-5.6
   - name: chatgpt
-    model: openai/gpt-5
+    model: openai/gpt-6.2-sol
   - name: gemini
-    model: google/gemini-2.5-pro
+    model: google/gemini-4-carbon
   - name: kimi
-    model: moonshotai/kimi-k2
+    model: moonshotai/kimi-k3.1-pro
   - name: deepseek
-    model: deepseek/deepseek-chat
+    model: deepseek/deepseek-v4-pro-0813
 
   # Дополнительные участники: включите enabled: true
   - name: grok
-    model: x-ai/grok-4
+    model: x-ai/grok-4.7
     enabled: false
   - name: qwen
-    model: qwen/qwen3-max
+    model: qwen/qwen4-max
     enabled: false
   - name: mistral
-    model: mistralai/mistral-large
+    model: mistralai/mistral-large-4-0
     enabled: false
   - name: llama
     model: meta-llama/llama-4-maverick

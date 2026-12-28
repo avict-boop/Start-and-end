@@ -782,8 +782,10 @@ function payload() {
 function applyLineup(r) {
   if (r.members && r.members.length) {
     const base = Object.fromEntries(config.members.map((m) => [m.name, m.model]));
+    const now = config.models_replaced || {};  // модель с тех пор обновлена — повторяем на нынешней версии
     lineup = {
-      models: Object.fromEntries(Object.entries(r.models || {}).filter(([n, mdl]) => base[n] && base[n] !== mdl)),
+      models: Object.fromEntries(Object.entries(r.models || {}).map(([n, mdl]) => [n, now[mdl] || mdl])
+        .filter(([n, mdl]) => base[n] && base[n] !== mdl)),
       extra: (r.extra_members || []).filter((x) => !base[x.name]),
       web: new Set(r.web_search || []),
     };
@@ -1288,6 +1290,47 @@ async function loadPaused() {
     b.hidden = true;
   });
 }
+
+/* модели обновляются на сервере: при открытии приложения просим его загрузить свежий список OpenRouter */
+const MODELS_SEEN = "modelsSeen";
+let modelsSynced = 0;
+async function syncModels() {
+  if (!config || Date.now() - modelsSynced < 600000) return;
+  modelsSynced = Date.now();
+  try {
+    const r = await api("/api/models/sync", { method: "POST", body: {} });
+    if (r.rev !== config.models_rev) await refreshLineup();
+  } catch { /* список обновится в другой раз */ }
+}
+
+// модели в настройках сменились — обновить состав в форме, не трогая набранный вопрос и отмеченных участников
+async function refreshLineup() {
+  let c;
+  try { c = await api("/api/config"); } catch { return; }
+  const sel = new Set(selectedMembers());
+  for (const k of ["members", "models_rev", "models_replaced", "models_news"]) config[k] = c[k];
+  for (const m of config.members) if (lineup.models[m.name] === m.model) delete lineup.models[m.name];
+  renderMembers(sel);
+  refreshRoleSelects();
+  showModelNews();
+}
+
+function showModelNews() {
+  const b = $("modelBanner"), n = config && config.models_news;
+  let seen = 0;
+  try { seen = Number(localStorage.getItem(MODELS_SEEN) || 0); } catch { /* без памяти покажем ещё раз */ }
+  const names = n && n.rev > seen ? [...new Set(n.items.filter((it) => it.on && !it.reverted).map((it) => it.to_name))] : [];
+  b.hidden = !names.length;
+  if (b.hidden) return;
+  b.innerHTML = `<div class="paused-head"><a class="paused-open" href="#/settings/members"><span>${names.length === 1 ? "Обновлена модель" : "Обновлены модели"}: `
+    + `${esc(names.slice(0, 2).join(", "))}${names.length > 2 ? ` и ещё ${names.length - 2}` : ""}</span></a>`
+    + `<button type="button" class="icon-btn" id="modelBannerX" aria-label="Скрыть сообщение" title="Скрыть сообщение">${icon("x")}</button></div>`;
+  $("modelBannerX").addEventListener("click", () => {
+    try { localStorage.setItem(MODELS_SEEN, String(n.rev)); } catch { /* только до перезагрузки */ }
+    b.hidden = true;
+  });
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncModels(); });
 
 function goHome() {
   const wasHere = view === "empty";
@@ -3758,6 +3801,7 @@ function route() {
   } catch (e) {
     showFormError(`Не удалось загрузить конфигурацию: ${e.message}`);
   }
+  if (config) { showModelNews(); syncModels(); }
   await loadHistory();
   loadPaused();
   if (!location.hash || /^#\/?$/.test(location.hash)) showView("empty");  // и по адресу «#/» — «Новый» подсвечен в меню

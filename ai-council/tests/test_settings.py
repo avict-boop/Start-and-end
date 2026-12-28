@@ -20,6 +20,7 @@ def cfg_file(tmp_path):
     p = tmp_path / "config.yaml"
     shutil.copy(ROOT / "config.yaml", p)
     text = p.read_text(encoding="utf-8").replace("runs_dir: runs", f"runs_dir: {tmp_path / 'runs'}")
+    text = text.replace("anthropic/claude-sonnet-5.6", "anthropic/claude-sonnet-4.5").replace("openai/gpt-6.2-sol", "openai/gpt-5")
     p.write_text(text, encoding="utf-8")
     return p
 

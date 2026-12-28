@@ -348,7 +348,7 @@ class OpenRouterClient:
             base_url=base_url,
             timeout=httpx.Timeout(timeout, connect=20),
             headers={
-                "Authorization": f"Bearer {api_key}",
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),  # список моделей открыт и без ключа
                 "X-Title": app_name,
             },
         )
