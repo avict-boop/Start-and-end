@@ -1018,12 +1018,13 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
     def paused_event(cp: Checkpoint) -> dict[str, Any]:
         info = cp.summary()
         try:
-            failed = len(Journal(cp.journal_path).failures) if cp.journal_path.is_file() else 0
+            jr = Journal(cp.journal_path) if cp.journal_path.is_file() else None
         except OSError:
-            failed = 0
+            jr = None
+        failed = len(jr.failures) if jr else 0
         return {"type": "paused", "id": cp.id, "reason": info["reason"], "reason_text": info["reason_text"],
                 "review": info.get("review"),
-                "failed": failed,
+                "failed": failed, "stages": jr.stages_seen if jr else [],
                 "message": info["message"], "spent": info["spent"], "budget": info["budget"], "stage": info["stage"]}
 
     def pusher() -> Push:
@@ -2354,7 +2355,7 @@ def create_app(config_path: str | Path, *, mock_delay: float = 0.6, password: st
                 "description": "Несколько нейросетей отвечают, проверяют друг друга и выносят общее решение",
                 "start_url": "/?source=app", "scope": "/", "display": "standalone",
                 "display_override": ["standalone", "minimal-ui"], "orientation": "any",
-                "background_color": "#f4f5f3", "theme_color": "#ffffff", "categories": ["productivity", "business"],
+                "background_color": "#edf0eb", "theme_color": "#1b4b3c", "categories": ["productivity", "business"],
                 "icons": icons,
                 "shortcuts": [sc("Новый вопрос", "Новый", "/?source=app"), sc("Архив", "Архив", "/#/archive")]}
         return Response(json.dumps(body, ensure_ascii=False), media_type="application/manifest+json",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import struct
 
 import httpx
@@ -122,7 +123,17 @@ def test_login_page_remembers_device(tmp_path, monkeypatch):
         # описание приложения и значки доступны без пароля (их читает система при установке)
         assert c.get("/manifest.webmanifest").status_code == 200
         assert c.get("/static/icons/icon-192.png").status_code == 200
-        assert "Войти" in c.get("/login").text
+        login = c.get("/login").text
+        assert "Войти" in login
+        # всё, на что ссылается страница входа, открыто: закрытый файл отвечал бы 401 Basic, и браузер поверх формы
+        # показывал бы своё окно пароля (так было со шрифтом)
+        assets = re.findall(r"(?:src|href)=\"(/[^\"]+)\"|url\(\"(/[^\"]+)\"\)", login)
+        assert len(assets) >= 4
+        for u in (x or y for x, y in assets):
+            assert c.get(u).status_code == 200, u
+        # открытая папка не открывает соседние
+        assert c.get("/static/fonts/%2e%2e/app.js").status_code == 401
+        assert c.get("/static/app.js").status_code == 401
         bad = c.post("/login", data={"user": "boss", "password": "nope"})
         assert bad.status_code == 401 and "Неверный" in bad.text and "council_auth" not in bad.headers.get("set-cookie", "")
         ok = c.post("/login", data={"user": "boss", "password": "s3cret-pass"})

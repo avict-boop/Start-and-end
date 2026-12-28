@@ -4,7 +4,7 @@
 (function () {
   "use strict";
   var KEY = "theme";
-  var COLORS = { light: "#ffffff", dark: "#1b1a22" };  // строка состояния iPhone и рамка окна — цвет шапки
+  var COLORS = { light: "#1b4b3c", dark: "#1d4537" };  // строка состояния iPhone и рамка окна — цвет шапки
   var root = document.documentElement;
   var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 

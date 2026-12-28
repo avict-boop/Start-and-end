@@ -19,11 +19,14 @@ function notice(html, kind = "") {
   $("setNotice").innerHTML = html ? `<div class="set-notice ${kind}">${html}</div>` : "";
 }
 
-async function openSettings() {
+async function openSettings(tab = "") {
   if (typeof closeStream === "function") closeStream();
   current = null;
-  go("#/settings");
+  go(tab ? `#/settings/${tab}` : "#/settings");
   showView("settings");
+  SET.query = ""; $("setSearch").value = "";
+  SET.tab = SET_TABS[tab] ? tab : "members";
+  $("settings").classList.toggle("at-list", !tab);
   markActiveHistory();
   notice("");
   try {
@@ -46,12 +49,23 @@ async function openSettings() {
 }
 window.openSettings = openSettings;
 
+// раздел настроек по адресу; несохранённые изменения при переходе между разделами остаются
+function settingsRoute(tab) {
+  if (view !== "settings" || !SET.data) { openSettings(tab); return; }
+  $("settings").classList.toggle("at-list", !tab);
+  SET.query = ""; $("setSearch").value = "";
+  SET.tab = SET_TABS[tab] ? tab : "members";
+  renderSettings();
+  if (window.matchMedia("(max-width: 899px)").matches) window.scrollTo({ top: 0 });
+}
+window.settingsRoute = settingsRoute;
+
 async function loadModels() {
   if (SET.models) return;
   try {
     const r = await api("/api/models?limit=2000");
     SET.models = r.available ? r.items : [];
-    $("modelList").innerHTML = SET.models.map((m) => `<option value="${esc(m.id)}">${esc(m.date)} · $${m.prompt}/$${m.completion}</option>`).join("");
+    $("modelList").innerHTML = SET.models.map((m) => `<option value="${esc(m.id)}">${esc(m.date)}, $${m.prompt}/$${m.completion}</option>`).join("");
     if (SET.tab === "members") renderSettings();
   } catch { SET.models = []; }
 }
@@ -60,7 +74,7 @@ function modelInfo(id) {
   if (!SET.models || !SET.models.length) return "";
   const m = SET.models.find((x) => x.id === id);
   if (!m) return `<span class="bad-text">нет на OpenRouter</span>`;
-  return `${esc(m.date)} · $${m.prompt} / $${m.completion} за 1M${m.image ? " · 🖼" : ""}${m.audio ? " · 🎤" : ""}`
+  return `Вышла ${esc(m.date)}, $${m.prompt} / $${m.completion} за 1M токенов${m.image ? ", видит картинки" : ""}${m.audio ? ", понимает звук" : ""}`
     + `<div class="m-tags">${tagChips(m.tags)}<button type="button" class="link small" data-card="${esc(id)}">О модели…</button></div>`;
 }
 
@@ -83,14 +97,14 @@ async function openModelCard(id) {
     : '<p class="muted small">В ваших заседаниях эта модель ещё не участвовала.</p>';
   const html = !c.found ? `<p class="bad-text">${c.available ? "Такой модели сейчас нет в каталоге OpenRouter." : "Каталог OpenRouter недоступен."}</p>${hist}` : `
     <div class="m-tags">${tagChips(c.tags)}</div>
-    <p class="muted small">${esc(r.date)} · $${r.prompt} вход / $${r.completion} выход за 1M токенов · контекст ${k(r.context)}${r.max_out ? ` · ответ до ${k(r.max_out)}` : ""}</p>
+    <p class="muted small">${esc(r.date)}, $${r.prompt} вход / $${r.completion} выход за 1M токенов, контекст ${k(r.context)}${r.max_out ? `, ответ до ${k(r.max_out)}` : ""}</p>
     <h4>Для чего подходит в совете</h4><ul class="card-list">${(c.roles || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
     <p class="muted small">Подсказка по характеристикам модели, а не оценка её качества: качество лучше видно по вашей истории ниже.</p>
     <h4>В ваших заседаниях</h4>${hist}
     <h4>Описание разработчика</h4>
     <p id="cardDesc">${c.description_tr ? esc(c.description_tr) : c.description ? '<span class="muted small">Перевожу описание…</span>' : ""}</p>
     <div id="cardSummary">${c.summary ? `<p>${esc(c.summary)}</p><p class="muted small">Пересказ по описанию разработчика (сделан моделью).</p>` : ""}</div>
-    ${c.description && !c.summary ? '<button type="button" class="secondary small-btn" id="cardSum">Кратко по-русски</button> <span class="muted small">доли цента, запоминается</span>' : ""}
+    ${c.description && !c.summary ? '<button type="button" class="btn small" id="cardSum">Кратко по-русски</button> <span class="muted small">доли цента, запоминается</span>' : ""}
     ${c.description ? `<details class="card-desc"><summary>Оригинальный текст разработчика</summary><p>${esc(c.description)}</p></details>` : '<p class="muted small">Описания в каталоге нет.</p>'}`;
   const done = ask({ title: id, html, ok: "Закрыть", cancel: null, wide: true });
   if (c.description && !c.description_tr) {
@@ -120,9 +134,14 @@ function sel(id, options, value, attrs = "") {
 function renderSettings() {
   if (!SET_TABS[SET.tab]) SET.tab = "members";
   for (const b of $("setTabs").querySelectorAll("button")) {
-    b.classList.toggle("active", !SET.query && b.dataset.tab === SET.tab);
-    b.setAttribute("aria-selected", String(!SET.query && b.dataset.tab === SET.tab));
+    const on = !SET.query && b.dataset.tab === SET.tab;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
+  $("setBody").classList.toggle("searching", !!SET.query);
+  // на телефоне раздел открывается вместо списка — заголовком его имя
+  const alone = !SET.query && !$("settings").classList.contains("at-list") && window.matchMedia("(max-width: 899px)").matches;
+  $("setTitle").textContent = alone ? SET_TAB_NAME[SET.tab] : "Настройки";
   const d = SET.data;
   if (!d) return;
   const ro = SET.writable ? "" : "disabled";
@@ -132,26 +151,34 @@ function renderSettings() {
   if (src === "members") {
     const enabled = d.members.filter((m) => m.enabled).map((m) => [m.name, m.name]);
     html = `
-      <p class="muted small">Модель — id на OpenRouter (начните вводить, появятся подсказки: дата выхода и цена за 1M токенов вход/выход).
-        «Лимит ответа» — сколько токенов модель может потратить на ответ вместе со скрытыми рассуждениями (пусто — как в общих настройках);
-        думающим моделям с глубиной «средняя» или «высокая» лучше 16 000–24 000.
-        Изменения действуют со следующего заседания.</p>
-      <div class="table-wrap"><table class="table set-members">
-        <thead><tr><th>Вкл.</th><th>Имя</th><th>Модель</th><th>Глубина рассуждений</th><th title="Сколько токенов модель может потратить на ответ вместе со скрытыми рассуждениями">Лимит ответа</th><th><span class="sr-only">Удалить</span></th></tr></thead>
-        <tbody>${d.members.map((m, i) => `<tr class="${m.enabled ? "" : "off"}">
-          <td class="c-on"><label class="switch small" title="Участвует в заседаниях"><input type="checkbox" data-mi="${i}" data-f="enabled" ${m.enabled ? "checked" : ""} ${ro} aria-label="${esc(m.name)} участвует"><span class="sw" aria-hidden="true"></span></label></td>
-          <td class="c-name" data-th="Имя"><input type="text" data-mi="${i}" data-f="name" value="${esc(m.name)}" ${m._new ? "" : "readonly"} ${ro} class="w-name" aria-label="Имя участника"></td>
-          <td data-th="Модель на OpenRouter"><input type="text" data-mi="${i}" data-f="model" value="${esc(m.model)}" list="modelList" ${ro} class="w-model" aria-label="Модель ${esc(m.name)}">
-            <div class="muted small" data-info="${i}">${modelInfo(m.model)}</div>
-            ${SET.writable && m.model.includes("/") ? `<button type="button" class="link small" data-family="${i}" title="Выбрать другую модель этого разработчика — с описанием">Заменить модель</button>` : ""}</td>
-          <td data-th="Глубина рассуждений">${sel(`eff${i}`, EFFORTS, m.reasoning_effort || "", `data-mi="${i}" data-f="reasoning_effort" ${ro} aria-label="Глубина рассуждений ${esc(m.name)}"`)}</td>
-          <td data-th="Лимит ответа, токенов"><input type="number" min="500" max="128000" step="1000" data-mi="${i}" data-f="max_tokens" value="${m.max_tokens ?? ""}" placeholder="${d.max_tokens}" ${ro} class="w-tok" aria-label="Лимит ответа ${esc(m.name)}"></td>
-          <td class="c-del"><button type="button" class="icon-btn" data-del="${i}" ${ro} title="Удалить участника" aria-label="Удалить участника ${esc(m.name)}"><svg class="ic"><use href="#i-trash"/></svg></button></td></tr>`).join("")}</tbody>
-      </table></div>
-      <button type="button" class="secondary" id="addMember" ${ro} style="margin-top:.4rem"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Добавить участника</button>
-      <div class="row2" style="margin-top:1rem">
+      <h2>Участники</h2>
+      <p class="muted small">Переключатель — садится ли модель за стол по умолчанию. Нажмите на строку, чтобы сменить модель или глубину рассуждений. Изменения действуют со следующего заседания.</p>
+      <div class="set-models">${d.members.map((m, i) => {
+        const open = SET.openModel === m.name;
+        const role = [m.name === d.chair ? "председатель" : "", m.name === d.devil_advocate ? "возражает" : ""].filter(Boolean).join(", ");
+        return `<div class="set-model${m.enabled ? "" : " off"}${open ? " open" : ""}"${seatStyle(m.name)}>
+          <div class="set-model-head">
+            <button type="button" class="set-model-open" data-open-model="${esc(m.name)}" aria-expanded="${open}" aria-controls="smb${i}"><span class="plate"><b>${esc(m.name)}</b>${role ? `<small>${role}</small>` : ""}</span>
+              <span class="sm-model">${esc((m.model || "модель не выбрана").split("/").pop())}${m.reasoning_effort ? `<small>рассуждения: ${EFFORTS.find(([v]) => v === m.reasoning_effort)?.[1] || esc(m.reasoning_effort)}</small>` : ""}</span></button>
+            <label class="switch small" title="Участвует в заседаниях"><input type="checkbox" data-mi="${i}" data-f="enabled" ${m.enabled ? "checked" : ""} ${ro} aria-label="${esc(m.name)} участвует в заседаниях"><span class="sw" aria-hidden="true"></span></label>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg>
+          </div>
+          <div class="set-model-body" id="smb${i}">
+            ${m._new ? `<label class="field wide"><span>Имя участника</span><input type="text" data-mi="${i}" data-f="name" value="${esc(m.name)}" ${ro} maxlength="40"></label>` : ""}
+            <div class="field wide"><label for="mdl${i}">Модель на OpenRouter</label><input type="text" id="mdl${i}" data-mi="${i}" data-f="model" value="${esc(m.model)}" list="modelList" ${ro} placeholder="начните вводить — появятся подсказки">
+              <div class="muted small" data-info="${i}">${modelInfo(m.model)}</div></div>
+            <label class="field"><span>Глубина рассуждений</span>${sel(`eff${i}`, EFFORTS, m.reasoning_effort || "", `data-mi="${i}" data-f="reasoning_effort" ${ro}`)}</label>
+            <label class="field"><span>Лимит ответа, токенов</span><input type="number" min="500" max="128000" step="1000" data-mi="${i}" data-f="max_tokens" value="${m.max_tokens ?? ""}" placeholder="${d.max_tokens}" ${ro}>
+              <small class="hint">вместе со скрытыми рассуждениями; пусто — общий. Для глубины «средняя» и «высокая» — 16 000–24 000</small></label>
+            <div class="wide row-actions">${SET.writable && m.model.includes("/") ? `<button type="button" class="btn small" data-family="${i}">Выбрать другую модель</button>` : ""}
+              <button type="button" class="btn small danger" data-del="${i}" ${ro}>Удалить участника</button></div>
+          </div></div>`;
+      }).join("")}</div>
+      <button type="button" class="btn" id="addMember" ${ro}><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Добавить участника</button>
+      <h2>Председатель и правила</h2>
+      <div class="row2">
         <label class="field"><span>Председатель</span>${sel("sChair", enabled, d.chair, ro)}</label>
-        <label class="field"><span>Адвокат дьявола</span>${sel("sDevil", [["", "— нет —"], ...enabled], d.devil_advocate || "", ro)}</label>
+        <label class="field"><span>Кто возражает (адвокат дьявола)</span>${sel("sDevil", [["", "никто"], ...enabled], d.devil_advocate || "", ro)}</label>
       </div>
       <div id="sDevilWarn" class="set-notice warn small" role="status" ${d.devil_advocate && d.devil_advocate === d.chair ? "" : "hidden"}>${DEVIL_WARN}</div>
       <label class="switch"><input type="checkbox" id="sChairProposes" ${d.chair_proposes ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
@@ -160,9 +187,9 @@ function renderSettings() {
         <span><b>Председатель следует голосованию</b><small>Другой вариант — только при опровергнутых фактах, серьёзном риске или если лидер не отвечает на вопрос.</small></span></label>
       <label class="switch"><input type="checkbox" id="sCondRules" ${d.condition_rules !== false ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Обязательные условия влияют на выбор</b><small>Вариант с установленным нарушением не может стать решением; если нарушают все — «подходящих нет»; исходная версия автора, сменившего подход, тоже идёт в голосование; в таблице «Отбора» первым не ставится объект с нарушенным условием. Выключите, чтобы выбирать только по голосам и баллам: нарушения будут показаны для сведения, в итоге и отчёте — пометка.</small></span></label>
-      <h2 style="margin-top:1.4rem">Более новые модели</h2>
+      <h2>Более новые модели</h2>
       <p class="muted small">Сравнение моделей совета с каталогом OpenRouter: что вышло новее того же семейства и у того же разработчика.</p>
-      <button type="button" class="secondary" id="checkUpgrades">Проверить, есть ли модели новее</button>
+      <button type="button" class="btn" id="checkUpgrades">Проверить, есть ли модели новее</button>
       <div id="upgrades"></div>`;
   } else if (src === "session") {
     html = `
@@ -177,12 +204,12 @@ function renderSettings() {
         <label class="field"><span>Температура</span><input type="number" id="sTemp" min="0" max="2" step="0.1" value="${d.temperature}" ${ro}><small class="hint">0 — строже, 1 — креативнее</small></label>
         <label class="field"><span>Язык ответов</span><input type="text" id="sLang" value="${esc(d.language)}" ${ro}><small class="hint">по-английски: Russian, English…</small></label>
       </div>
-      <h2 style="margin-top:1rem">Экономия</h2>
+      <h2>Экономия</h2>
       <label class="switch"><input type="checkbox" id="sCompact" ${d.compact_proposals ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Компактные варианты по умолчанию</b><small>Участники пишут суть сжато, полный ответ — только председатель. Примерно в 2–3 раза дешевле; в «Параметрах» вопроса можно поменять для отдельного заседания.</small></span></label>
       <label class="field" style="max-width:20rem;margin-top:.6rem"><span>Длина компактного варианта, слов</span>
         <input type="number" id="sCompactWords" min="150" max="5000" step="50" value="${d.compact_words}" ${ro}></label>
-      <h2 style="margin-top:1rem">Надёжность и пределы</h2>
+      <h2>Надёжность и пределы</h2>
       <p class="muted small">Значения по умолчанию — по рекомендациям аудита совета. Менять стоит, если видно, что мешают.</p>
       ${[["quick_keep", "Идеи проигравших в «Быстром ответе»", "голосующие называют ценное из вариантов не на первом месте — его не теряем"],
          ["evaluate_allow_none", "«Ни один вариант не подходит» в «Выборе из вариантов»", "председатель может честно сказать, что все варианты непригодны, с причиной и цитатой"],
@@ -212,7 +239,7 @@ function renderSettings() {
         <small class="hint">Exa соблюдает лимит: не больше 3 поисков по 5 результатов за запрос. Встроенный поиск OpenAI и Google лимитов не знает — автор может прочитать миллионы токенов (12.11: $1,14 за один запрос)</small></label>
       <div class="row2">
         <div class="field"><label for="sSearchUses">Поисков у автора за запрос</label>
-          <label class="switch-row"><input type="checkbox" data-kb="search_unlimited" ${d.search_unlimited ? "checked" : ""} ${ro}> без ограничения — сколько сочтёт нужным</label>
+          <label class="switch-row"><input type="checkbox" data-kb="search_unlimited" ${d.search_unlimited ? "checked" : ""} ${ro}><span>без ограничения — сколько сочтёт нужным</span></label>
           <input type="number" id="sSearchUses" data-k="search_uses" min="1" max="10" step="1" value="${d.search_uses ?? 3}" ${ro}><small class="hint">3 — обычный вопрос; 6–10 — широкий скрининг (20–30 компаний). «Без ограничения» — модель ищет, пока не сочтёт достаточным: полнее, но дольше и дороже (каждый поиск заново читает весь запрос; на одну попытку — до 18 минут). Председатель при итоге всё равно ищет не больше этого числа раз</small></div>
         <label class="field"><span>Результатов в каждом поиске</span><input type="number" data-k="search_results" min="1" max="10" step="1" value="${d.search_results ?? 5}" ${ro}><small class="hint">страниц на один поиск; всего за запрос — поисков × результатов</small></label>
       </div>
@@ -220,7 +247,7 @@ function renderSettings() {
         <select id="sProvSort" ${ro}>${[["throughput", "самый быстрый (рекомендуем)"], ["price", "самый дешёвый"], ["latency", "быстрее начинает отвечать"], ["", "как решит OpenRouter"]]
           .map(([v, t]) => `<option value="${v}" ${(d.provider_sort ?? "throughput") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
         <small class="hint">одну и ту же модель обслуживают разные серверы; скорость у них различается в разы, ответ — тот же. Завис один — следующая попытка идёт к другому</small></label>
-      <label class="switch-row"><input type="checkbox" data-kb="cheap_open_models" ${d.cheap_open_models ?? true ? "checked" : ""} ${ro}> сначала самый дешёвый поставщик, а если долго не начинает отвечать — самый быстрый</label>
+      <label class="switch-row"><input type="checkbox" data-kb="cheap_open_models" ${d.cheap_open_models ?? true ? "checked" : ""} ${ro}><span>сначала самый дешёвый поставщик, а если долго не начинает отвечать — самый быстрый</span></label>
       <label class="field" style="max-width:360px"><span>Ждать начала ответа от дешёвого поставщика, с</span><input type="number" data-k="cheap_wait_s" min="10" max="600" step="5" value="${d.cheap_wait_s ?? 45}" ${ro}><small class="hint">с поиском в интернете — втрое дольше; у моделей OpenAI (не показывают рассуждения) не ограничивается. Модель та же, ответы те же; у открытых моделей (Kimi, GLM, DeepSeek…) — только полноточные версии. Выключено — всегда поставщик из списка выше</small></label>
       <label class="field" style="max-width:360px"><span>Глубина рассуждений на голосовании</span>
         <select id="sVoteReason" ${ro}>${[["", "как у участника"], ["low", "низкая — дешевле (рекомендуем)"], ["medium", "средняя"], ["high", "высокая"]]
@@ -233,7 +260,7 @@ function renderSettings() {
             .map(([v, n]) => `<option value="${v}" ${(d[k] ?? "medium") === v ? "selected" : ""}>${n}</option>`).join("")}</select>
           <small class="hint">только понижает: у участника ниже — так и останется. Полная глубина — у вариантов и итога</small></label>`).join("")}
       </div>
-      <h2 style="margin-top:1rem">Журнал программы</h2>
+      <h2>Журнал программы</h2>
       <div class="row2">
         <label class="field"><span>Подробность</span>
           <select id="sLogLevel" ${ro}>${[["debug", "максимально подробно (каждый запрос к модели и действие)"], ["info", "главное"], ["warning", "только сбои"]]
@@ -258,9 +285,9 @@ function renderSettings() {
         <label class="field"><span>Ссылок автора открывает программа</span><input type="number" id="fLeads" min="0" max="5" value="${fc.read_leads === false ? 0 : (fc.lead_pages ?? 2)}" ${ro}><small class="hint">программа сама скачивает страницы, на которые сослался автор утверждения, и даёт модели проверки нужные отрывки — поиск модели часто не находит сайты компаний на турецком, китайском и других языках. Бесплатно, до пары минут; 0 — не открывать</small></label>
         <label class="field"><span>Страниц читать целиком</span><input type="number" id="fFetch" min="0" max="10" value="${fc.fetch_pages ?? 3}" ${ro}><small class="hint">модель проверки открывает страницу, а не довольствуется фрагментом выдачи (около $0,01 за страницу); 0 — не читать</small></label>
       </div>
-      <div class="row2" style="margin-top:.4rem"><button type="button" class="secondary" id="searchTest">Проверить поиск</button>
+      <div class="row2" style="margin-top:.4rem"><button type="button" class="btn" id="searchTest">Проверить поиск</button>
         <span class="muted small" id="searchTestOut">Один короткий запрос к модели с поиском (обычно меньше цента): работает ли поиск, сколько стоит и возвращает ли он ссылки.</span></div>
-      <h2 style="margin-top:1.2rem">Режим «Исследование»</h2>
+      <h2>Режим «Исследование»</h2>
       <p class="muted small">Каждую часть можно выключить, чтобы на пилоте сравнить, что помогает.</p>
       ${[["rLenses", "lenses", "Углы зрения авторов", "у каждого автора своя линза: рынок, технология, экономика, скептик"],
          ["rArb", "arbitration", "Арбитраж доказательств", "после критики модель с поиском проверяет утверждения всех вариантов"],
@@ -312,7 +339,7 @@ function renderSettings() {
         <label class="field"><span>…и не меньше, токенов (и не меньше общего лимита ответа)</span><input type="number" data-rn="author_min_tokens" min="1000" max="64000" step="500" value="${d.research.author_min_tokens}" ${ro}>
           <div class="muted small">думающим моделям нужно место на скрытые рассуждения</div></label>
       </div>
-      <h2 style="margin-top:1.2rem">Страницы, PDF и сканы</h2>
+      <h2>Страницы, PDF и сканы</h2>
       <p class="muted small">Как программа читает страницы и файлы: ссылки авторов в «Исследовании», источники «Отбора», вложения и ответы заводов. Распознавание и браузер нужны процессору и памяти — на сервере от 4 ядер и 8 ГБ держите включёнными.</p>
       ${(() => { const F = d.fetch || {}; const v = (k, def) => (F[k] ?? def); return `
       <label class="switch"><input type="checkbox" data-fb="ocr" ${v("ocr", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Распознавать сканы</b><small>PDF без текстового слоя и картинки (сертификаты, лицензии, страницы отчётов) — по-китайски, по-английски и по-русски</small></span></label>
@@ -328,8 +355,8 @@ function renderSettings() {
         <label class="field"><span>Одна ссылка с распознаванием — не дольше, с</span><input type="number" data-fn="link_deadline" min="10" max="600" value="${v("link_deadline", 120)}" ${ro}></label>
         <label class="field"><span>Все ссылки этапа — не дольше, с</span><input type="number" data-fn="total_deadline" min="30" max="1800" value="${v("total_deadline", 420)}" ${ro}></label>
       </div>`; })()}
-      <h2 style="margin-top:1.2rem">Отбор</h2>
-      <p class="muted small">Режим «Отбор»: широкий поиск кандидатов и короткое досье на каждого из интернета — «подходят / под вопросом / не подходят». Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Дебаты». Прежний путь — таблица «объекты × признаки» с цитатами и ранг по весам — включается ниже.</p>
+      <h2>Отбор</h2>
+      <p class="muted small">Режим «Отбор»: широкий поиск кандидатов и короткое досье на каждого из интернета — «подходят / под вопросом / не подходят». Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Подробное обсуждение». Прежний путь — таблица «объекты × признаки» с цитатами и ранг по весам — включается ниже.</p>
       ${(() => { const S = d.selection || {}; const v = (k, def) => (S[k] ?? def); return `
       <div class="row2">
         <label class="field"><span>Как проверять найденных</span>
@@ -385,11 +412,11 @@ function renderSettings() {
       <label class="switch"><input type="checkbox" data-sb="skip_neutral_disputes" ${v("skip_neutral_disputes", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Не судить споры, не влияющие на выбор</b><small>если при любом из спорных значений первая группа и лидер те же — в таблице оба значения с пометкой, совет не тратит запросы</small></span></label>
       <label class="switch"><input type="checkbox" data-sb="use_trust" ${v("use_trust", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Ранг с учётом надёжности источника</b><small>документ 1; сайт компании 0,8; вторичный 0,6; цитата не найдена 0,4</small></span></label>
       <label class="switch"><input type="checkbox" data-sb="snapshots" ${v("snapshots", true) ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span><span><b>Хранить копии страниц</b><small>текст скачанных страниц с датой — «копия источника» в таблице; продолжение после паузы читает те же тексты</small></span></label>`; })()}
-      <h2 style="margin-top:1.2rem">Пилот</h2>
+      <h2>Сравнение с одной моделью</h2>
       <label class="field"><span>Модель для «ответа одной модели с поиском»</span><input type="text" list="modelList" id="pSolo" value="${esc(d.pilot_solo_model || "")}" ${ro}>
         <div class="muted small">контрольная группа к совету: если одиночный ответ не хуже — совет не окупается; пусто — модель председателя</div></label>
-      <h2 style="margin-top:1.2rem">Подбор состава</h2>
-      <p class="muted small">Кнопка «✨ Подобрать состав» в форме вопроса.</p>
+      <h2>Подбор состава</h2>
+      <p class="muted small">Кнопка «Подобрать состав» в форме вопроса.</p>
       <label class="switch"><input type="checkbox" data-ab="dossier" ${d.advisor.dossier ? "checked" : ""} ${ro}><span class="sw" aria-hidden="true"></span>
         <span><b>Обзоры моделей из интернета</b><small>советник опирается на найденные обзоры и известные проблемы моделей</small></span></label>
       <div class="row2" style="margin-top:.6rem">
@@ -399,8 +426,8 @@ function renderSettings() {
            ["max_arbitration_claims", "Потолок «утверждений на проверку»", "3", "100"], ["max_words_cap", "Потолок длины варианта, слов", "300", "5000"]].map(([k, t, mn, mx]) =>
           `<label class="field"><span>${t}</span><input type="number" data-an="${k}" min="${mn}" max="${mx}" value="${d.advisor[k]}" ${ro}></label>`).join("")}
       </div>
-      <h2 style="margin-top:1.2rem">Голосовые сообщения</h2>
-      <label class="field"><span>Модель для расшифровки речи <em>(должна понимать звук — 🎤 в подсказке)</em></span>
+      <h2>Голосовые сообщения</h2>
+      <label class="field"><span>Модель для расшифровки речи <em>(должна понимать звук — это видно в подсказке)</em></span>
         <input type="text" id="tModel" list="modelList" value="${esc(d.transcribe_model)}" ${ro}>
         <div class="muted small">${modelInfo(d.transcribe_model)}</div></label>`;
   } else if (src === "brand") {
@@ -415,13 +442,13 @@ function renderSettings() {
           <input type="text" id="bColor" value="${esc(b.color)}" placeholder="#0a7d5a" ${ro}></div></label>
         <div class="field"><span>Логотип <em>— PNG или JPG до 2 МБ</em></span>
           <div class="logo-row">${b.logo ? `<img src="/api/branding/logo?t=${Date.now()}" alt="логотип" class="logo-prev">` : '<span class="muted small">не задан</span>'}
-            <label class="btn secondary">Загрузить<input type="file" id="bLogo" accept="image/png,image/jpeg" hidden ${SET.logoWritable ? "" : "disabled"}></label>
+            <label class="btn">Загрузить<input type="file" id="bLogo" accept="image/png,image/jpeg" hidden ${SET.logoWritable ? "" : "disabled"}></label>
             ${b.logo ? `<button type="button" class="link" id="bLogoDel" ${ro}>Убрать</button>` : ""}</div></div>
       </div>
-      <button type="button" class="secondary" id="bRebuild">Пересобрать отчёты архива</button>
+      <button type="button" class="btn" id="bRebuild">Пересобрать отчёты архива</button>
       <span class="muted small" id="bRebuildState"></span>`;
   } else if (src === "system") {
-    html = `<div id="viewPref" class="pwa-box"></div><div id="pwaBox" class="pwa-box"></div><div id="sysBox"><div class="muted">Загрузка…</div></div>`;
+    html = `<div id="sysBox"><div class="set-sec muted">Загрузка…</div></div><div id="viewPref" class="set-plain"></div><div id="pwaBox" class="set-plain"></div>`;
   }
   parts.push([src, html]);
   }
@@ -440,7 +467,7 @@ function renderSettings() {
 // вкладка: из каких шаблонов собирается и какие разделы общего шаблона «facts» (по заголовку) в неё входят
 const SET_TABS = {
   members: { src: ["members", "facts"], secs: ["Подбор состава"] },
-  session: { src: ["session", "facts"], secs: ["Пилот", "Голосовые сообщения"] },
+  session: { src: ["session", "facts"], secs: ["Сравнение с одной моделью", "Голосовые сообщения"] },
   research: { src: ["facts"], secs: ["Режим «Исследование»"] },
   selection: { src: ["facts"], secs: ["Отбор"] },
   checks: { src: ["facts"], secs: ["Проверка фактов", "Страницы, PDF и сканы"] },
@@ -480,7 +507,7 @@ function sectionize(root) {
     }
     cur.appendChild(n);
   }
-  for (const s of root.querySelectorAll(":scope > section.set-sec")) if (!s.childNodes.length) s.remove();
+  for (const s of root.querySelectorAll(":scope > section.set-sec")) if (!s.children.length && !s.textContent.trim()) s.remove();
 }
 
 // поле-«единица»: подпись с полем ввода; .row2 — сетка из нескольких таких
@@ -507,13 +534,13 @@ function arrangeSettings() {
     if (src === "members" || src === "brand") continue;  // участники и оформление — всё основное
     for (const sec of root.querySelectorAll(":scope > section.set-sec")) {
       const fine = settingUnits(sec).filter(([u]) => !SET_BASIC.some((q) => u.matches(q) || u.querySelector(q)));
-      if (!fine.length) continue;
+      if (!fine.length || (fine.length <= 3 && fine.length === settingUnits(sec).length)) continue;  // короткий раздел незачем прятать
       const det = document.createElement("details");
       det.className = "set-fine";
       const key = `${src}:${sec.dataset.title}`;
       det.open = SET.fineOpen.has(key);
       det.addEventListener("toggle", () => { if (det.open) SET.fineOpen.add(key); else SET.fineOpen.delete(key); });
-      det.innerHTML = `<summary>Тонкая настройка <span class="muted small" data-fine-n>· ${fine.length}</span></summary><div class="set-fine-body"></div>`;
+      det.innerHTML = `<summary><span>Ещё настройки <span class="muted" data-fine-n>(${fine.length})</span></span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></summary><div class="set-fine-body"></div>`;
       const body = det.querySelector(".set-fine-body");
       const grids = new Map();
       for (const [u, grid] of fine) {
@@ -553,7 +580,7 @@ function filterSettings(q) {
       found += hit;
       const h = sec.querySelector(":scope > h2");
       const tab = root.dataset.src === "facts" ? SET_SEC_TAB[sec.dataset.title] : root.dataset.src;
-      if (h && !h.querySelector(".set-where")) h.insertAdjacentHTML("beforeend", ` <span class="set-where muted small">· ${esc(SET_TAB_NAME[tab] || "")}</span>`);
+      if (h && !h.querySelector(".set-where")) h.insertAdjacentHTML("beforeend", ` <span class="set-where muted small">${esc(SET_TAB_NAME[tab] || "")}</span>`);
       if (!h && hit) sec.insertAdjacentHTML("afterbegin", `<h2 class="set-where-h">${esc(SET_TAB_NAME[tab] || "")}</h2>`);
     }
   }
@@ -642,15 +669,18 @@ function setMarks() {
         renderSettings(); setDirty();
       });
       // в конец подписи: у переключателя — в его текст (после пояснения), у поля — после поля ввода
-      (f.matches(".switch") ? f.querySelector(":scope > span:last-child") || f : f).appendChild(b);
+      (f.matches(".switch, .switch-row") ? f.querySelector(":scope > span:last-child") || f : f).appendChild(b);
     }
-    if (b) { b.hidden = !changed; b.textContent = `↺ рекомендуемое: ${showVal(dv)}`; }
+    if (b) {
+      const o = el.tagName === "SELECT" && [...el.options].find((x) => x.value === String(dv ?? ""));
+      b.hidden = !changed; b.textContent = `Вернуть рекомендуемое: ${o ? o.textContent : showVal(dv)}`;
+    }
   }
   for (const det of $("setBody").querySelectorAll("details.set-fine")) {
     const n = det.querySelectorAll(".is-changed").length;
     const s = det.querySelector("[data-fine-n]");
     const total = settingUnits(det.querySelector(".set-fine-body")).length;
-    if (s) s.textContent = `· ${total}${n ? ` · изменено ${n}` : ""}`;
+    if (s) s.textContent = n ? `(${total}, изменено ${n})` : `(${total})`;
   }
 }
 
@@ -701,6 +731,12 @@ function bindSettings() {
   const d = SET.data;
   const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
   const num = (v) => (v === "" ? null : Number(v));
+  for (const b of $("setBody").querySelectorAll("[data-open-model]")) b.addEventListener("click", () => {
+    const row = b.closest(".set-model"), open = !row.classList.contains("open");
+    for (const r of $("setBody").querySelectorAll(".set-model.open")) { r.classList.remove("open"); r.querySelector("[data-open-model]").setAttribute("aria-expanded", "false"); }
+    row.classList.toggle("open", open); b.setAttribute("aria-expanded", String(open));
+    SET.openModel = open ? b.dataset.openModel : null;
+  });
   for (const el of $("setBody").querySelectorAll("[data-mi]")) {
     el.addEventListener(el.type === "checkbox" ? "change" : "input", () => {
       const m = d.members[+el.dataset.mi];
@@ -708,7 +744,9 @@ function bindSettings() {
       m[f] = el.type === "checkbox" ? el.checked : f === "reasoning_effort" ? (el.value || null)
         : f === "max_tokens" ? (el.value ? Number(el.value) : null) : el.value.trim();
       if (f === "model") { const info = $("setBody").querySelector(`[data-info="${el.dataset.mi}"]`); if (info) info.innerHTML = modelInfo(m.model); }
-      if (f === "enabled" || f === "name") { fixRoles(); setDirty(); renderSettings(); return; }
+      if (f === "name") { SET.openModel = m.name; el.closest(".set-model").querySelector(".plate b").textContent = m.name; fixRoles(); setDirty(); return; }  // без перерисовки — курсор не теряется
+      if (f === "model") el.closest(".set-model").querySelector(".sm-model").firstChild.textContent = m.model.split("/").pop() || "модель не выбрана";
+      if (f === "enabled") { fixRoles(); setDirty(); renderSettings(); return; }
       setDirty();
     });
   }
@@ -722,6 +760,7 @@ function bindSettings() {
   on("addMember", "click", () => {
     let n = 1; while (d.members.some((m) => m.name === `model${n}`)) n++;
     d.members.push({ name: `model${n}`, model: "", enabled: true, reasoning_effort: null, temperature: null, max_tokens: null, _new: true });
+    SET.openModel = `model${n}`;
     renderSettings(); setDirty();
   });
   // председатель — он же адвокат дьявола: сам пишет нарочно спорный вариант и сам выбирает итог (аудит G-02)
@@ -800,7 +839,7 @@ function bindSettings() {
     out.textContent = "Проверяю…";
     try {
       const r = await api("/api/search-test", { method: "POST", body: { model: d.fact_check.model } });
-      out.innerHTML = `<b>${r.ok ? "Поиск работает" : r.answered ? "Поиск не подтверждён" : "Поиск не сработал"}</b> · ${esc(r.model || "")} · $${Number(r.cost || 0).toFixed(4)} · ссылок от поиска: ${r.citations.length}`
+      out.innerHTML = `<b>${r.ok ? "Поиск работает" : r.answered ? "Поиск не подтверждён" : "Поиск не сработал"}</b>: ${esc(r.model || "")}, $${Number(r.cost || 0).toFixed(4)}, ссылок от поиска: ${r.citations.length}`
         + (r.citations.length ? "" : " (модель ответила, но поиск не вернул ни одной ссылки — ответ мог быть по памяти; в арбитраже ссылки будут приниматься по ответу модели)")
         + (r.error ? `<div class="error">${esc(r.error)}</div>` : "");
     } catch (e) { out.textContent = e.message; }
@@ -856,8 +895,8 @@ async function saveSettings() {
   try {
     const r = await api("/api/settings", { method: "PUT", body });
     SET.data = r.settings; SET.orig = JSON.stringify(r.settings);
-    notice("✓ Сохранено. Изменения действуют со следующего заседания."
-      + (r.warnings && r.warnings.length ? `<ul>${r.warnings.map((w) => `<li>⚠️ ${esc(w)}</li>`).join("")}</ul>` : ""),
+    notice("Сохранено. Изменения действуют со следующего заседания."
+      + (r.warnings && r.warnings.length ? `<ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""),
       r.warnings && r.warnings.length ? "warn" : "ok");
     renderSettings();
     try { await initForm(); } catch { /* форма обновится при следующем открытии */ }
@@ -877,7 +916,7 @@ async function uploadLogo(e) {
     if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
     SET.data.branding.logo = r.logo;
     const orig = JSON.parse(SET.orig); orig.branding.logo = r.logo; SET.orig = JSON.stringify(orig);
-    notice("✓ Логотип загружен.", "ok");
+    notice("Логотип загружен.", "ok");
     renderSettings(); setDirty();
   } catch (err) { notice(`Логотип не загружен: ${esc(err.message)}`, "bad"); }
 }
@@ -891,9 +930,9 @@ async function chooseFamilyModel(current, title, note = "") {
   const k = (n) => (n == null ? "—" : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
   const row = (x) => `<li class="fam-item${x.id === current ? " cur" : ""}" data-text="${esc((x.id + " " + x.name).toLowerCase())}">
       <div class="fam-main"><code>${esc(x.id)}</code>${x.id === current ? ' <span class="badge plain">сейчас</span>' : ""}
-        <div class="muted small">${esc(x.date)} · $${x.prompt} / $${x.completion} за 1M · контекст ${k(x.context)}${x.max_out ? ` · ответ до ${k(x.max_out)}` : ""}</div>
+        <div class="muted small">${esc(x.date)}, $${x.prompt} / $${x.completion} за 1M, контекст ${k(x.context)}${x.max_out ? `, ответ до ${k(x.max_out)}` : ""}</div>
         <div class="m-tags">${tagChips(x.tags)}</div>${x.desc ? `<div class="small fam-desc" data-desc="${esc(x.id)}">${esc(x.desc_tr || x.desc)}</div>` : ""}</div>
-      ${x.id === current ? "" : `<button type="button" class="secondary small-btn" data-pick="${esc(x.id)}">Выбрать</button>`}</li>`;
+      ${x.id === current ? "" : `<button type="button" class="btn small" data-pick="${esc(x.id)}">Выбрать</button>`}</li>`;
   const html = `<p class="muted small">Все модели <b>${esc(r.provider)}</b>, доступные сейчас на OpenRouter, по линейкам, новые сверху.${note ? " " + note : ""}</p>
     <div class="fam-search"><input type="search" id="famSearch" placeholder="Поиск: pro, flash, r1…" aria-label="Поиск модели"></div>
     <div class="fam-list">${r.groups.map((g) => `<h4>${esc(g.family)}</h4><ul>${g.items.map(row).join("")}</ul>`).join("")}</div>`;
@@ -922,7 +961,7 @@ async function chooseFamilyModel(current, title, note = "") {
 async function pickFromFamily(i) {
   const m = SET.data.members[i];
   const chosen = await chooseFamilyModel(m.model, `Модель для «${m.name}»`,
-    "🧠 — умеет рассуждать (глубину задайте в столбце «Глубина рассуждений»).");
+    "Глубину рассуждений задайте в той же строке участника.");
   if (!chosen) return;
   m.model = chosen;
   renderSettings(); setDirty();
@@ -943,8 +982,8 @@ function renderUpgrades() {
   const box = $("upgrades");
   if (!box || !SET.upgrades) return;
   const row = (u, m, kind) => `<div class="upg-row"><code>${esc(m.id)}</code>
-    <span class="muted small">${esc(m.date)} · ${kind} · $${m.prompt} / $${m.completion} за 1M${m.image ? " · 🖼" : ""}${m.audio ? " · 🎤" : ""}</span>
-    ${SET.writable ? `<button type="button" class="secondary small-btn" data-use="${esc(u.name)}" data-model="${esc(m.id)}">Заменить</button>` : ""}</div>`;
+    <span class="muted small">${esc(m.date)}, ${kind}, $${m.prompt} / $${m.completion} за 1M${m.image ? ", видит картинки" : ""}${m.audio ? ", понимает звук" : ""}</span>
+    ${SET.writable ? `<button type="button" class="btn small" data-use="${esc(u.name)}" data-model="${esc(m.id)}">Заменить</button>` : ""}</div>`;
   box.innerHTML = SET.upgrades.map((u) => {
     const cur = SET.data.members.find((m) => m.name === u.name);
     const rows = u.same_family.map((m) => row(u, m, "того же семейства")).concat(u.newest.map((m) => row(u, m, "новинка разработчика")));
@@ -979,7 +1018,7 @@ async function renderSystem(first) {
   if (!box) return;
   let sys;
   try { sys = await api("/api/system"); } catch (e) {
-    if (SET.restarting) { box.innerHTML = '<div class="set-notice warn">⏳ Программа перезапускается… страница обновится сама.</div>'; return; }
+    if (SET.restarting) { box.innerHTML = '<div class="set-notice warn">Программа перезапускается… страница обновится сама.</div>'; return; }
     box.innerHTML = `<div class="error">${esc(e.message)}</div>`; return;
   }
   SET.sys = sys;
@@ -994,26 +1033,26 @@ async function renderSystem(first) {
   const ch = SET.check;
   let upd = "";
   if (ch && ch.error) upd = `<div class="error">${esc(ch.error)}</div>`;
-  else if (ch && ch.behind == null && ch.checking) upd = '<div class="set-notice">⏳ Служба на сервере проверяет обновления…</div>';
-  else if (ch && ch.behind === 0) upd = '<div class="set-notice ok">✓ Установлена последняя версия.</div>';
+  else if (ch && ch.behind == null && ch.checking) upd = '<div class="set-notice">Служба на сервере проверяет обновления…</div>';
+  else if (ch && ch.behind === 0) upd = '<div class="set-notice ok">Установлена последняя версия.</div>';
   else if (ch) upd = `<div class="set-notice warn"><b>Доступно обновление: ${ch.behind} ${plural(ch.behind, "изменение", "изменения", "изменений")}</b>
       <ul class="commits">${ch.commits.map((c) => `<li>${esc(c.title)} <span class="muted small">${esc(when(c.date))}</span></li>`).join("")}</ul></div>`;
   if (ch && ch.via === "server" && ch.checked_at && !ch.error) {  // репозиторий закрыт — проверяла служба на сервере
-    upd += `<p class="muted small">Проверено сервером ${esc(new Date(ch.checked_at * 1000).toLocaleString("ru-RU"))}${ch.checking ? " · проверяю заново…" : ""}</p>`;
+    upd += `<p class="muted small">Проверено сервером ${esc(new Date(ch.checked_at * 1000).toLocaleString("ru-RU"))}${ch.checking ? ", проверяю заново…" : ""}</p>`;
   }
-  const stText = { running: "⏳ выполняется", done: "✓ выполнено", failed: "✗ ошибка", idle: "" }[st.state] || "";
+  const stText = { running: "выполняется", done: "выполнено", failed: "ошибка", idle: "" }[st.state] || "";
   const typed = $("ghToken") ? $("ghToken").value : "";
-  box.innerHTML = `
+  box.innerHTML = `<h2>Версия и обновление</h2>
     ${!sys.control ? `<div class="set-notice warn">Обновление и перезапуск из браузера ещё не включены. На сервере один раз выполните:<br>
       <code>sudo bash /opt/ai-council/ai-council/deploy/web-control.sh install</code><br>
       <span class="small">Это включит службу, которая выполняет кнопки ниже, и даст веб-интерфейсу право сохранять настройки.</span></div>` : ""}
     <div class="sys-grid">
       <div><div class="muted small">Установленная версия</div>${ver}</div>
       <div class="sys-btns">
-        <button type="button" class="secondary" id="sysCheck">Проверить обновления</button>
-        <button type="button" id="sysUpdate" ${!sys.control || running ? "disabled" : ""}>Обновить программу</button>
-        <button type="button" class="secondary" id="sysRestart" ${!sys.control || running ? "disabled" : ""}>Перезапустить</button>
-        ${v && v.previous ? `<button type="button" class="secondary" id="sysRollback" ${!sys.control || running ? "disabled" : ""} title="Вернуть версию, стоявшую до последнего обновления">Вернуть прошлую версию</button>` : ""}
+        <button type="button" class="btn" id="sysCheck">Проверить обновления</button>
+        <button type="button" class="btn primary" id="sysUpdate" ${!sys.control || running ? "disabled" : ""}>Обновить программу</button>
+        <button type="button" class="btn" id="sysRestart" ${!sys.control || running ? "disabled" : ""}>Перезапустить</button>
+        ${v && v.previous ? `<button type="button" class="btn" id="sysRollback" ${!sys.control || running ? "disabled" : ""} title="Вернуть версию, стоявшую до последнего обновления">Вернуть прошлую версию</button>` : ""}
       </div>
     </div>
     ${upd}
@@ -1025,22 +1064,23 @@ async function renderSystem(first) {
       Ваши настройки, отчёты и архив сохраняются. Идущие заседания прервутся — обновляйте, когда совет не заседает.
       Что-то пошло не так после обновления — «Вернуть прошлую версию» ставит предыдущую (настройки и архив не трогаются).</p>
     ${githubBlock(sys, v)}
-    <h2 style="margin-top:1.2rem">Журналы для разбора ошибок</h2>
+    <h2>Журналы для разбора ошибок</h2>
     <p class="muted small">Журнал программы и прерванные заседания одним архивом — его можно прислать для разбора.
       Ключи и пароли в журналах скрываются; вопросы и ответы моделей — внутри. Журнал отдельного заседания —
       в его «Журнале событий».</p>
-    <a class="btn secondary" href="/api/diagnostics"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>Скачать журналы программы</a>
+    <a class="btn" href="/api/diagnostics"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>Скачать журналы программы</a>
     <div id="failedList" class="small" style="margin-top:.6rem"></div>
-    <h2 style="margin-top:1.2rem">Резервные копии всего</h2>
+    <h2>Резервные копии всего</h2>
     <p class="muted small">Каждую ночь (около 3:30 по времени сервера) служба на сервере сохраняет ключи, настройки, логотип,
       архив заседаний и проекты закупки — хранятся последние 14 копий. Скачайте копию себе на компьютер: с ней программу
       можно восстановить на любом сервере (<code>sudo bash /opt/ai-council/ai-council/deploy/web-control.sh restore backups/ИМЯ</code>).
       В копии — ключи: храните её как пароль.</p>
     <div id="fullBackups" class="small muted">Загружаю список…</div>
-    <button type="button" class="secondary" id="backupNow" ${!sys.control || running ? "disabled" : ""}>Сделать копию сейчас</button>
-    <h2 style="margin-top:1.2rem">Резервные копии настроек</h2>
+    <button type="button" class="btn" id="backupNow" ${!sys.control || running ? "disabled" : ""}>Сделать копию сейчас</button>
+    <h2>Резервные копии настроек</h2>
     <p class="muted small">Перед каждым сохранением прежняя версия config.yaml сохраняется — можно вернуть.</p>
     <div id="backups"><button type="button" class="link" id="showBackups">Показать копии</button></div>`;
+  sectionize(box);  // каждый раздел — своим листом
   if (typed && $("ghToken")) $("ghToken").value = typed;  // опрос состояния перерисовывает блок — введённое не теряем
   $("ghSave").addEventListener("click", saveGithubToken);
   if ($("ghDel")) $("ghDel").addEventListener("click", deleteGithubToken);
@@ -1066,15 +1106,15 @@ function githubBlock(sys, v) {
   const server = !k
     ? `<p class="muted small">Ключ сервера появится после обновления программы: служба на сервере создаст его сама.</p>`
     : k.via === "ssh" && k.ok !== false
-      ? `<div class="set-notice ok">✓ Сервер получает обновления по своему ключу.</div>`
+      ? `<div class="set-notice ok">Сервер получает обновления по своему ключу.</div>`
       : `<p class="muted small">Ключ сервера создан. Чтобы сервер получал обновления из закрытого репозитория, его подключают
           на GitHub: репозиторий <b>${esc(repo)}</b> → Settings → Deploy keys → Add deploy key (без права записи).
           Пока репозиторий открыт, это не нужно.</p>`;
   const state = g.set
-    ? `<div class="set-notice ok">✓ Ключ сохранён (…${esc(g.tail)})${g.source === "env" ? " — задан в .env на сервере" : ""}.
+    ? `<div class="set-notice ok">Ключ сохранён (…${esc(g.tail)})${g.source === "env" ? " — задан в .env на сервере" : ""}.
         Сервер скачивает обновления с ним.</div>`
     : "";
-  return `<h2 style="margin-top:1.2rem">Доступ к закрытому репозиторию</h2>
+  return `<h2>Доступ к закрытому репозиторию</h2>
     <p class="muted small">Если репозиторий программы на GitHub закрыт, сервер скачивает обновления по своему ключу —
       служба создаёт его сама. Ключ даёт только чтение: изменить программу на GitHub с ним нельзя.</p>
     ${server}
@@ -1090,7 +1130,7 @@ function githubBlock(sys, v) {
       <input type="password" id="ghToken" placeholder="github_pat_…" autocomplete="off" autocapitalize="none"
         spellcheck="false" aria-label="Ключ доступа GitHub" ${!sys.control ? "disabled" : ""}>
       <button type="button" id="ghSave" ${!sys.control ? "disabled" : ""}>${g.set ? "Заменить ключ" : "Сохранить ключ"}</button>
-      ${g.set && g.source === "site" ? '<button type="button" class="secondary" id="ghDel">Удалить ключ</button>' : ""}
+      ${g.set && g.source === "site" ? '<button type="button" class="btn" id="ghDel">Удалить ключ</button>' : ""}
     </div>
     <p class="muted">Ключ хранится только на вашем сервере и обратно на страницу не выводится.</p></details>`;
 }
@@ -1129,7 +1169,7 @@ async function loadFullBackups() {
   try {
     const r = await api("/api/system/backups");
     const size = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} ГБ` : `${Math.max(1, Math.round(b / 1e6))} МБ`);
-    box.innerHTML = (r.items.length ? `<ul class="backup-list">${r.items.map((x) => `<li>${esc(new Date(x.at * 1000).toLocaleString("ru-RU"))} · ${size(x.size)}
+    box.innerHTML = (r.items.length ? `<ul class="backup-list">${r.items.map((x) => `<li>${esc(new Date(x.at * 1000).toLocaleString("ru-RU"))}, ${size(x.size)}
         ${x.readable ? `· <a href="/api/system/backups/${encodeURIComponent(x.name)}">скачать</a>` : "· <span class=\"muted\">нет доступа на чтение</span>"}</li>`).join("")}</ul>`
       : `<p>${r.visible ? "Копий пока нет — первая появится этой ночью или по кнопке ниже." : "Папка копий появится после обновления программы и первой копии."}</p>`)
       + (r.log ? `<details><summary>Журнал копий</summary><pre class="sys-log">${esc(r.log)}</pre></details>` : "");
@@ -1139,7 +1179,7 @@ async function loadFullBackups() {
 async function backupNow() {
   try {
     await api("/api/system/backup", { method: "POST" });
-    notice("⏳ Делаю резервную копию — обычно меньше минуты. Список обновится сам.", "warn");
+    notice("Делаю резервную копию — обычно меньше минуты. Список обновится сам.", "warn");
     startPolling();
     setTimeout(loadFullBackups, 15000);
     setTimeout(loadFullBackups, 45000);
@@ -1165,8 +1205,8 @@ async function requestAction(action) {
   try {
     await api(`/api/system/${action}`, { method: "POST" });
     SET.restarting = true;
-    notice(action === "update" ? "⏳ Обновление запущено. Страница обновится сама, когда программа перезапустится."
-      : action === "rollback" ? "⏳ Возвращаю прошлую версию. Страница обновится сама, когда программа перезапустится." : "⏳ Перезапуск…", "warn");
+    notice(action === "update" ? "Обновление запущено. Страница обновится сама, когда программа перезапустится."
+      : action === "rollback" ? "Возвращаю прошлую версию. Страница обновится сама, когда программа перезапустится." : "Перезапуск…", "warn");
     startPolling();
     renderSystem(false);
   } catch (e) { notice(esc(e.message), "bad"); }
@@ -1198,7 +1238,7 @@ function startPolling() {
       if (SET.tab === "system" && view === "settings") renderSystem(false);
     } catch {
       sawDown = true;  // веб-интерфейс перезапускается
-      if (SET.tab === "system" && view === "settings") $("sysBox").innerHTML = '<div class="set-notice warn">⏳ Программа перезапускается… страница обновится сама.</div>';
+      if (SET.tab === "system" && view === "settings") $("sysBox").innerHTML = '<div class="set-notice warn">Программа перезапускается… страница обновится сама.</div>';
     }
   }, 3000);
 }
@@ -1210,7 +1250,7 @@ async function loadFailed() {
     if (!box) return;
     const st = { error: "ошибка", crash: "сбой программы", cancelled: "остановлено" };
     box.innerHTML = r.items.length ? `<b>Прерванные заседания</b><ul class="backups">${r.items.map((f) => `<li>
-      ${esc(f.saved_at.replace("T", " ").slice(0, 16))} · ${esc(st[f.status] || f.status)} · ${esc(f.question.slice(0, 80))}
+      ${esc(f.saved_at.replace("T", " ").slice(0, 16))}, ${esc(st[f.status] || f.status)}: ${esc(f.question.slice(0, 80))}
       <div class="muted">${esc(f.error.slice(0, 160))}</div>
       <a href="/api/sessions/${encodeURIComponent(f.id)}/diagnostics">журнал</a></li>`).join("")}</ul>` : "";
   } catch { /* не важно */ }
@@ -1227,7 +1267,7 @@ async function showBackups() {
       b.addEventListener("click", async () => {
         if (!(await ask({ title: "Вернуть настройки?", html: `<p>Настройки от ${esc(label(b.dataset.restore))} заменят текущие. Копия текущих тоже сохранится.</p>`, ok: "Вернуть" }))) return;
         try { await api(`/api/settings/restore/${encodeURIComponent(b.dataset.restore)}`, { method: "POST" });
-          notice("✓ Настройки возвращены.", "ok"); await openSettings(); SET.tab = "system"; renderSettings();
+          notice("Настройки возвращены.", "ok"); await openSettings("system");
         } catch (e) { notice(esc(e.message), "bad"); }
       });
     }
@@ -1239,10 +1279,12 @@ async function showBackups() {
 $("setTabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]");
   if (!b) return;
-  SET.tab = b.dataset.tab;
-  SET.query = ""; if ($("setSearch")) $("setSearch").value = "";
-  renderSettings();
+  go(`#/settings/${b.dataset.tab}`);
+  settingsRoute(b.dataset.tab);
 });
+$("setBack").addEventListener("click", () => { go("#/settings"); settingsRoute(""); });
+window.addEventListener("resize", () => { if (view === "settings" && SET.data) $("setTitle").textContent =
+  !SET.query && !$("settings").classList.contains("at-list") && window.matchMedia("(max-width: 899px)").matches ? SET_TAB_NAME[SET.tab] : "Настройки"; });
 let setSearchTimer = null;
 if ($("setSearch")) $("setSearch").addEventListener("input", () => {
   clearTimeout(setSearchTimer);
@@ -1253,7 +1295,7 @@ if ($("setSearch")) $("setSearch").addEventListener("input", () => {
   }, 250);
 });
 $("settingsBtn").addEventListener("click", () => {
-  if (view === "settings") return;
+  if (view === "settings") { go("#/settings"); settingsRoute(""); return; }
   openSettings();
 });
 window.addEventListener("beforeunload", (e) => {

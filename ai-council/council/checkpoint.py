@@ -224,6 +224,11 @@ class Journal:
         self._apply_rewind(rec)
         self._write(rec)
 
+    @property
+    def stages_seen(self) -> list[str]:
+        """Этапы, по которым уже спрашивали модели, — по порядку первого обращения."""
+        return list(dict.fromkeys(self._key_stage.values()))
+
     def ok(self, key: str, parsed: dict[str, Any], stage: str = "") -> None:
         if stage:
             self._key_stage[key] = stage

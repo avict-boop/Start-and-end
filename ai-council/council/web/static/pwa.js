@@ -53,7 +53,7 @@ function deviceLabel() {
   const os = /iphone/i.test(ua) ? "iPhone" : /ipad/i.test(ua) || PWA.ios ? "iPad" : /android/i.test(ua) ? "Android"
     : /mac os/i.test(ua) ? "Mac" : /windows/i.test(ua) ? "Windows" : "устройство";
   const br = /edg\//i.test(ua) ? "Edge" : /firefox/i.test(ua) ? "Firefox" : /chrome|crios/i.test(ua) ? "Chrome" : /safari/i.test(ua) ? "Safari" : "";
-  return `${os}${br ? ` · ${br}` : ""}${PWA.standalone ? " · приложение" : ""}`;
+  return `${os}${br ? `, ${br}` : ""}${PWA.standalone ? ", приложение" : ""}`;
 }
 
 async function pwaPushOn() {
@@ -109,7 +109,7 @@ async function pwaRender() {
   const push = !PWA.pushable
     ? `<p class="muted small">${PWA.ios && !PWA.standalone ? "На iPhone уведомления работают только в установленном приложении — сначала добавьте его на экран «Домой» и откройте оттуда."
       : "Этот браузер не поддерживает уведомления."}</p>`
-    : sub ? `<p class="ok-text small">Включены на этом устройстве${devices > 1 ? ` · всего устройств: ${devices}` : ""}.</p>
+    : sub ? `<p class="ok-text small">Включены на этом устройстве${devices > 1 ? `, всего устройств: ${devices}` : ""}.</p>
         <div class="sel-actions"><button type="button" class="btn small" id="pwaTest">Проверить</button>
         <button type="button" class="link small" id="pwaOff">Выключить на этом устройстве</button></div>`
     : `<button type="button" class="btn secondary" id="pwaOn">Включить уведомления</button>

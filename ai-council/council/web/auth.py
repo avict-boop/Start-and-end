@@ -23,7 +23,8 @@ ASGIApp = Callable[[Scope, Callable, Callable], Awaitable[None]]
 
 # описание приложения браузер читает без пароля; открытую часть ключа сервера — тоже (её можно показывать всем)
 OPEN_PATHS = {"/healthz", "/manifest.webmanifest", "/deploy-key.pub"}
-OPEN_PREFIXES = ("/static/icons/", "/static/brand/")  # значки — тоже
+# значки и шрифты нужны самой странице входа: закрытый шрифт отвечал 401 с Basic, и браузер поверх формы открывал своё окно пароля
+OPEN_PREFIXES = ("/static/icons/", "/static/brand/", "/static/fonts/")
 # Ключ «только чтение» (READ_TOKEN в .env): для разбора заседаний снаружи — список, ход, журнал, отчёты, диагностика.
 # Только GET и только эти адреса: запустить заседание, поменять настройки или потратить деньги с ним нельзя.
 READ_PATHS = re.compile(r"^/api/(sessions(/[^/]+(/(events|diagnostics|report|costs|request|selection\.xlsx|thoughts))?)?"
@@ -108,7 +109,7 @@ class BasicAuth:
 
     async def __call__(self, scope: Scope, receive: Callable, send: Callable) -> None:
         path = scope.get("path") or ""
-        if scope["type"] != "http" or path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
+        if scope["type"] != "http" or path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and ".." not in path):
             await self.app(scope, receive, send)
             return
         if path == "/logout":
@@ -188,36 +189,38 @@ def login_page(error: str = "", user: str = "") -> str:
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f4f5f3">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#1b4b3c">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Совет">
 <title>Вход — Совет нейросетей</title><style>
-:root {{ --bg:#f4f5f3; --surface:#fff; --text:#15171a; --muted:#5d6268; --line:#cbcfc9; --accent:#15171a; --accent-text:#fff; --bad:#b3261e; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0f1012; --surface:#17181b; --text:#ecedee; --muted:#a3a7ac; --line:#3b3e43;
-  --accent:#ecedee; --accent-text:#0f1012; --bad:#f08a82; }} }}
+:root {{ --cloth:#1b4b3c; --surface:#fff; --field:#fff; --text:#15211b; --muted:#54645b; --line:#7d8c83; --accent:#17604a; --primary:#17604a; --on:#fff; --bad:#a92a1f; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --cloth:#1d4537; --surface:#1a2e25; --field:#12221b; --text:#eef2ea; --muted:#a6bab0; --line:#64877a;
+  --accent:#a5d6bd; --primary:#eef1e6; --on:#13241d; --bad:#f0948a; }} }}
 @font-face {{ font-family:"Golos Text"; font-weight:400 900; src:url("/static/fonts/golos-text-cyrillic-500-normal.woff2") format("woff2"); }}
+@font-face {{ font-family:"Fira Sans Condensed"; font-weight:600; src:url("/static/fonts/fira-sans-condensed-cyrillic-600-normal.woff2") format("woff2"); }}
 * {{ box-sizing: border-box; }}
-body {{ margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:var(--bg); color:var(--text);
-  font: 16px/1.5 "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px env(safe-area-inset-right) 16px env(safe-area-inset-left); }}
-form {{ width:100%; max-width:360px; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:28px 24px;
-  box-shadow: 0 12px 40px rgb(24 35 61 / .1); }}
-.brand {{ display:flex; gap:10px; align-items:center; font-weight:700; font-size:1.1rem; margin-bottom:18px; }}
-.brand img {{ width:40px; height:40px; border-radius:10px; }}
-label {{ display:block; font-weight:600; font-size:.9rem; margin:12px 0 4px; }}
-input {{ width:100%; font:inherit; font-size:16px; padding:12px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); }}
-input:focus {{ outline:2px solid var(--accent); outline-offset:1px; }}
-button {{ width:100%; margin-top:20px; min-height:48px; border:0; border-radius:6px; background:var(--accent); color:var(--accent-text); font:inherit; font-weight:600; font-size:1rem; }}
-.err {{ color:var(--bad); font-weight:600; margin:10px 0 0; }}
-.hint {{ color:var(--muted); font-size:.85rem; margin:14px 0 0; }}
+body {{ margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:var(--cloth); color:var(--text);
+  font: 16px/1.5 "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }}
+form {{ width:100%; max-width:370px; background:var(--surface); border-radius:10px; padding:26px 24px 24px; }}
+.brand {{ margin:0 0 18px; }}
+.brand img {{ display:block; width:52px; height:52px; border-radius:10px; margin-bottom:14px; }}
+h1 {{ margin:0; font:600 1.75rem/1.15 "Fira Sans Condensed", "Arial Narrow", "Golos Text", sans-serif; }}
+label {{ display:block; font-weight:600; font-size:.95rem; margin:14px 0 5px; }}
+input {{ width:100%; min-height:48px; font:inherit; font-size:16px; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--field); color:var(--text); }}
+input:focus-visible, button:focus-visible {{ outline:3px solid var(--accent); outline-offset:2px; }}
+button {{ width:100%; margin-top:22px; min-height:50px; border:0; border-radius:8px; background:var(--primary); color:var(--on); font:inherit; font-weight:600; font-size:1.05rem; cursor:pointer; }}
+.err {{ color:var(--bad); font-weight:600; margin:12px 0 0; }}
+.hint {{ color:var(--muted); font-size:.9rem; margin:14px 0 0; }}
 </style></head><body>
 <form method="post" action="/login">
-  <div class="brand"><img src="/static/icons/icon-192.png" alt="">Совет нейросетей</div>
+  <div class="brand"><img src="/static/icons/icon-192.png" alt=""><h1>Совет нейросетей</h1></div>
   <label for="u">Логин</label><input id="u" name="user" autocomplete="username" autocapitalize="none" value="{html.escape(user)}" required>
   <label for="p">Пароль</label><input id="p" name="password" type="password" autocomplete="current-password" required {"autofocus" if user else ""}>
   {err}
   <button type="submit">Войти</button>
-  <p class="hint">Устройство запомнится на полгода — пароль больше не спросим.</p>
+  <p class="hint">Устройство запомнится на полгода, пароль больше не понадобится.</p>
 </form></body></html>"""
 
 

@@ -102,4 +102,4 @@ def test_dossier_reports_xlsx_and_finalists():
 
 def test_advisor_explains_when_selection_then_debate():
     from council.advisor import MODE_ROLES
-    assert "Обсудить финалистов" in MODE_ROLES["selection"] and "Дебаты" in MODE_ROLES["selection"]
+    assert "Обсудить финалистов" in MODE_ROLES["selection"] and "Подробное обсуждение" in MODE_ROLES["selection"]

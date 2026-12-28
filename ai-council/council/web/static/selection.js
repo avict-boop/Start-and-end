@@ -4,7 +4,7 @@
    из app.js (он подключается после этого файла; функции вызываются позже). */
 
 const SEL_STATUS = { document: ["ok", "Д", "документ"], official: ["plain", "С", "сайт компании"], secondary: ["warn", "В", "вторичный источник"],
-  unverified: ["bad", "?", "цитата не найдена"], none: ["plain", "—", "не найдено"], disputed: ["warn", "⚖", "спор"] };
+  unverified: ["bad", "?", "цитата не найдена"], none: ["plain", "—", "не найдено"], disputed: ["warn", "спор", "источники расходятся"] };
 const SEL_STAGE = {
   framing: ["Рамка отбора", "председатель задаёт, кто кандидат, какие признаки сравнивать, их веса и где искать"],
   discover: ["Ищем кандидатов", "поиск по нескольким направлениям; дубли склеиваются, полнота списка оценивается"],
@@ -60,8 +60,8 @@ function selEvent(s, ev) {
       const c = ev.completeness || {};
       const pl = ev.plan || {};
       logAdd(s, `Найдено ${n(ev.count, "кандидат", "кандидата", "кандидатов")}${ev.merged ? `, склеено дублей: ${ev.merged}` : ""}`
-        + (c.share != null ? ` · полнота списка ≈ ${Math.round(c.share * 100)}% (оценка ~${c.estimate})` : "")
-        + (pl.total ? ` · направлений поиска выполнено ${pl.done} из ${pl.total}${pl.required ? ` (обязательных ${pl.required_done} из ${pl.required})` : ""}` : ""),
+        + (c.share != null ? `, полнота списка ≈ ${Math.round(c.share * 100)}% (оценка ~${c.estimate})` : "")
+        + (pl.total ? `, направлений поиска выполнено ${pl.done} из ${pl.total}${pl.required ? ` (обязательных ${pl.required_done} из ${pl.required})` : ""}` : ""),
         pl.required && pl.required_done < pl.required ? "k-warn" : "k-ok");
       return true;
     }
@@ -84,7 +84,7 @@ function selEvent(s, ev) {
     case "shortlist":
       s.selObjs = ev.objects || s.selObjs || [];
       s.selCells = s.selCells || {};
-      logAdd(s, `Подробно проверяем ${n(ev.count, "объект", "объекта", "объектов")}${ev.excluded ? ` · исключено при отсеве: ${ev.excluded}` : ""}`, "k-ok");
+      logAdd(s, `Подробно проверяем ${n(ev.count, "объект", "объекта", "объектов")}${ev.excluded ? `, исключено при отсеве: ${ev.excluded}` : ""}`, "k-ok");
       return true;
     case "object_filling":
       (s.selBusy = s.selBusy || {})[ev.object] = true;
@@ -108,7 +108,7 @@ function selEvent(s, ev) {
       s.selMethod = "dossier";
       s.selDossiers = ev;
       logAdd(s, `Досье собраны: подходят ${g.fit || 0}, под вопросом ${g.maybe || 0}, не подходят ${g.unfit || 0}`
-        + (st.memory ? ` · по памяти модели ${st.memory}` : "") + (st.dead ? ` · у ${st.dead} ссылки не открылись` : ""), "k-ok");
+        + (st.memory ? `, по памяти модели ${st.memory}` : "") + (st.dead ? `, у ${st.dead} ссылки не открылись` : ""), "k-ok");
       return true;
     }
     case "ranked":
@@ -150,7 +150,7 @@ function selProgress(s, now) {
     parts.push(`${p.unit === "объектов" ? "заполнено" : "готово"} ${p.done} из ${n(p.total, "объекта", "объектов", "объектов")}`);
   }
   if (eta != null) parts.push(`осталось ≈ ${eta < 90 ? `${Math.max(10, Math.round(eta / 10) * 10)} с` : `${Math.round(eta / 60)} мин`}`);
-  return { text: parts.join(" · "), share: p.done / p.total };
+  return { text: parts.join(", "), share: p.done / p.total };
 }
 
 // подпись в строке модели на этапе поиска: сколько направлений она прошла и сколько нашла
@@ -158,7 +158,7 @@ function selMemberProgress(s, name) {
   const p = s.prog;
   if (!p || p.stage !== "discover" || p.stage !== s.stage || !p.by || !p.by[name]) return "";
   const b = p.by[name];
-  return `${b.done}/${b.total} направл. · нашла ${b.found}${b.failed ? ` · сбоев ${b.failed}` : ""}`;
+  return `${b.done}/${b.total} направл., нашла ${b.found}${b.failed ? `, сбоев ${b.failed}` : ""}`;
 }
 
 /* ---------------------------------------------------------------- живая таблица (пока идёт заполнение) */
@@ -183,21 +183,21 @@ function renderSelLive(s) {
     if (c.status === "disputed") return `<td><span class="badge warn" title="источники расходятся — решит совет">спор</span></td>`;  // живая таблица
     if (!c.value) return `<td class="muted">—</td>`;
     const v = `${c.value}${c.unit && !c.value.includes(c.unit) ? ` ${c.unit}` : ""}`;
-    return `<td title="${esc(word)}${c.quote ? ` — «${esc(c.quote)}»` : ""}">${esc(v.length > 34 ? v.slice(0, 32) + "…" : v)} <span class="badge ${k}">${mark}</span>${c.ruled ? " ⚖" : ""}</td>`;
+    return `<td title="${esc(word)}${c.quote ? ` — «${esc(c.quote)}»` : ""}">${esc(v.length > 34 ? v.slice(0, 32) + "…" : v)} <span class="badge ${k}">${mark}</span>${c.ruled ? ' <span class="muted small">решено</span>' : ""}</td>`;
   };
   // сверху — что заполняется сейчас, затем заполненные; очередь — одной строкой (150 пустых строк заслоняли бы работу)
   const byRank = (x, y) => (rank[x.id] || 999) - (rank[y.id] || 999);
   const rows = [...s.selObjs.filter((o) => busy[o.id]), ...s.selObjs.filter((o) => !busy[o.id] && cells[o.id]).sort(byRank)];
   const queued = s.selObjs.filter((o) => !busy[o.id] && !cells[o.id]);
   box.innerHTML = `<h2>Таблица заполняется</h2>
-    <p class="muted small">Готово ${done} из ${s.selObjs.length}${Object.keys(busy).length ? ` · сейчас ${Object.keys(busy).length}` : ""}. Д — документ, С — сайт компании, В — вторичный, ? — цитата не найдена,
-      «спор» — источники расходятся (решит совет), ⚖ — решено советом. Наведите на ячейку — цитата.</p>
+    <p class="muted small">Готово ${done} из ${s.selObjs.length}${Object.keys(busy).length ? `, сейчас ${Object.keys(busy).length}` : ""}. Д — документ, С — сайт компании, В — вторичный, ? — цитата не найдена,
+      «спор» — источники расходятся, решит совет; «решено» — совет уже выбрал. Наведите на ячейку — цитата.</p>
     <div class="table-wrap"><table class="sel-table sel-wide sel-live"><thead><tr><th>Объект</th>${attrs.map((a) => `<th title="${esc(a.name)}">${esc(selShort(a.name))}</th>`).join("")}</tr></thead><tbody>
     ${rows.map((o) => `<tr class="${busy[o.id] ? "sel-busy" : ""}">
       <td><b>${esc(o.name)}</b>${busy[o.id] ? '<span class="sel-state">заполняется…</span>' : ""}</td>
       ${attrs.map((a) => td(o.id, a)).join("")}</tr>`).join("")}
     ${queued.length ? `<tr class="sel-queue"><td colspan="${attrs.length + 1}"><details><summary>В очереди ещё ${queued.length}</summary>
-      <p class="muted small">${queued.map((o) => esc(o.name)).join(" · ")}</p></details></td></tr>` : ""}</tbody></table></div>`;
+      <p class="muted small">${queued.map((o) => esc(o.name)).join(", ")}</p></details></td></tr>` : ""}</tbody></table></div>`;
 }
 
 /* ---------------------------------------------------------------- остановки «проверьте список» */
@@ -237,7 +237,7 @@ function renderReview(s) {
       ${attrs.map((a) => `<tr data-attr="${esc(a.id)}" data-kind="${esc(a.kind)}"><td class="c-chk"><input type="checkbox" data-keep="${esc(a.id)}" checked aria-label="Оставить «${esc(a.name)}»"></td>
         <td><div><b>${esc(a.name)}</b></div>
           <div class="sel-effect small">${selEffect(a)}</div>
-          <div class="muted small"><span class="kind-inline">${esc(SEL_KIND[a.kind] || a.kind)}${a.unit || a.evidence ? " · " : ""}</span>${a.unit ? `в единицах: ${esc(a.unit)}` : ""}${a.evidence ? `<span class="hide-sm">${a.unit ? " · " : ""}доказательство: ${esc(a.evidence)}</span>` : ""}</div>
+          <div class="muted small"><span class="kind-inline">${esc(SEL_KIND[a.kind] || a.kind)}${a.unit || a.evidence ? ", " : ""}</span>${a.unit ? `в единицах: ${esc(a.unit)}` : ""}${a.evidence ? `<span class="hide-sm">${a.unit ? ", " : ""}доказательство: ${esc(a.evidence)}</span>` : ""}</div>
           ${a.knockout ? `<div class="small sel-ko">Отсев выбивает, если: ${esc(a.knockout)}</div>` : a.screen ? '<div class="small muted">в отсеве без правила исключения — только предпочтение: подтверждённый поднимает кандидата, никого не выбрасывает</div>' : ""}</td>
         <td class="c-kind muted small">${esc(SEL_KIND[a.kind] || a.kind)}</td>
         <td class="c-w">${a.kind === "text" ? '<span class="muted small" title="Текст не сравнивается — на ранг не влияет">—</span>'
@@ -258,7 +258,7 @@ function renderReview(s) {
       + selPassedNote(rv, items, short)
       + (rv.gate === "candidates" ? selPlan(pl.plan) : "") + selCoverage(pl.coverage) + selGroups(pl.groups, items)
       + `<p class="muted small">${rv.gate === "candidates" ? "Снимите галочку у лишних; склеенные дубли отмечены «склеено»." : "Галочка — проверять подробно. Исключённые при отсеве можно вернуть."}
-        ${rv.gate === "shortlist" ? `<button type="button" class="link small" id="rvSug">как предложено (${short.size})</button> · ` : ""}${rv.gate === "shortlist" && selPassed(items).length ? `<button type="button" class="link small" id="rvPass">все подходящие (${new Set([...short, ...selPassed(items)]).size})</button> · ` : ""}<button type="button" class="link small" id="rvAll">отметить всех (${items.length})</button> · <button type="button" class="link small" id="rvNone">снять все</button></p>
+        ${rv.gate === "shortlist" ? `<button type="button" class="link small" id="rvSug">как предложено (${short.size})</button>, ` : ""}${rv.gate === "shortlist" && selPassed(items).length ? `<button type="button" class="link small" id="rvPass">все подходящие (${new Set([...short, ...selPassed(items)]).size})</button>, ` : ""}<button type="button" class="link small" id="rvAll">отметить всех (${items.length})</button>, <button type="button" class="link small" id="rvNone">снять все</button></p>
       <div class="sel-review-list">${items.map((x) => {
         const scr = x.screen ? sc[x.screen.result] : null;
         return `<label class="sel-item"><input type="checkbox" data-id="${esc(x.id)}" ${rv.gate === "candidates" || short.has(x.id) ? "checked" : ""}>
@@ -267,22 +267,22 @@ function renderReview(s) {
           ${scr ? `<span class="badge ${scr[0]}">${scr[1]}</span>` : ""}${x.status === "likely" ? '<span class="badge plain">вероятно подходит</span>' : ""}${x.expert && x.expert.verdict === "yes" ? `<span class="badge ok">эксперты: да ${(x.expert.yes || []).length} из ${(x.expert.yes || []).length + (x.expert.no || []).length + (x.expert.unknown || []).length}</span>` : x.expert && x.expert.verdict === "no" ? '<span class="badge plain">эксперты: нет</span>' : ""}
           <small class="muted">${[x.website ? esc(x.website) : "", x.location ? esc(x.location) : "",
             (x.models || []).length ? `нашли ${x.models.length} ${plural(x.models.length, "источник", "источника", "источников")}: ${esc(x.models.map((m) => memberName(s, m)).join(", "))}`
-              : (x.angles || []).length ? `найден ${x.angles.length} ${plural(x.angles.length, "раз", "раза", "раз")}` : ""].filter(Boolean).join(" · ")}</small>
+              : (x.angles || []).length ? `найден ${x.angles.length} ${plural(x.angles.length, "раз", "раза", "раз")}` : ""].filter(Boolean).join(", ")}</small>
           ${x.screen && x.screen.reason ? `<small class="muted">${esc(x.screen.reason)}</small>` : x.quote ? `<small class="muted">«${esc(x.quote.slice(0, 160))}»</small>` : ""}${x.expert && x.expert.knows ? `<small class="muted">эксперты: ${esc(x.expert.knows)}</small>` : ""}</span></label>`;
       }).join("")}</div>
       <p class="small" id="rvCount" aria-live="polite"></p>
       <label class="field"><span>Добавить своих (по одному в строке)</span><textarea id="rvAdd" rows="3"></textarea></label>`;
   }
   box.innerHTML = `<h3>${esc(SEL_GATE_TITLE[rv.gate] || "Проверьте")}</h3>${body}
-    <div class="paused-row"><button type="button" class="primary" id="rvGo">Продолжить с этим</button></div>`;
+    <div class="paused-row"><button type="button" class="primary" id="rvGo">${rv.gate === "frame" ? "Продолжить" : "Продолжить с выбранными"}</button></div>`;
   // короткий список: сколько выбрано и во что это обойдётся — 150 объектов на подробную проверку легко выбрать «все»
   const cnt = () => {
     const el = $("rvCount");
     if (!el) return;
     const n = box.querySelectorAll("input[data-id]:checked").length;
     const sug = ((rv.payload || {}).shortlist || []).length;
-    el.innerHTML = `Выбрано <b>${n}</b>${rv.gate === "shortlist" ? ` · подробная проверка ≈ $${(n * 0.08).toFixed(1)}–${(n * 0.25).toFixed(1)}, ≈ ${Math.max(1, Math.round(n * 0.6))} мин`
-      + (sug && n > sug ? ` · <span class="warn-text">больше предложенного (${sug})</span>` : "") : ""}`;
+    el.innerHTML = `Выбрано <b>${n}</b>${rv.gate === "shortlist" ? `, подробная проверка ≈ $${(n * 0.08).toFixed(1)}–${(n * 0.25).toFixed(1)}, ≈ ${Math.max(1, Math.round(n * 0.6))} мин`
+      + (sug && n > sug ? `, <span class="warn-text">больше предложенного (${sug})</span>` : "") : ""}`;
   };
   const all = (on) => { box.querySelectorAll("input[data-id]").forEach((i) => { i.checked = on; }); cnt(); };
   if ($("rvAll")) $("rvAll").addEventListener("click", () => {
@@ -343,7 +343,7 @@ function selEffect(a) {
   const better = a.kind === "list"
     ? `чем больше нужных пунктов, тем лучше${(a.wanted || []).length ? `: ${esc(a.wanted.slice(0, 6).join(", "))}` : ""}`
     : SEL_BETTER[a.better] || (a.kind === "bool" ? SEL_BETTER.yes : a.kind === "date" ? SEL_BETTER.newer : SEL_BETTER.high);
-  return `<span class="sel-arrow" aria-hidden="true">↗</span> ${better}${Number(a.weight) ? "" : ' <span class="muted">(вес 0 — сейчас не влияет)</span>'}`;
+  return `${better}${Number(a.weight) ? "" : ' <span class="muted">(вес 0 — сейчас не влияет)</span>'}`;
 }
 
 // кого ищем: кто считается кандидатом, кто нет, где ищем
@@ -356,7 +356,7 @@ function selFrameSummary(fr, li) {
   if ((fr.angles || []).length) parts.push(`<div><h4>Где ищем (${fr.angles.length} ${plural(fr.angles.length, "направление", "направления", "направлений")})</h4><ul>${li(fr.angles)}</ul></div>`);
   if (!parts.length) return "";
   const what = { find: "ищем кандидатов", check: "проверяем список из задания", extend: "проверяем список и ищем недостающих" }[fr.start] || "";
-  const n = [what, fr.top_n ? `в первую группу — ${fr.top_n}` : "", fr.shortlist ? `подробно проверяем до ${fr.shortlist}` : ""].filter(Boolean).join(" · ");
+  const n = [what, fr.top_n ? `в первую группу — ${fr.top_n}` : "", fr.shortlist ? `подробно проверяем до ${fr.shortlist}` : ""].filter(Boolean).join(", ");
   return `<details class="sel-help"><summary>Кого ищем ${fr.object_kind ? `(${esc(fr.object_kind)})` : ""}${n ? ` <small>${esc(n)}</small>` : ""}</summary>
     <div class="sel-frame-grid">${parts.join("")}</div></details>`;
 }
@@ -406,8 +406,8 @@ function selPlan(plan) {
     const b = SEL_PLAN[x.status] || SEL_PLAN.planned;
     return `<li><span class="badge ${b[0]}">${b[1]}</span> <b>${esc(shortTitle(x.angle, 90))}</b>`
       + `${x.required ? ' <span class="badge plain">обязательный</span>' : ""}${x.new ? ' <span class="badge plain">новое</span>' : ""}`
-      + `<div class="muted small">${x.searches ? `ответило поисков ${x.ok} из ${x.searches} · нашло ${x.found} · только оно ${x.unique}` : "не искали"}`
-      + `${x.reason ? ` · ${esc(x.reason)}` : ""}</div></li>`;
+      + `<div class="muted small">${x.searches ? `ответило поисков ${x.ok} из ${x.searches}, нашло ${x.found}, только оно ${x.unique}` : "не искали"}`
+      + `${x.reason ? `, ${esc(x.reason)}` : ""}</div></li>`;
   }).join("");
   return `<details class="sel-help" ${c.required && c.required_done < c.required ? "open" : ""}><summary>План поиска: выполнено ${c.done} из ${c.total}`
     + (c.required ? `, обязательных ${c.required_done} из ${c.required}` : "") + (bad.length ? ` — <span class="warn-text">не выполнено ${bad.length}</span>` : "") + `</summary>
@@ -534,7 +534,7 @@ function selTable(id) {
   // допуск — отдельно от баллов: нарушенное обязательное условие не пускает в первую группу и в победители (S17)
   const elig = d.eligibility || {};
   const group = new Set(d.first_group || (d.ranking || []).filter((r) => r.rank <= top).map((r) => r.object));
-  const GATE = { fail: ["bad", "✕ нарушено условие"], conflict: ["warn", "? условие спорно"], unknown: ["warn", "? условие не подтверждено"] };
+  const GATE = { fail: ["bad", "нарушено условие"], conflict: ["warn", "условие спорно"], unknown: ["warn", "условие не подтверждено"] };
   const gate = (oid) => {
     const e = elig[oid];
     const g = e && GATE[e.status];
@@ -559,7 +559,7 @@ function selFind(id) {
   const hits = (selState[id].data.directory || []).filter((x) => [x.name, ...(x.names || []), x.website || ""]
     .some((n) => String(n).toLowerCase().includes(q))).slice(0, 30);
   box.innerHTML = hits.length ? `<ul>${hits.map((x) => `<li><b>${esc(x.name)}</b>${(x.names || []).filter((n) => n !== x.name).length ? ` <span class="muted small">${esc(x.names.filter((n) => n !== x.name).join(", "))}</span>` : ""}
-    — ${esc(x.status)}${x.website ? ` · <span class="muted small">${esc(x.website.replace(/^https?:\/\//, ""))}</span>` : ""}${x.reason ? `<br><span class="muted small">${esc(x.reason)}</span>` : ""}</li>`).join("")}</ul>`
+    — ${esc(x.status)}${x.website ? `, <span class="muted small">${esc(x.website.replace(/^https?:\/\//, ""))}</span>` : ""}${x.reason ? `<br><span class="muted small">${esc(x.reason)}</span>` : ""}</li>`).join("")}</ul>`
     : '<p class="muted small">Такой компании среди найденных нет.</p>';
 }
 
@@ -568,13 +568,13 @@ function selCell(id, oid, aid) {
   const c = ((d.cells || {})[oid] || {})[aid] || {};
   const a = (d.attributes || []).find((x) => x.id === aid) || {};
   const [k, , word] = SEL_STATUS[c.status || "none"] || SEL_STATUS.none;
-  const opts = (c.options || []).map((o) => `<li>${esc(o.value)} ${esc(o.unit || "")} — ${esc(o.by)}${o.found ? " · цитата найдена" : " · цитата не найдена"}${selUrl(o.url) ? ` · <a href="${esc(selUrl(o.url))}" target="_blank" rel="noopener noreferrer">${esc(o.url.replace(/^https?:\/\//, "").slice(0, 60))}</a>` : ""}</li>`).join("");
+  const opts = (c.options || []).map((o) => `<li>${esc(o.value)} ${esc(o.unit || "")} — ${esc(o.by)}${o.found ? ", цитата найдена" : ", цитата не найдена"}${selUrl(o.url) ? `, <a href="${esc(selUrl(o.url))}" target="_blank" rel="noopener noreferrer">${esc(o.url.replace(/^https?:\/\//, "").slice(0, 60))}</a>` : ""}</li>`).join("");
   const box = $("selCellBox");
   box.hidden = false;
-  box.innerHTML = `<h4>${esc((d.names || {})[oid] || oid)} · ${esc(a.name || aid)}</h4>
-    <p><b>${esc(c.value || "—")} ${esc(c.unit || "")}</b> <span class="badge ${k}">${esc(word)}</span>${c.as_of ? ` · на ${esc(c.as_of)}` : ""}${c.ruled ? " · решено советом" : c.auto ? ` · источники расходились, ${esc(c.auto)}` : c.neutral ? " · спорно, на выбор не влияет: при любом значении первая группа и лидер те же — совет не судил" : ""}</p>
+  box.innerHTML = `<h4>${esc((d.names || {})[oid] || oid)}, ${esc(a.name || aid)}</h4>
+    <p><b>${esc(c.value || "—")} ${esc(c.unit || "")}</b> <span class="badge ${k}">${esc(word)}</span>${c.as_of ? `, на ${esc(c.as_of)}` : ""}${c.ruled ? ", решено советом" : c.auto ? `, источники расходились, ${esc(c.auto)}` : c.neutral ? ", спорно, на выбор не влияет: при любом значении первая группа и лидер те же — совет не судил" : ""}</p>
     ${c.quote ? `<blockquote>«${esc(c.quote)}»</blockquote>` : ""}
-    ${c.url ? `<p>${selUrl(c.url) ? `<a href="${esc(selUrl(c.url))}" target="_blank" rel="noopener noreferrer">${esc(c.url)}</a>` : esc(c.url)}${c.copy ? ` · <button type="button" class="link small" id="selCopy">копия страницы</button>` : ""}</p>` : ""}
+    ${c.url ? `<p>${selUrl(c.url) ? `<a href="${esc(selUrl(c.url))}" target="_blank" rel="noopener noreferrer">${esc(c.url)}</a>` : esc(c.url)}${c.copy ? `, <button type="button" class="link small" id="selCopy">копия страницы</button>` : ""}</p>` : ""}
     ${c.context ? `<p class="muted small">Вокруг цитаты на странице: ${esc(c.context)}</p>` : ""}
     ${opts ? `<details><summary>Варианты источников (${(c.options || []).length})</summary><ul>${opts}</ul></details>` : ""}
     <div id="selCopyText" class="sel-copy" hidden></div>`;
@@ -583,7 +583,7 @@ function selCell(id, oid, aid) {
       const p = await api(`/api/sources/${encodeURIComponent(c.copy)}`);
       const t = $("selCopyText");
       t.hidden = false;
-      t.innerHTML = `<p class="muted small">Копия от ${esc(p.fetched || "—")} · ${esc(p.url)}</p><pre>${esc((p.text || "").slice(0, 20000))}</pre>`;
+      t.innerHTML = `<p class="muted small">Копия от ${esc(p.fetched || "—")}, ${esc(p.url)}</p><pre>${esc((p.text || "").slice(0, 20000))}</pre>`;
     } catch (e) { toast(e.message); }
   });
   box.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -604,7 +604,7 @@ async function selModelsLoad() {
   if ($("modelList") && $("modelList").options.length) return;
   try {
     const r = await api("/api/models?limit=2000");
-    if (r.available) $("modelList").innerHTML = r.items.map((m) => `<option value="${esc(m.id)}">${esc(m.date)} · $${m.prompt}/$${m.completion}</option>`).join("");
+    if (r.available) $("modelList").innerHTML = r.items.map((m) => `<option value="${esc(m.id)}">${esc(m.date)}, $${m.prompt}/$${m.completion}</option>`).join("");
   } catch { /* без каталога — вводят вручную */ }
 }
 function selExpertAdd() {
@@ -632,12 +632,12 @@ async function selExpertAdvise() {
   const ex = a.experts || [];
   const money2 = (v) => String(v ?? "?").replace(".", ",");
   const meta = [a.market ? `рынок: ${esc(a.market)}` : "", (a.regions || []).length ? `регионы: ${esc(a.regions.join(", "))}` : "",
-    (a.languages || []).length ? `языки: ${esc(a.languages.join(", "))}` : ""].filter(Boolean).join(" · ");
+    (a.languages || []).length ? `языки: ${esc(a.languages.join(", "))}` : ""].filter(Boolean).join(", ");
   box.innerHTML = `<p class="small"><b>Советник предлагает экспертов: ${ex.length}</b>${r.source === "rules" ? " (по правилам)" : r.advisor_model ? ` (${esc(r.advisor_model)})` : ""}${meta ? `<br><span class="muted">${meta}</span>` : ""}</p>
     ${a.count_why ? `<p class="small muted">${esc(a.count_why)}</p>` : ""}
     <ul class="small">${ex.map((p) => `<li><b>${esc(p.model)}</b> — ≈ $${money2((r.price_700 || {})[p.model])} на 700 кандидатов${p.why ? `<br><span class="muted">${esc(p.why)}</span>` : ""}</li>`).join("")}</ul>
     ${(a.caveats || []).length ? `<p class="small muted">${a.caveats.map(esc).join("<br>")}</p>` : ""}
-    <p class="small">Всего ≈ $${money2(r.total_700 ?? 0)} на 700 кандидатов${r.cost ? ` · подбор стоил $${money2(r.cost)}` : ""}.</p>
+    <p class="small">Всего ≈ $${money2(r.total_700 ?? 0)} на 700 кандидатов${r.cost ? `, подбор стоил $${money2(r.cost)}` : ""}.</p>
     ${ex.length ? '<button type="button" class="btn small" id="selExpertTake">Взять этих экспертов</button>' : ""}`;
   if ($("selExpertTake")) $("selExpertTake").addEventListener("click", () => {
     selExperts = ex.map((p) => p.model);
@@ -718,25 +718,25 @@ async function selDossiers(id) {
     const marks = o.marks || [o.memory ? "по памяти модели" : "", o.link === "dead" ? "ссылки не открылись" : "",
       o.link === "no_name" ? "на странице нет названия" : "", o.seed ? "из задания" : ""].filter(Boolean);
     const about = [o.kind, o.products].filter(Boolean).join("; ");
-    return `<details class="sel-dos"><summary>
-        <input type="checkbox" class="sel-dos-chk" data-id="${esc(o.id)}" ${g === "fit" ? "checked" : ""} aria-label="В финалисты">
+    return `<div class="sel-dos-row"><label class="sel-dos-pick"><input type="checkbox" class="sel-dos-chk" data-id="${esc(o.id)}" ${g === "fit" ? "checked" : ""} aria-label="${esc(o.name)}: в финалисты"></label>
+      <details class="sel-dos"><summary>
         <span class="sel-dos-name"><b>${esc(o.name)}</b>${o.names && o.names.length ? ` <span class="muted small">${esc(o.names.join(", ").slice(0, 80))}</span>` : ""}
-        <span class="muted small">${esc([o.location, about].filter(Boolean).join(" · ").slice(0, 140))}</span></span></summary>
+        <span class="muted small">${esc([o.location, about].filter(Boolean).join(", ").slice(0, 140))}</span></span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></summary>
       <div class="sel-dos-body">
         ${site ? `<p><a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(site.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a></p>` : ""}
         ${o.facts ? `<p>${esc(o.facts)}</p>` : ""}
         <p><span class="badge ${(SEL_GROUP[g] || [])[1] || "plain"}">${esc(SEL_FIT[o.fit] || "не выяснено")}</span> ${esc(o.reason || "")}
           ${marks.length ? `<span class="muted small">(${esc(marks.join(", "))})</span>` : ""}</p>
-        ${o.doubt ? `<p class="small">⚠ Под вопросом: ${esc(o.doubt)}</p>` : ""}
+        ${o.doubt ? `<p class="small">Под вопросом: ${esc(o.doubt)}</p>` : ""}
         ${(o.other || []).map((v) => `<p class="small muted">Другая версия досье — ${esc(v)}</p>`).join("")}
         ${src.length ? `<p class="small">Источники: ${src.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\//, "").split("/")[0])}</a>`).join(", ")}</p>` : ""}
-      </div></details>`;
+      </div></details></div>`;
   };
   const groups = d.groups || {};
   const st = d.stats || {};
   box.innerHTML = `<h3>Найденные компании</h3>
     <p class="muted small">У каждой — короткое досье из поиска в интернете: сайт, что делает, подходит ли под условия задания и почему.
-      Отметьте финалистов (по умолчанию — все «подходят») и передайте их совету: «Дебаты» сравнят их и выберут лучших.</p>
+      Отметьте финалистов (по умолчанию — все «подходят») и передайте их совету: «Подробное обсуждение» сравнит их и выберет лучших.</p>
     <div class="sel-actions"><button type="button" class="btn primary" id="selDebate">Обсудить финалистов советом</button>
       <span class="muted small" id="selPickN"></span></div>
     ${["fit", "maybe", "unfit"].filter((g) => (groups[g] || []).length).map((g) => `<section class="sel-dos-group">
@@ -749,7 +749,6 @@ async function selDossiers(id) {
     ${st.total ? `<p class="muted small">Досье поиском: ${st.searched || 0} из ${st.total}${st.memory ? `, по памяти модели ${st.memory}` : ""}.</p>` : ""}`;
   const count = () => { const n = box.querySelectorAll(".sel-dos-chk:checked").length; $("selPickN").textContent = `выбрано ${n}`; $("selDebate").disabled = !n; };
   box.querySelectorAll(".sel-dos-chk").forEach((c) => {
-    c.addEventListener("click", (e) => e.stopPropagation());  // галочка не раскрывает досье
     c.addEventListener("change", count);
   });
   box.querySelectorAll("[data-all],[data-none]").forEach((b) => b.addEventListener("click", () => {
@@ -769,16 +768,16 @@ async function selDossiers(id) {
     const grp = Object.entries(p.groups || {}).map(([g, n]) => `${(SEL_GROUP[g] || [g])[0].toLowerCase()} ${n}`).join(", ");
     const kept = [p.context ? "контекст" : "", (p.criteria || []).length ? `критерии (${p.criteria.length})` : "",
       p.web_search ? `поиск у ${p.web_search} участн.` : "", p.fact_check ? "проверка фактов" : ""].filter(Boolean);
-    const msg = [`В «Дебаты» уйдут ${p.count} компаний (${grp}).`,
+    const msg = [`В «Подробное обсуждение» уйдёт ${p.count} ${plural(p.count, "компания", "компании", "компаний")} (${grp}).`,
       `Из «Отбора» переносятся: ${kept.length ? kept.join(", ") : "только состав участников"}.`,
       `Файлы: ${(p.files || []).join(", ")}.`,
-      ...(p.warnings || []).map((w) => `⚠ ${w}`),
+      ...(p.warnings || []),
       p.low != null ? `Оценка цены: ${usd(p.low)}–${usd(p.high)}, лимит ${usd(p.budget)}.` : `Лимит расходов: ${usd(p.budget)}.`,
-      "Запустить?"].join("\n");
-    if (!window.confirm(msg)) { $("selDebate").disabled = false; return; }
+      ].map((x) => `<p>${esc(x)}</p>`).join("");
+    if (!(await ask({ title: "Обсудить финалистов советом?", html: msg, ok: "Начать обсуждение" }))) { $("selDebate").disabled = false; return; }
     try {
       const r = await api(`/api/sessions/${encodeURIComponent(id)}/selection/debate`, { method: "POST", body: { ids } });
-      toast(`«Дебаты» по ${ids.length} финалистам запущены`);
+      toast(`Совет обсуждает финалистов: ${ids.length}`);
       openSession(r.id);
     } catch (e) { toast(`Не запустилось: ${e.message}`, 6000); $("selDebate").disabled = false; }
   });

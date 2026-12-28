@@ -247,6 +247,7 @@ def test_budget_pause_resume_and_raise(client):
     events = read_events(client, sid)
     paused = events[-1]
     assert paused["type"] == "paused" and paused["reason"] == "budget"
+    assert paused["stages"][:1] == ["framing"] and len(paused["stages"]) == len(set(paused["stages"]))  # пройденные этапы — по порядку
     listed = client.get("/api/sessions").json()["items"]
     assert any(i["id"] == sid and i["status"] == "paused" for i in listed)
     assert [i["id"] for i in client.get("/api/paused").json()["items"]] == [sid]

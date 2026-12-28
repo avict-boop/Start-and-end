@@ -67,14 +67,26 @@ const CREATIVE_STAGE = {
 const MODE_STAGE = { research: RESEARCH_STAGE, creative: CREATIVE_STAGE, selection: SEL_STAGE };
 const stageHint = (s, key) => ((MODE_STAGE[s.mode] || {})[key] ? MODE_STAGE[s.mode][key][1] : STAGE_HINT[key]) || "";
 const MODE_HINT = {
-  debate: "Подробное обсуждение: решения, критика, доработка, голосование.",
-  quick: "Быстрый ответ: решения и голосование, без критики.",
-  evaluate: "Выбор из ваших вариантов: совет их обсуждает и выбирает лучший.",
-  research: "Исследование: подвопросы и углы зрения, проверка утверждений всех вариантов поиском, итог «известно / спорно / неизвестно» с источниками.",
-  selection: "Отбор: широкий поиск кандидатов и короткое досье на каждого из интернета — подходят, под вопросом, не подходят. Лучших из списка выбирает совет: кнопка «Обсудить финалистов советом» запускает «Дебаты».",
-  creative: "Креатив: у каждой модели своя творческая роль, много смелых идей, критика «да, и…», ремикс и шорт-лист из всех вариантов. Поиск по желанию — изучить конкурентов и существующие решения; проверки фактов нет.",
+  debate: "Каждая модель предлагает решение, остальные его критикуют, авторы дорабатывают, совет голосует. Для важных решений.",
+  quick: "Решения и голосование, без критики и доработки. Быстрее и дешевле.",
+  research: "Совет делит вопрос на подвопросы и проверяет утверждения по источникам. В итоге: что известно, что спорно, чего не знает никто.",
+  selection: "Находит в интернете много компаний или товаров и проверяет каждый: подходит, под вопросом, не подходит. Финалистов можно передать в обсуждение.",
+  evaluate: "Вы даёте свои варианты, совет критикует их, голосует и выбирает лучший.",
+  creative: "Названия, идеи, слоганы. У каждой модели своя творческая роль, в итоге шорт-лист лучшего из всех вариантов.",
 };
-const MODE_NAME = { debate: "Подробное обсуждение", quick: "Быстрый ответ", evaluate: "Выбор из вариантов", research: "Исследование", creative: "Креатив", selection: "Отбор" };
+const MODE_NAME = { debate: "Подробное обсуждение", quick: "Быстрый ответ", evaluate: "Сравнение вариантов", research: "Исследование", creative: "Креатив", selection: "Отбор" };
+
+/* участники: у каждого свой цвет — на табличке, у буквы его варианта, в голосовании и статистике (style.css, --m-N).
+   Цвет — помощь глазу, имя всегда написано рядом; незнакомые участники — нейтральные */
+const SEAT_NO = { claude: 1, chatgpt: 2, gemini: 3, kimi: 4, deepseek: 5, grok: 6, qwen: 7, mistral: 8 };
+const seatStyle = (name) => { const k = SEAT_NO[String(name || "").toLowerCase()] || 0; return ` style="--c:var(--m-${k});--cp:var(--p-${k})"`; };
+const whoHtml = (name, text) => `<span class="who"${seatStyle(name)}>${esc(text || name)}</span>`;
+// буква варианта — цветом автора (пока автор скрыт или вариант ваш — нейтральная)
+function lblHtml(s, label) {
+  const a = s.authors[label];
+  return `<span class="lbl"${a != null && authorOf(s, label) === a ? seatStyle(a) : ""}>${esc(label)}</span>`;
+}
+const icon = (id) => `<svg class="ic" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 
 /* ------------------------------------------------------------ мелкие помощники интерфейса */
 
@@ -220,7 +232,8 @@ function md(src) {
     let m;
     if (!line.trim()) { i++; continue; }
     if ((m = line.match(/^\u0000(\d+)\u0000$/))) { out.push(`<pre><code>${esc(code[+m[1]])}</code></pre>`); i++; continue; }
-    if ((m = line.match(/^#{1,6}\s+(.*)$/))) { out.push(`<h3 class="mdh">${inline(m[1])}</h3>`); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push("<hr>"); i++; continue; }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { out.push(`<h3 class="mdh" data-l="${m[1].length}">${inline(m[2])}</h3>`); i++; continue; }
     if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
       const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
       const head = cells(line);
@@ -268,12 +281,43 @@ function md(src) {
     }
     const para = [];
     while (i < lines.length && lines[i].trim() && !listRe.test(lines[i]) && !/^(#{1,6}\s|\s*>|\u0000)/.test(lines[i])
+           && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i])
            && !/^\s*\|/.test(lines[i])) para.push(lines[i++]);
     if (!para.length) { out.push(`<p>${inline(lines[i++])}</p>`); continue; }
     out.push(`<p>${para.map(inline).join("<br>")}</p>`);
   }
   return out.join("");
 }
+
+// длинный итог — разделами по его же заголовкам: первый открыт, остальные по нажатию; короткий — сплошным текстом
+const LONG_ANSWER = 3500;
+function answerHtml(src) {
+  const html = md(src);
+  if (String(src || "").length < LONG_ANSWER) return html;
+  const box = document.createElement("div");
+  box.innerHTML = html;
+  const level = (el) => (el.classList && el.classList.contains("mdh") ? Number(el.dataset.l) : 0);
+  const kids = [...box.children];
+  const lv = [1, 2, 3, 4].find((l) => kids.filter((k) => level(k) === l).length >= 3);
+  if (!lv) return html;
+  let intro = "", secs = [];
+  for (const k of kids) {
+    const l = level(k);
+    if (l && (l === lv || (l < lv && secs.length))) secs.push({ head: k.innerHTML, body: "" });
+    else if (!secs.length) intro += k.outerHTML;
+    else if (k.tagName !== "HR") secs[secs.length - 1].body += k.outerHTML;
+  }
+  return `${intro}<p class="ans-all"><button type="button" class="link" data-ans-all>Развернуть все разделы</button></p>`
+    + secs.map((x, i) => `<details class="ans-sec"${i ? "" : " open"}><summary><span>${x.head}</span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></summary><div class="ans-body">${x.body}</div></details>`).join("");
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ans-all]");
+  if (!b) return;
+  const secs = [...b.closest(".answer").querySelectorAll(".ans-sec")];
+  const open = secs.some((d) => !d.open);
+  for (const d of secs) d.open = open;
+  b.textContent = open ? "Свернуть разделы" : "Развернуть все разделы";
+});
 
 /* ------------------------------------------------------------ API */
 
@@ -338,6 +382,7 @@ function setMode(m) {
   if ($("webField") && config) renderWebMembers();
   syncArea();
   $("modeHint").textContent = MODE_HINT[m];
+  $("modeFields").hidden = ![...$("modeFields").children].some((x) => !x.hidden);
   if ($("chairHint")) updateChairHint();
   formChanged();
 }
@@ -391,9 +436,9 @@ function renderMembers(checked) {
     const model = lineup.models[m.name] || m.model;
     const changed = !!lineup.models[m.name] && lineup.models[m.name] !== m.model;
     const mark = m.extra ? "новый участник — только для этого вопроса" : changed ? `подобрано для этого вопроса (в настройках: ${m.model})` : "";
-    return `<div class="member-cell"><label class="member${mark ? " picked" : ""}" title="${esc(model)}${mark ? ` — ${esc(mark)}` : ""}"><input type="checkbox" value="${esc(m.name)}" ${sel.has(m.name) ? "checked" : ""}>
-      <span><b>${esc(m.name)}</b><code>${mark ? "✦ " : ""}${esc(model.split("/").pop())}</code></span></label>
-      <button type="button" class="m-pick" data-pick-model="${esc(m.name)}" title="Выбрать модель из линейки ${esc(model.split("/")[0])} — для этого вопроса" aria-label="Другая модель для ${esc(m.name)}">▾</button></div>`;
+    return `<div class="member-cell"><label class="member${mark ? " picked" : ""}"${seatStyle(m.name)} title="${esc(model)}${mark ? ` — ${esc(mark)}` : ""}"><input type="checkbox" value="${esc(m.name)}" ${sel.has(m.name) ? "checked" : ""}>
+      <span><b>${esc(m.name)}</b><code>${esc(model.split("/").pop())}</code></span></label>
+      <button type="button" class="m-pick" data-pick-model="${esc(m.name)}" title="Выбрать модель из линейки ${esc(model.split("/")[0])} — для этого вопроса" aria-label="Другая модель для ${esc(m.name)}">${icon("down")}</button></div>`;
   }).join("");
   renderWebMembers();
 }
@@ -446,7 +491,7 @@ function renderWebMembers() {
   // председатель ищет при итоге — чтобы проверить спорное (если пишет и свой вариант — ещё и в нём)
   const chair = $("chair") ? $("chair").value : "";
   const chips = names.map((n) => `<button type="button" class="chip-tg${lineup.web.has(n) ? " on" : ""}" data-web="${esc(n)}" aria-pressed="${lineup.web.has(n)}"`
-    + `${n === chair ? ' title="Председатель: при итоге проверит в интернете спорное (дорого: итог читает всё заседание)"' : ""}>🌐 ${esc(n)}${n === chair ? " · итог" : ""}</button>`).join("");
+    + `${n === chair ? ' title="Председатель: при итоге проверит в интернете спорное (дорого: итог читает всё заседание)"' : ""}>${icon("web")}${esc(n)}${n === chair ? ", итог" : ""}</button>`).join("");
   $("webMembers").innerHTML = chips;
   if ($("freshPick")) $("freshPick").innerHTML = chips;
   syncFresh();
@@ -458,28 +503,41 @@ function selectedMembers() {
   return [...$("members").querySelectorAll("input:checked")].map((i) => i.value);
 }
 
-// строка под «Параметрами»: что будет использовано, без открытия списка
+// таблички на главной форме: кто сядет за стол и в какой роли; строки свёрнутых блоков — что в них сейчас
+const FRESH_SUM = { 0: "без поиска в интернете", 1: "в интернете ищет один автор", 2: "в интернете ищут двое", 3: "в интернете ищут трое", all: "в интернете ищут все авторы", custom: "в интернете ищут выбранные" };
+function updateFormSummaries() {
+  const names = selectedMembers(), chair = $("chair").value, devil = fieldOn("devilField") ? $("devil").value : "";
+  const web = [...lineup.web].filter((x) => names.includes(x) && fieldOn("webField"));
+  $("lineupSeats").innerHTML = names.length ? names.map((n) => {
+    const role = [n === chair ? "председатель" : "", n === devil ? "возражает" : "", web.includes(n) ? "с поиском" : ""].filter(Boolean).join(", ");
+    return `<li class="plate"${seatStyle(n)}><b>${esc(n)}</b>${role ? `<small>${role}</small>` : ""}</li>`;
+  }).join("") : '<li class="muted">Никто не выбран</li>';
+  const c = conditionLines().length, ctx = $("context").value.trim().length;
+  $("condSum").textContent = [c ? `${c} ${plural(c, "условие", "условия", "условий")}` : "", ctx ? "данные добавлены" : ""].filter(Boolean).join(", ")
+    || "Бюджет, сроки, запреты, исходные цифры. Можно не заполнять";
+  const cap = (x) => x.replace(/^./, (ch) => ch.toUpperCase());
+  $("answerSum").textContent = cap([$("answerSize").value === "brief" ? "краткий итог" : "полный итог", `до $${Number($("budget").value) || config.budget}`,
+    fieldOn("freshField") ? FRESH_SUM[$("fresh").value] || "" : ""].filter(Boolean).join(", "));
+}
+
+// строка под «Составом и параметрами»: что будет использовано, без открытия списка
 function updateParamsSummary() {
   if (!config) return;
   const n = selectedMembers().length;
   const bits = [`${n} ${plural(n, "модель", "модели", "моделей")}`];  // свой ли состав — в «Изменено вручную»
-  if ($("chair").value) bits.push(`председатель ${$("chair").value}`);
-  if (mode === "debate") { const r = roundsValue(); bits.push(r ? `${r} ${plural(r, "раунд", "раунда", "раундов")}` : "без критики"); }
-  bits.push(`бюджет $${Number($("budget").value) || config.budget}`);
+  if (mode === "debate") { const r = roundsValue(); bits.push(r ? `${r} ${plural(r, "раунд", "раунда", "раундов")} критики` : "без критики"); }
   if ($("compact").checked && mode !== "research" && mode !== "creative") bits.push("компактно");
   if (mode === "research") bits.push(noLimit() ? "вариант без ограничения длины"
     : `вариант до ${Number($("researchWords").value) || "—"} слов${$("researchShorten").checked ? ", длинные — на сокращение" : ""}`);
   if (mode === "research" && researchTuned.arbitration_claims) bits.push(`проверка ${researchTuned.arbitration_claims} утв.`);
   if ($("factCheck").checked && !["research", "creative", "selection"].includes(mode)) bits.push("проверка фактов");
-  if (mode === "selection") bits.push({ auto: "сам решит, искать ли", find: "найти с нуля", check: "проверить ваш список", extend: "ваш список + поиск" }[$("selStart").value] || "");
-  const web = [...lineup.web].filter((x) => selectedMembers().includes(x));
-  if (web.length && mode !== "evaluate") bits.push(`поиск: ${web.join(", ")}`);
+  if (mode === "selection") bits.push({ auto: "сам решит, искать ли", find: "найти с нуля", check: "проверить ваш список", extend: "ваш список и поиск" }[$("selStart").value] || "");
   if ($("mock").checked) bits.push("демо");
-  if ($("answerSize").value === "brief") bits.push("краткий итог");
   const changed = manualChanges();
-  $("paramsSummary").textContent = (changed.length ? `Изменено вручную: ${changed.join(", ")} · ` : "Как в настройках · ") + bits.join(" · ");
+  $("paramsSummary").textContent = (changed.length ? `Изменено для этого вопроса: ${changed.join(", ")}. ` : "Как в настройках: ") + bits.filter(Boolean).join(", ");
   $("paramsManual").hidden = !changed.length;
   $("paramsManualText").textContent = changed.length ? `Для этого вопроса изменено: ${changed.join(", ")}.` : "";
+  updateFormSummaries();
   updateLineupWarn();
 }
 
@@ -536,7 +594,7 @@ async function autoEstimate() {
   const p = payload();
   const line = $("estLine");
   $("estimateBtn").className = "est-line";
-  if (p.question.length < 3) { line.textContent = "Напишите вопрос — оценим стоимость"; $("estimate").hidden = true; renderUnderstood(null); return; }
+  if (p.question.length < 3) { line.textContent = "Напишите вопрос, и здесь появится цена"; $("estimate").hidden = true; renderUnderstood(null); return; }
   if (p.members.length < 2) { line.textContent = "Выберите хотя бы двух участников"; $("estimateBtn").classList.add("warn"); return; }
   const seq = ++estSeq;
   line.textContent = "Считаю стоимость…";
@@ -550,17 +608,17 @@ async function autoEstimate() {
   renderEstimate(e);
 }
 
+// [главное, вид, пояснение]
 function estimateSummary(e) {
-  if ((Object.keys(e.unknown || {})).length) return ["Есть модели, которых нет на OpenRouter — нажмите, чтобы посмотреть", "bad"];
-  if (e.low == null) return [$("mock").checked ? `Демо-режим: бесплатно · ${e.calls} обращений к моделям` : `${e.calls} обращений · цены неизвестны`, ""];
-  let txt = `Оценка: $${e.low.toFixed(2)} – $${e.high.toFixed(2)} · бюджет $${e.budget}`;
-  let kind = "";
+  if ((Object.keys(e.unknown || {})).length) return ["Есть модели, которых нет на OpenRouter", "bad", "нажмите, чтобы посмотреть"];
+  const calls = `${e.calls} ${plural(e.calls, "обращение", "обращения", "обращений")} к моделям`;
+  if (e.low == null) return [$("mock").checked ? "Демо, бесплатно" : "Цена неизвестна", "", calls];
+  const main = `$${e.low.toFixed(2)}–${e.high.toFixed(2)}`;
   const kl = e.key_limit;
-  if (e.balance != null && e.balance < e.high) { txt += " · баланса может не хватить"; kind = "bad"; }
-  else if (kl && kl.remaining < e.high) { txt += ` · лимита ключа может не хватить (осталось $${kl.remaining.toFixed(2)})`; kind = "bad"; }
-  else if (e.high > e.budget) { txt += ` · выше лимита $${e.budget}`; kind = "warn"; }
-  else if (e.balance != null) txt += " · баланса хватит";
-  return [txt, kind];
+  if (e.balance != null && e.balance < e.high) return [main, "bad", "баланса может не хватить"];
+  if (kl && kl.remaining < e.high) return [main, "bad", `лимита ключа может не хватить: осталось $${kl.remaining.toFixed(2)}`];
+  if (e.high > e.budget) return [main, "warn", `может превысить бюджет $${e.budget}`];
+  return [main, "", `из бюджета $${e.budget}`];
 }
 
 function refreshRoleSelects() {
@@ -647,6 +705,7 @@ function areaOn() {
 function syncArea() {
   if (!$("areaField")) return;
   $("areaField").hidden = !areaOn();
+  $("modeFields").hidden = ![...$("modeFields").children].some((x) => !x.hidden);
   $("areaHint").textContent = mode === "selection" ? "Страны, источники, площадки — идёт в задание и в каждый поиск кандидатов."
     : "Страны, источники, площадки — идёт в задание; по нему ищут участники с поиском.";
 }
@@ -664,13 +723,13 @@ function renderUnderstood(u) {
   if (!box) return;
   if (!u) { box.hidden = true; box.innerHTML = ""; return; }
   const parts = [];
-  if (u.conditions.length) parts.push(`<div class="u-row"><b>Ваши условия · ${u.conditions.length}</b> <span class="muted small">— в задание дословно, первыми</span>`
+  if (u.conditions.length) parts.push(`<div class="u-row"><b>Ваши условия</b> <span class="muted small">уйдут в задание дословно</span>`
     + `<ol class="u-list">${u.conditions.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></div>`);
-  if (u.hints.length) parts.push(`<div class="u-row"><b>Похоже на условия</b> <span class="muted small">— председатель извлечёт их и сам, но может переформулировать; чтобы не потерялись, добавьте</span>`
-    + `<ul class="u-list u-hints">${u.hints.map((h, i) => `<li><span>${esc(h)}</span> <button type="button" class="link small" data-cond="${i}">+ в условия</button></li>`).join("")}</ul></div>`);
+  if (u.hints.length) parts.push(`<div class="u-row"><b>Похоже на условия</b> <span class="muted small">добавьте, чтобы председатель их не переформулировал</span>`
+    + `<ul class="u-list u-hints">${u.hints.map((h, i) => `<li><span>${esc(h)}</span> <button type="button" class="link small" data-cond="${i}">Добавить в условия</button></li>`).join("")}</ul></div>`);
   if (u.objects_total) {
     const more = u.objects_total - u.objects.length;
-    parts.push(`<div class="u-row"><b>Объекты из таблицы задания · ${u.objects_total}</b><div class="small">${u.objects.map(esc).join(", ")}${more > 0 ? ` и ещё ${more}` : ""}</div></div>`);
+    parts.push(`<div class="u-row"><b>Объекты из таблицы задания: ${u.objects_total}</b><div class="small">${u.objects.map(esc).join(", ")}${more > 0 ? ` и ещё ${more}` : ""}</div></div>`);
   }
   const files = [u.documents ? `${u.documents} ${plural(u.documents, "документ", "документа", "документов")}${u.doc_tokens ? ` (≈ ${Math.round(u.doc_tokens / 1000) || "<1"} тыс. токенов)` : ""}` : "",
     u.images ? `${u.images} ${plural(u.images, "картинка", "картинки", "картинок")}` : ""].filter(Boolean);
@@ -781,8 +840,8 @@ function setFormMode(mode) {
   $("formBanner").hidden = !mode;
   if (mode) {
     $("formBannerText").innerHTML = mode.kind === "followup"
-      ? `↳ <b>Уточнение</b> к заседанию «${esc(mode.title)}». Совет учтёт его решение и вложения. Модели — те же, что в нём; поменять можно в «Параметрах» или «Подобрать состав».`
-      : `🔁 <b>Повтор</b> заседания «${esc(mode.title)}». Модели — те же, что в нём; можно поменять модели, режим или вопрос.`;
+      ? `<b>Уточнение</b> к заседанию «${esc(mode.title)}». Совет учтёт его решение и вложения. Модели — те же, что в нём; поменять можно в «Кто за столом».`
+      : `<b>Повтор</b> заседания «${esc(mode.title)}». Модели — те же, что в нём; можно поменять модели, режим или вопрос.`;
   }
 }
 $("formBannerX").addEventListener("click", () => { setFormMode(null); resetLineup(); });
@@ -857,9 +916,9 @@ function renderUploads() {
       if (m.pages) bits.push(`${m.pages} стр.`);
       if (m.kind === "document" && m.chars) bits.push(`${m.chars.toLocaleString("ru-RU")} симв.${m.truncated ? " (обрезан)" : ""}`);
       bits.push(m.label ? m.label.split(" — ").pop() : "");
-      sub = bits.filter(Boolean).join(" · ");
+      sub = bits.filter(Boolean).join(", ");
     }
-    const warn = m.warning ? `<div class="sub warn">⚠ ${esc(m.warning)}</div>` : "";
+    const warn = m.warning ? `<div class="sub warn">${esc(m.warning)}</div>` : "";
     return `<li class="att ${u.status}"><div class="ico">${ico}</div>
       <div style="min-width:0"><div class="nm" title="${esc(u.name)}">${esc(u.name)}</div><div class="sub">${esc(sub)}</div>${warn}</div>
       <button type="button" class="rm" data-rm="${u.key}" aria-label="Убрать ${esc(u.name)}" title="Убрать"><svg class="ic"><use href="#i-x"/></svg></button></li>`;
@@ -921,9 +980,9 @@ function renderEstimate(e) {
     `<tr><td>${esc(m.name)}</td><td>${m.calls} ${plural(m.calls, "обращение", "обращения", "обращений")}</td><td>${m.cost == null ? "?" : money(m.cost)}</td></tr>`).join("");
   let html = "";
   if (e.low != null) {
-    html += `<div class="big">≈ $${e.low.toFixed(2)} – $${e.high.toFixed(2)}</div>`;
-    html += `<div class="muted">${e.calls} обращений к моделям · лимит $${e.budget}</div>`;
-    if (e.high > e.budget) html += `<div class="warnbox">Верхняя оценка выше лимита — заседание может остановиться, не дойдя до решения. Поднимите лимит в «Параметрах».</div>`;
+    html += `<div class="big">$${e.low.toFixed(2)}–${e.high.toFixed(2)}</div>`;
+    html += `<div class="muted">${e.calls} ${plural(e.calls, "обращение", "обращения", "обращений")} к моделям, лимит $${e.budget}</div>`;
+    if (e.high > e.budget) html += `<div class="warnbox">Верхняя оценка выше лимита — заседание может остановиться, не дойдя до решения. Поднимите бюджет в «Ответ и бюджет».</div>`;
     if (e.similar) html += `<div class="muted">Похожие заседания (${e.similar.count}) на деле стоили $${e.similar.min.toFixed(2)}–$${e.similar.max.toFixed(2)}, в среднем $${e.similar.avg.toFixed(2)}.</div>`;
     if (e.basis) html += `<div class="muted small">Как посчитано: ${esc(e.basis)}. Каждая модель читает все чужие варианты, поэтому цена растёт с длиной ответов и числом участников.</div>`;
     if (e.balance != null) {
@@ -938,19 +997,16 @@ function renderEstimate(e) {
   if (e.warning) html += `<div class="warnbox">${esc(e.warning)}</div>`;
   const unknown = Object.entries(e.unknown || {});
   if (unknown.length) {
-    html += `<div class="error">Этих моделей нет на OpenRouter — снимите участника в «Параметрах» или поправьте модель в «Настройках»:\n${
+    html += `<div class="error">Этих моделей нет на OpenRouter — снимите участника в «Составе и параметрах» или поправьте модель в «Настройках»:\n${
       unknown.map(([m, s]) => `• ${m}${s.length ? ` (возможно: ${s.join(", ")})` : ""}`).join("\n")}</div>`;
   }
   html += `<table>${rows}</table>`;
   $("estimate").innerHTML = html;
   renderUnderstood(e.understood);
-  const [txt, kind] = estimateSummary(e);
-  $("estLine").textContent = txt;
+  const [txt, kind, note] = estimateSummary(e);
+  $("estLine").innerHTML = `<b>${esc(txt)}</b><small>${esc(note)}</small>`;
   $("estimateBtn").className = `est-line ${kind}`;
   if (kind === "bad") { $("estimate").hidden = false; $("estimateBtn").setAttribute("aria-expanded", "true"); }
-  for (const m of document.querySelectorAll(".mode-meta")) m.textContent = "";
-  const meta = document.querySelector(`.mode-meta[data-meta="${mode}"]`);
-  if (meta && e.low != null) meta.textContent = `≈ $${e.low.toFixed(2)}–${e.high.toFixed(2)}`;
   return unknown.length === 0;
 }
 
@@ -996,7 +1052,7 @@ async function initForm() {
     uploadCfg = config.upload;
     $("fileInput").accept = uploadCfg.accept.join(",");
     const touch = matchMedia("(pointer: coarse)").matches;  // на телефоне Ctrl+V не подсказываем
-    $("uploadHint").textContent = `PDF, Word, Excel, картинки · до ${uploadCfg.max_files} по ${uploadCfg.max_mb} МБ${touch ? "" : " · Ctrl+V — скриншот"}`;
+    $("uploadHint").textContent = `PDF, Word, Excel, картинки: до ${uploadCfg.max_files} по ${uploadCfg.max_mb} МБ${touch ? "" : ", скриншот — Ctrl+V"}`;
   }
   lineup = { models: {}, extra: [], web: defaultWeb() }; freshCustom = false;
   renderMembers();
@@ -1056,7 +1112,7 @@ async function refreshBalance(force = false) {
       ks.title = "Остаток на балансе OpenRouter. Нажмите, чтобы пополнить."
         + (kl ? ` Лимит ключа: осталось $${kl.remaining.toFixed(2)} из $${kl.limit}.` : "");
       if (kl) {
-        ks.innerHTML += ` <span class="hide-sm">· ключ $${kl.remaining.toFixed(2)}</span>`;
+        ks.innerHTML += `<span class="hide-sm">, ключ $${kl.remaining.toFixed(2)}</span>`;
         if (kl.remaining < 3 && !ks.className.includes("bad")) ks.className = "pill clickable warn";
       }
       ks.setAttribute("aria-label", `Баланс OpenRouter: ${b.toFixed(2)} долларов. Открыть пополнение`);
@@ -1070,7 +1126,7 @@ $("keyStatus").addEventListener("click", () => {
 
 $("modeSeg").addEventListener("change", (e) => { if (e.target.name === "mode") setMode(e.target.value); });
 for (const id of ["question", "options", "criteria", "rounds", "budget", "context", "conditions", "searchArea"]) $(id).addEventListener("input", formChanged);
-for (const id of ["mock", "compact", "factCheck", "chairProposes", "chair", "devil", "researchShorten", "researchWords", "researchSplit", "selStart", "selShortlist", "selTop"]) $(id).addEventListener("change", formChanged);
+for (const id of ["mock", "compact", "factCheck", "chairProposes", "chair", "devil", "answerSize", "fresh", "researchShorten", "researchWords", "researchSplit", "selStart", "selShortlist", "selTop"]) $(id).addEventListener("change", formChanged);
 $("researchNoLimit").addEventListener("change", () => { updateShortenHint(); formChanged(); });
 $("researchWords").addEventListener("input", () => { updateShortenHint(); updateParamsSummary(); });
 for (const id of ["chairProposes", "chair"]) $(id).addEventListener("change", updateChairHint);
@@ -1115,8 +1171,8 @@ $("form").addEventListener("submit", async (ev) => {
   showFormError("");
   const p = payload();
   if (p.question.length < 3) { showFormError("Напишите вопрос для совета"); $("question").focus(); return; }
-  if (p.members.length < 2) { showFormError("Выберите хотя бы двух участников в «Параметрах»"); $("params").open = true; return; }
-  if (mode === "evaluate" && p.options.length < 2) { showFormError("Для выбора нужно минимум 2 варианта"); $("options").focus(); return; }
+  if (p.members.length < 2) { showFormError("Выберите хотя бы двух участников в «Составе и параметрах»"); $("params").open = true; return; }
+  if (mode === "evaluate" && p.options.length < 2) { showFormError("Для сравнения нужно минимум 2 варианта"); $("options").focus(); return; }
   if (uploads.some((u) => u.status === "uploading")) return showFormError("Дождитесь окончания загрузки файлов");
   const btn = $("startBtn");
   btn.disabled = true;
@@ -1136,7 +1192,7 @@ $("form").addEventListener("submit", async (ev) => {
             <span><b>Не разбивать — одним заседанием</b><small>Все ${e.series.objects} объектов в одном заседании: на каждый объект меньше внимания и проверок, итог длиннее.</small></span></label>`;
         const go = await ask({ title: "Начать заседание?",
           html: `<p>Примерная стоимость: <b>$${e.low.toFixed(2)} – $${e.high.toFixed(2)}</b></p>
-            <p class="muted">${esc(MODE_NAME[mode])} · ${p.members.length} ${plural(p.members.length, "модель", "модели", "моделей")} · лимит $${e.budget}</p>${warn}`,
+            <p class="muted">${esc(MODE_NAME[mode])}, ${p.members.length} ${plural(p.members.length, "модель", "модели", "моделей")}, не больше $${e.budget}</p>${warn}`,
           ok: "Начать" });
         if (!go) return;
         if (e.series && document.getElementById("noSplitNow") && document.getElementById("noSplitNow").checked) {
@@ -1152,7 +1208,7 @@ $("form").addEventListener("submit", async (ev) => {
     resetLineup();
     $("question").value = ""; $("question").style.height = ""; $("context").value = ""; $("options").value = "";
     $("conditions").value = ""; $("searchArea").value = ""; renderUnderstood(null);
-    lastEstimate = null; $("estimate").hidden = true; $("estLine").textContent = "Напишите вопрос — оценим стоимость";
+    lastEstimate = null; $("estimate").hidden = true; $("estLine").textContent = "Напишите вопрос, и здесь появится цена";
     openSession(id);
     loadHistory();
   } catch (e) {
@@ -1210,14 +1266,21 @@ async function loadPaused() {
   const hidden = pausedHidden();
   b.hidden = !items.length || items.every((it) => hidden.has(it.id));
   if (b.hidden) return;
-  const shown = items.slice(0, 3);
-  b.innerHTML = `<div class="paused-head"><p><b>${items.length === 1 ? "Можно продолжить заседание" : `Можно продолжить: ${items.length} ${plural(items.length, "заседание", "заседания", "заседаний")}`}</b>`
-    + ` <span class="muted small">— полученные ответы сохранены, повторно не оплачиваются</span></p>`
-    + `<button type="button" class="icon-btn" id="pausedX" aria-label="Скрыть напоминание" title="Скрыть напоминание"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>`
-    + `<ul class="paused-list">${shown.map((it) => `<li><a href="#/s/${encodeURIComponent(it.id)}" title="${esc(shortTitle(it.question, 300))}">`
-      + `<span class="pq">${esc(shortTitle(it.question, 90))}</span><span class="pm">${esc(it.reason_text)} · потрачено ${money(it.spent)}</span>`
-      + `<span class="pgo">Открыть →</span></a></li>`).join("")}</ul>`
-    + (items.length > shown.length ? `<p class="paused-more"><a href="#/archive">Ещё ${items.length - shown.length} — в архиве</a></p>` : "");
+  const shown = items.slice(0, 5);
+  const href = (it) => `#/s/${encodeURIComponent(it.id)}`;
+  // одно — сразу ссылкой на него; несколько — список по нажатию, чтобы напоминание не отодвигало вопрос
+  b.innerHTML = `<div class="paused-head">`
+    + (items.length === 1 ? `<a class="paused-open" href="${href(items[0])}">${icon("pause")}<span>Можно продолжить: ${esc(shortTitle(items[0].question, 60))}</span></a>`
+      : `<button type="button" class="paused-open" id="pausedOpen" aria-expanded="false" aria-controls="pausedList">${icon("pause")}<span>${items.length} ${plural(items.length, "заседание", "заседания", "заседаний")} на паузе</span><svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg></button>`)
+    + `<button type="button" class="icon-btn" id="pausedX" aria-label="Скрыть напоминание" title="Скрыть напоминание">${icon("x")}</button></div>`
+    + (items.length > 1 ? `<div id="pausedList" hidden><ul class="paused-list">${shown.map((it) => `<li><a href="${href(it)}" title="${esc(shortTitle(it.question, 300))}">`
+      + `<span class="pq">${esc(shortTitle(it.question, 90))}</span><span class="pm">${esc(it.reason_text)}, потрачено ${money(it.spent)}</span></a></li>`).join("")}</ul>`
+      + `<p class="paused-more">${items.length > shown.length ? `<a href="#/archive">Ещё ${items.length - shown.length} в архиве.</a> ` : ""}<span class="muted">Полученные ответы сохранены, второй раз платить за них не нужно.</span></p></div>` : "");
+  if ($("pausedOpen")) $("pausedOpen").addEventListener("click", () => {
+    const open = $("pausedList").hidden;
+    $("pausedList").hidden = !open;
+    $("pausedOpen").setAttribute("aria-expanded", String(open));
+  });
   $("pausedX").addEventListener("click", () => {
     try { localStorage.setItem(PAUSED_HIDDEN, JSON.stringify(items.map((it) => it.id))); } catch { /* без памяти — только до перезагрузки */ }
     b.hidden = true;
@@ -1279,7 +1342,7 @@ $("dlBtn").addEventListener("click", () => toggleMenu($("dlBtn"), $("downloads")
 
 const HISTORY_LIMIT = 12;
 const STATUS_TEXT = { running: "идёт", error: "прервано", cancelled: "остановлено",
-  paused: '<span class="hist-paused">на паузе</span>', interrupted: '<span class="hist-paused">прервано — можно продолжить</span>' };
+  paused: '<span class="hist-paused">на паузе</span>', interrupted: '<span class="hist-paused">прервано, можно продолжить</span>' };
 function niceDate(it) {
   const d = it.date || it.id.slice(0, 13).replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/, "$3.$2.$1 $4:$5");
   const m = String(d).match(/^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}:\d{2})/);
@@ -1299,12 +1362,12 @@ async function loadHistory() {
   const items = data.items || [];
   const ul = $("history");
   $("allArchiveBtn").hidden = items.length <= HISTORY_LIMIT;
-  $("allArchiveBtn").textContent = `Весь архив (${data.total}) →`;
+  $("allArchiveBtn").textContent = `Весь архив (${data.total})`;
   if (!items.length) { ul.innerHTML = '<li class="muted small" style="padding:0 .75rem">Пока пусто</li>'; return; }
   ul.innerHTML = items.slice(0, HISTORY_LIMIT).map((it) => {
     const meta = it.status === "done"
-      ? `${esc(niceDate(it))} · ${esc(MODE_NAME[it.mode] || it.mode_name || "")}${it.unacceptable ? " · ни один не подходит" : ""}`
-      : `${it.status === "running" ? '<span class="dot-run"></span>' : ""}${esc(niceDate(it))} · ${STATUS_TEXT[it.status] || esc(it.status)}${it.spent ? ` · ${money(it.spent)}` : ""}`;
+      ? `${esc(niceDate(it))}, ${esc((MODE_NAME[it.mode] || it.mode_name || "").toLowerCase())}`
+      : `${it.status === "running" ? '<span class="dot-run"></span>' : ""}${STATUS_TEXT[it.status] || esc(it.status)}, ${esc(niceDate(it))}`;
     return `<li class="item" data-id="${esc(it.id)}"><button type="button" class="open" data-open-id="${esc(it.id)}" title="${esc(shortTitle(it.question, 300))}">
       <span class="q">${esc(shortTitle(it.question))}</span><span class="meta">${meta}</span></button>
       ${it.status === "running" ? "" : `<button type="button" class="icon-btn del" data-del="${esc(it.id)}" aria-label="Удалить заседание «${esc(shortTitle(it.question, 60))}»" title="Удалить"><svg class="ic" style="width:16px;height:16px"><use href="#i-trash"/></svg></button>`}</li>`;
@@ -1350,46 +1413,66 @@ async function loadArchive() {
   const n = sessions.length;
   $("archiveCount").textContent = q || mode ? `Найдено: ${rows.length}`
     : [`${n} ${plural(n, "заседание", "заседания", "заседаний")}`, sers.length ? `${sers.length} ${plural(sers.length, "серия", "серии", "серий")}` : ""].filter(Boolean).join(" и ");
+  const blank = !rows.length && !q && !mode;  // искать пока не в чем
+  document.querySelector(".archive-filters").hidden = blank;
+  if (blank) $("archiveCount").textContent = "";
   if (!rows.length) {
-    $("archiveList").innerHTML = `<div class="arc-empty">${q || mode ? "Ничего не найдено. Попробуйте другое слово." : "Здесь появятся ваши заседания. Задайте первый вопрос в разделе «Новый»."}</div>`;
+    $("archiveList").innerHTML = `<div class="arc-empty">${q || mode ? "Ничего не найдено. Попробуйте другое слово." : "Здесь появятся ваши заседания. Задайте первый вопрос — кнопка «Новый»."}</div>`;
     return;
   }
-  $("archiveList").innerHTML = rows.map((r) => (r.ser ? seriesItem(r.ser) : sessionItem(r.it))).join("");
+  // по дням и месяцам: дата — заголовком группы, а не в каждой строке
+  let group = null, html = "";
+  for (const r of rows) {
+    const g = dayGroup(r.ser ? seriesDate(r.ser) : r.it.date || r.k);
+    if (g !== group) { html += `${group === null ? "" : "</div>"}<h2 class="arc-day">${esc(g)}</h2><div class="arc-group">`; group = g; }
+    html += r.ser ? seriesItem(r.ser) : sessionItem(r.it);
+  }
+  $("archiveList").innerHTML = `${html}</div>`;
 }
 
+function dayGroup(date) {
+  const m = String(date).match(/^(\d{2})\.(\d{2})\.(\d{4})/) || (String(date).match(/^(\d{4})(\d{2})(\d{2})/) || []).slice(0, 4).map((x, i, a) => (i ? a[4 - i] : x));
+  if (!m[3]) return "Раньше";
+  const day = new Date(+m[3], +m[2] - 1, +m[1]), today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 86400000);
+  if (diff <= 0) return "Сегодня";
+  if (diff === 1) return "Вчера";
+  const name = day.toLocaleDateString("ru-RU", { month: "long" }).replace(/^./, (c) => c.toUpperCase());
+  return day.getFullYear() === today.getFullYear() ? name : `${name} ${day.getFullYear()}`;
+}
+// строка архива: «сегодня, 14:20» под заголовком «Сегодня» — только время
+const rowDate = (it) => esc(niceDate(it).replace(/^(сегодня|вчера), /, ""));
+const metaHtml = (xs) => xs.filter(Boolean).map((x) => `<span>${x}</span>`).join("");
+const rowMenu = (id, label, inner) => `<div class="arc-actions menu-wrap"><button type="button" class="icon-btn" aria-haspopup="true" aria-expanded="false" data-menu="${id}" aria-label="${label}">${icon("dots")}</button>
+      <div class="menu" id="${id}" hidden>${inner}</div></div>`;
+
 function sessionItem(it) {
-    const done = it.status === "done";
-    const meta = [niceDate(it), MODE_NAME[it.mode] || it.mode_name, it.members && it.members.length ? `${it.members.length} ${plural(it.members.length, "модель", "модели", "моделей")}` : "",
-      it.attachments ? `${it.attachments} ${plural(it.attachments, "файл", "файла", "файлов")}` : "",
-      it.followup_of ? "уточнение" : "", it.series ? (it.series.summary ? "сводный отчёт серии" : `часть ${it.series.part}/${it.series.total} серии`) : "",
-      it.cost != null ? money(it.cost) : ""]
-      .filter(Boolean).map(esc).join(" · ");
-    const status = done ? "" : `<span class="arc-status ${esc(it.status)}">${STATUS_TEXT[it.status] || esc(it.status)}</span> `;
-    const del = it.status === "running" ? "" : `<button type="button" class="icon-btn" data-arc-del="${esc(it.id)}" aria-label="Удалить" title="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>`;
-    const dl = done ? `<div class="menu-wrap"><button type="button" class="icon-btn" aria-haspopup="true" aria-expanded="false" data-menu="m-${esc(it.key || it.id)}" aria-label="Скачать отчёт" title="Скачать отчёт"><svg class="ic" aria-hidden="true"><use href="#i-dl"/></svg></button>
-      <div class="menu" id="m-${esc(it.key || it.id)}" hidden>${downloadLinks(it.id)}</div></div>` : "";
-    return `<article class="arc-item">
-      <div class="arc-q" data-open="${esc(it.id)}" tabindex="0" role="link" title="${esc(shortTitle(it.question, 300))}">${status}${esc(shortTitle(it.question))}</div>
-      <div class="arc-actions">${dl}${del}</div>
-      ${done && it.winner && it.unacceptable ? `<div class="arc-win">⛔ Ни один вариант не подходит <span class="muted">· лидер сравнения — ${esc(it.winner)}</span></div>` : ""}
-      ${done && it.winner && it.mode === "selection" ? `<div class="arc-win"><svg class="ic" aria-hidden="true"><use href="#i-mark"/></svg>${esc(it.winner_title)}</div>` : ""}
-      ${done && it.winner && !it.unacceptable && it.mode !== "selection" ? `<div class="arc-win"><span class="lbl" style="width:24px;height:24px;font-size:.78rem;margin-right:.35rem;vertical-align:-2px">${esc(it.winner)}</span>${esc(it.winner_title)} <span class="muted">· ${esc(it.winner_author)}</span></div>` : ""}
+  const done = it.status === "done";
+  const meta = metaHtml([done ? "" : `<span class="arc-status ${esc(it.status)}">${STATUS_TEXT[it.status] || esc(it.status)}</span>`, rowDate(it), esc(MODE_NAME[it.mode] || it.mode_name || ""),
+    it.followup_of ? "уточнение" : "", it.series ? (it.series.summary ? "сводный отчёт серии" : `часть ${it.series.part} из ${it.series.total}`) : "",
+    it.attachments ? `${it.attachments} ${plural(it.attachments, "файл", "файла", "файлов")}` : "", it.cost != null ? esc(money(it.cost)) : ""]);
+  const menu = it.status === "running" ? "" : rowMenu(`m-${esc(it.key || it.id)}`, "Скачать или удалить", (done ? downloadLinks(it.id) : "")
+    + `<button type="button" class="menu-item danger" data-arc-del="${esc(it.id)}">${icon("trash")}Удалить заседание</button>`);
+  const win = !done || !it.winner ? "" : it.unacceptable ? "Ни один вариант не подходит"
+    : it.mode === "selection" ? esc(it.winner_title) : `${esc(cleanTitle(it.winner_title))}${it.winner_author && it.winner_author !== "пользователь" && !String(it.winner_title).includes(it.winner_author) ? ` <span class="muted">(${esc(it.winner_author)})</span>` : ""}`;
+  return `<article class="arc-item">
+      <a class="arc-q" data-open="${esc(it.id)}" href="#/s/${encodeURIComponent(it.id)}" title="${esc(shortTitle(it.question, 300))}">${esc(shortTitle(it.question))}</a>
+      ${menu}
+      ${win ? `<div class="arc-win${it.unacceptable ? " bad" : ""}">${win}</div>` : ""}
       <div class="arc-meta">${meta}</div>
     </article>`;
 }
 
 function seriesItem(x) {
   const going = x.status === "running" || x.status === "summary";
-  const status = x.status === "done" ? "" : `<span class="arc-status ${going ? "running" : esc(x.status)}">${esc(SERIES_STATUS[x.status] || x.status)}</span> `;
-  const meta = [niceDate({ id: x.id, date: seriesDate(x) }), MODE_NAME[x.mode] || "", `серия из ${x.total} ${plural(x.total, "части", "частей", "частей")}`,
-    money(x.cost)].filter(Boolean).map(esc).join(" · ");
-  const parts = x.status === "done" ? "Готово: все части и сводный отчёт"
-    : `Готово частей: ${x.done} из ${x.total}${x.summary ? (x.summary.status === "done" ? " · сводный отчёт есть" : "") : ""}`;
+  const parts = x.status === "done" ? "Все части готовы, есть сводный отчёт"
+    : `Готово частей: ${x.done} из ${x.total}${x.summary && x.summary.status === "done" ? ", сводный отчёт есть" : ""}`;
   return `<article class="arc-item arc-series">
-      <div class="arc-q" data-open-series="${esc(x.id)}" tabindex="0" role="link" title="${esc(shortTitle(x.title, 300))}">${status}${esc(shortTitle(x.title))}</div>
-      <div class="arc-actions"><button type="button" class="icon-btn" data-ser-del="${esc(x.id)}" aria-label="Удалить серию" title="Удалить серию"><svg class="ic"><use href="#i-trash"/></svg></button></div>
-      <div class="arc-win"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg>${esc(parts)}</div>
-      <div class="arc-meta">${meta}</div>
+      <a class="arc-q" data-open-series="${esc(x.id)}" href="#/series/${encodeURIComponent(x.id)}" title="${esc(shortTitle(x.title, 300))}">${esc(shortTitle(x.title))}</a>
+      ${rowMenu(`m-${esc(x.id)}`, "Удалить серию", `<button type="button" class="menu-item danger" data-ser-del="${esc(x.id)}" data-total="${x.total}">${icon("trash")}Удалить серию</button>`)}
+      <div class="arc-win">${esc(parts)}</div>
+      <div class="arc-meta">${metaHtml([x.status === "done" ? "" : `<span class="arc-status ${going ? "running" : esc(x.status)}">${esc(SERIES_STATUS[x.status] || x.status)}</span>`,
+        rowDate({ id: x.id, date: seriesDate(x) }), esc(MODE_NAME[x.mode] || ""), `серия из ${x.total} ${plural(x.total, "части", "частей", "частей")}`, esc(money(x.cost))])}</div>
     </article>`;
 }
 
@@ -1426,29 +1509,29 @@ async function renderSeries(id) {
   document.title = `${shortTitle(v.title, 60)} — серия`;
   $("serTitle").textContent = v.title;
   $("serMeta").textContent = [MODE_NAME[v.mode] || v.mode, `${v.total} ${plural(v.total, "часть", "части", "частей")}`,
-    `одновременно до ${v.max_parallel}`, v.origin && v.origin.startsWith("split:") ? "разбил председатель" : ""].filter(Boolean).join(" · ");
-  $("serStatus").textContent = `${SERIES_STATUS[v.status] || v.status} · готово частей ${v.done} из ${v.total} · потрачено ${money(v.cost)}`
-    + (v.waiting ? ` · ${v.waiting}` : "");
+    `одновременно до ${v.max_parallel}`, v.origin && v.origin.startsWith("split:") ? "разбил председатель" : ""].filter(Boolean).join(", ");
+  $("serStatus").textContent = `${(SERIES_STATUS[v.status] || v.status).replace(/^./, (c) => c.toUpperCase())}. Частей готово: ${v.done} из ${v.total}, потрачено ${money(v.cost)}`
+    + (v.waiting ? `. ${v.waiting}` : "");
   const rows = v.parts.map((p) => `<tr>
       <td>${p.n}</td>
       <td>${p.session_id ? `<a href="#/s/${encodeURIComponent(p.session_id)}">${esc(p.title)}</a>` : esc(p.title)}
         ${p.winner_title ? `<div class="muted small">${esc(shortTitle(p.winner_title, 90))}</div>` : ""}${p.reason ? `<div class="muted small">${esc(p.reason)}</div>` : ""}</td>
-      <td>${p.objects}</td>
+      <td class="num">${p.objects}</td>
       <td><span class="arc-status ${esc(p.status)}">${esc(PART_STATUS[p.status] || p.status)}</span></td>
-      <td>${money(p.cost)}</td></tr>`).join("");
+      <td class="num">${money(p.cost)}</td></tr>`).join("");
   const sm = v.summary;
   const stale = (v.summary_stale || []).length && sm && sm.status === "done";
   const canSum = v.done > 0 && (!sm || ["error", "missing", "cancelled"].includes(sm.status) || stale);
   const stopped = v.status === "stopped";
   $("serBody").innerHTML = `<section class="card">
       <h2 class="sub-h">Части</h2>
-      <div class="table-wrap"><table class="ser-tbl"><thead><tr><th>№</th><th>Часть</th><th>Объектов</th><th>Состояние</th><th>Стоимость</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="table-wrap"><table class="ser-tbl"><thead><tr><th>№</th><th>Часть</th><th class="num">Объектов</th><th>Состояние</th><th class="num">Стоимость</th></tr></thead><tbody>${rows}</tbody></table></div>
     </section>
     <section class="card">
       <h2 class="sub-h">Сводный отчёт</h2>
       ${stale ? `<p class="warnbox">Сводка устарела: ${plural(v.summary_stale.length, "часть", "части", "частей")} ${v.summary_stale.join(", ")} переделана после неё — в сводке её прежний итог. Можно свести заново (новое заседание).</p>` : ""}
       ${sm ? `<p><a class="btn primary" href="#/s/${encodeURIComponent(sm.session_id)}">Открыть сводный отчёт</a>
-          <span class="arc-status ${esc(sm.status)}">${esc(PART_STATUS[sm.status] || sm.status)}</span> <span class="muted small">${money(sm.cost)}</span></p>`
+          <span class="arc-status ${esc(sm.status)}">${esc(sm.status === "done" ? "готов" : PART_STATUS[sm.status] || sm.status)}</span> <span class="muted small">${money(sm.cost)}</span></p>`
         : `<p class="muted">${v.auto_summary ? "Когда все части будут готовы, совет сам сведёт их в один отчёт: проверенное в частях входит в общий реестр с теми же статусами." : "Сводка не запускается сама — нажмите «Свести», когда части будут готовы."}</p>`}
       ${canSum || (!sm && v.auto_summary) ? `<label class="switch"><input id="serRecheck" type="checkbox" ${v.summary_recheck ? "checked" : ""}><span class="sw" aria-hidden="true"></span>
         <span><b>Доуточнить невыясненное</b><small>Что в частях осталось «неясно» или «спорно в источниках», сводка ищет ещё раз (до 20) — дороже. Противоречия между частями проверяются всегда, проверенное — не перепроверяется.</small></span></label>` : ""}
@@ -1490,7 +1573,7 @@ async function splitTask() {
   showFormError("");
   const p = payload();
   if (p.question.length < 3) { showFormError("Напишите задание"); $("question").focus(); return; }
-  if (p.members.length < 2) { showFormError("Выберите хотя бы двух участников в «Параметрах»"); return; }
+  if (p.members.length < 2) { showFormError("Выберите хотя бы двух участников в «Составе и параметрах»"); return; }
   const btn = $("splitBtn");
   btn.disabled = true; btn.classList.add("busy");
   const wait = busy({ title: "Советник разбирает задание…", steps: p.mock ? [[0, "Нахожу объекты по таблице задания и делю на части"]] : [[0, "Читаю задание и нахожу все объекты — компании, продукты, сайты"], [12, "Группирую объекты по смыслу на части"],
@@ -1509,7 +1592,7 @@ async function splitTask() {
   const all = [...d.objects];  // объекты задания — эталон для проверки «каждый ровно в одной части»
   const added = d.checks.audit_added || [];
   const headHtml = (x) => `<p>${esc(x.reason)}</p>
-    <p class="muted small">Объектов в задании: <b>${all.length}</b> · фактов на объект: ${x.facts_per_object} · разбирал: ${esc(x.model)}</p>
+    <p class="muted small">Объектов в задании: <b>${all.length}</b>, фактов на объект: ${x.facts_per_object}. Разбирал ${esc(x.model)}</p>
     ${added.length ? `<p class="warnbox">Вторая проверка нашла пропущенные объекты и добавила их: ${added.map(esc).join(", ")}</p>` : ""}
     ${((x.checks || {}).table_added || []).length ? `<p class="warnbox">Модель перечислила не все строки таблицы задания — программа сверила с таблицей и добавила ${x.checks.table_added.length}: ${x.checks.table_added.slice(0, 10).map(esc).join(", ")}${x.checks.table_added.length > 10 ? " …" : ""}</p>` : ""}
     ${(x.checks || {}).over_limit ? `<p class="warnbox">Объектов больше, чем серия держит без потерь: <b>${x.checks.over_limit}</b> не вошли (начиная с «${esc((x.checks.over_examples || [""])[0])}»). Разбейте задание на две серии — иначе они не будут проверены.</p>` : ""}
@@ -1551,8 +1634,8 @@ async function splitTask() {
     const c = _objCheck(all, groups);
     const bad = c.missing.length || c.twice.length;
     $("spCheck").innerHTML = bad ? `<span class="warn-text">${c.missing.length ? `Не распределены: ${c.missing.map(esc).join(", ")}. ` : ""}${c.twice.length ? `В двух частях: ${c.twice.map(esc).join(", ")}.` : ""}</span>`
-      : `<span class="ok-text">✓ Каждый из ${all.length} объектов — ровно в одной части${c.extra.length ? ` (добавлено вручную: ${c.extra.length})` : ""}</span>`
-        + (overLimit ? ` <span class="warn-text">· ещё ${overLimit} ${plural(overLimit, "строка", "строки", "строк")} задания — вне серии</span>` : "");
+      : `<span class="ok-text">Каждый из ${all.length} объектов — ровно в одной части${c.extra.length ? ` (добавлено вручную: ${c.extra.length})` : ""}</span>`
+        + (overLimit ? ` <span class="warn-text">Ещё ${overLimit} ${plural(overLimit, "строка", "строки", "строк")} задания — вне серии</span>` : "");
     $("dOk").disabled = !!bad || $("spRedo").disabled;
     const nOk = groups.filter((g) => g.length).length;
     $("dTitle").textContent = `Разбить на ${nOk} ${plural(nOk, "часть", "части", "частей")}`;
@@ -1617,38 +1700,41 @@ function openArchive() {
 
 $("archiveBtn").addEventListener("click", openArchive);
 $("allArchiveBtn").addEventListener("click", openArchive);
+$("missArchive").addEventListener("click", openArchive);
 $("archiveSearch").addEventListener("input", () => { clearTimeout(archiveTimer); archiveTimer = setTimeout(loadArchive, 250); });
 $("archiveMode").addEventListener("change", loadArchive);
 $("archiveList").addEventListener("click", async (e) => {
+  // нажимается вся строка, а не только текст вопроса; выделение текста не мешаем
+  if (!e.target.closest("a, button, .menu, input") && !String(getSelection())) {
+    const q = e.target.closest(".arc-item") && e.target.closest(".arc-item").querySelector("a.arc-q");
+    if (q) { q.click(); return; }
+  }
   const menuBtn = e.target.closest("[data-menu]");
   if (menuBtn) { toggleMenu(menuBtn, $(menuBtn.dataset.menu)); return; }
   const del = e.target.closest("[data-arc-del]");
   if (del) {
     const title = del.closest(".arc-item").querySelector(".arc-q").textContent;
+    closeMenus();
     if (await deleteSession(del.dataset.arcDel, title)) { loadArchive(); loadHistory(); }
     return;
   }
   const sdel = e.target.closest("[data-ser-del]");
   if (sdel) {
     const row = sdel.closest(".arc-item");
-    const total = (row.querySelector(".arc-meta").textContent.match(/серия из (\d+)/) || [])[1] || "все";
+    const total = sdel.dataset.total || "все";
+    closeMenus();
     sdel.disabled = true;
     if (await deleteSeries(sdel.dataset.serDel, row.querySelector(".arc-q").textContent.trim(), total)) { loadArchive(); loadHistory(); }
     sdel.disabled = false;
     return;
   }
   const ser = e.target.closest("[data-open-series]");
-  if (ser) { openSeries(ser.dataset.openSeries); return; }
-  const open = e.target.closest("[data-open]");
-  if (open) openSession(open.dataset.open);
-});
-$("archiveList").addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" && e.key !== " ") return;
-  const ser = e.target.closest("[data-open-series]");
+  if (e.metaKey || e.ctrlKey || e.shiftKey) return;  // «открыть в новой вкладке» — как у обычной ссылки
   if (ser) { e.preventDefault(); openSeries(ser.dataset.openSeries); return; }
   const open = e.target.closest("[data-open]");
   if (open) { e.preventDefault(); openSession(open.dataset.open); }
 });
+
 
 $("history").addEventListener("click", async (e) => {
   const del = e.target.closest("[data-del]");
@@ -1728,13 +1814,13 @@ function apply(s, ev) {
       break;
     case "summary_checks":
       logAdd(s, `Сводка: проверенное в частях не перепроверяется (${ev.skipped}); противоречий между частями — ${ev.conflicts}${ev.recheck ? `, доуточнить — ${ev.recheck}` : ""}; новых утверждений — ${ev.new}`
-        + (ev.conflict_scope && ev.conflict_scope.claims ? ` · на противоречия сравнено ${ev.conflict_scope.compared} из ${ev.conflict_scope.claims} утверждений всех частей${ev.conflict_scope.batches > 1 ? ` (${ev.conflict_scope.batches} запроса, группами по предмету)` : ""}` : ""),
+        + (ev.conflict_scope && ev.conflict_scope.claims ? `, на противоречия сравнено ${ev.conflict_scope.compared} из ${ev.conflict_scope.claims} утверждений всех частей${ev.conflict_scope.batches > 1 ? ` (${ev.conflict_scope.batches} запроса, группами по предмету)` : ""}` : ""),
         ev.conflict_scope && (ev.conflict_scope.left || ev.conflict_scope.failed) ? "k-warn" : "k-ok");
       break;
     case "creative_pool": {
       const c = ev.coverage || {};
       logAdd(s, `Пул идей: названо ${c.raw || 0}, разных ${c.unique || 0}, направлений ${c.directions || 0}, смелых ${c.bold || 0}`
-        + ((c.copies || []).length ? ` · одинаковые варианты: ${c.copies.map((g) => g.join(" = ")).join("; ")}` : ""),
+        + ((c.copies || []).length ? `, одинаковые варианты: ${c.copies.map((g) => g.join(" = ")).join("; ")}` : ""),
         (c.unique || 0) < 5 || (c.copies || []).length ? "k-warn" : "k-ok");
       break;
     }
@@ -1759,7 +1845,7 @@ function apply(s, ev) {
       s.attachments = ev.items || [];
       s.blind = ev.blind || [];
       logAdd(s, `Вложения: ${s.attachments.map((a) => a.name).join(", ")}`
-        + (s.blind.length ? ` · без зрения: ${s.blind.join(", ")} — им опишут картинки` : ""));
+        + (s.blind.length ? `, без зрения: ${s.blind.join(", ")} — им опишут картинки` : ""));
       break;
     case "image_notes":
       s.imageNotes = ev.notes || {}; s.imageNotesBy = ev.by;
@@ -1854,7 +1940,7 @@ function apply(s, ev) {
       s.refined = ev.refined_question; s.criteria = ev.criteria; s.requirements = ev.requirements || [];
       s.requirementKinds = ev.requirement_kinds || [];
       s.userConditions = ev.user_conditions || [];
-      s.scope =[ev.scope, ev.as_of ? `актуально на ${ev.as_of}` : ""].filter(Boolean).join(" · ");
+      s.scope =[ev.scope, ev.as_of ? `актуально на ${ev.as_of}` : ""].filter(Boolean).join("; ");
       s.subq = ev.subquestions || []; s.lenses = ev.lenses || [];
       if (ev.lenses) s.lensOf = {};
       logAdd(s, `Критерии: ${(ev.criteria || []).join(", ")}`);
@@ -1900,7 +1986,7 @@ function apply(s, ev) {
       if (ev.rows && ev.rows[0]) logAdd(s, `Голосование: лидирует вариант ${ev.rows[0].label}`);
       break;
     case "warning":
-      logAdd(s, `⚠️ ${ev.member || ""}${ev.stage ? ` (${STAGE_NAME[ev.stage] || ev.stage})` : ""}: ${ev.text}`, "k-warn");
+      logAdd(s, `Внимание, ${ev.member || "совет"}${ev.stage ? ` (${STAGE_NAME[ev.stage] || ev.stage})` : ""}: ${ev.text}`, "k-warn");
       break;
     case "ledger":
       s.ledger = ev.ledger || null;
@@ -1941,20 +2027,21 @@ function apply(s, ev) {
 
 /* ------------------------------------------------------------ заседание: отрисовка */
 
+// «(доработан)» в конце названия — служебная пометка: рядом есть своя отметка
+const cleanTitle = (t) => String(t || "").replace(/\s*\((доработ[а-яё]*|после доработки)\)\s*$/i, "");
+
 function authorOf(s, label) {
   const a = s.authors[label];
-  if (a == null) return "пользователь";
+  if (a == null) return "ваш вариант";
   if ($("blind").checked && !s.verdict) return "автор скрыт";
   return a;
 }
 
 function scoreColor(v) {
+  // один тон, от бледного к насыщенному: чем выше оценка, тем плотнее; число написано в ячейке
   const t = Math.max(0, Math.min(1, (v - 1) / 9));
-  const hue = Math.round(t * 130);
-  return `background: hsl(${hue} 65% 50% / .2)`;
+  return `background: color-mix(in srgb, var(--accent) ${Math.round(t * t * 46)}%, transparent)`;
 }
-
-// этапы, которые реально будут в этом заседании
 function stagePlan(s) {
   const skip = new Set(s.mode === "quick" ? ["critique", "revision"] : s.mode === "evaluate" ? ["proposal", "revision"] : []);
   const plan = STAGES.filter(([k]) => !skip.has(k));
@@ -1982,17 +2069,21 @@ function render(s) {
   if (view !== "session") return;
   updateTitle();
   const finished = !!(s.done || s.error || s.paused);
+  $("session").classList.toggle("missing", !!s.missing);
+  $("sMissing").hidden = !s.missing;
+  if (s.missing) return;
+  $("sOffline").hidden = !s.offline || finished;
 
   $("sMeta").textContent = [MODE_NAME[s.mode] || s.mode, s.mode === "debate" && s.rounds > 1 ? `${s.rounds} раунда` : "",
-    s.members.length ? `${s.members.length} ${plural(s.members.length, "модель", "модели", "моделей")}` : "", s.mock ? "демо-режим" : ""].filter(Boolean).join(" · ");
+    s.members.length ? `${s.members.length} ${plural(s.members.length, "модель", "модели", "моделей")}` : "", s.mock ? "демо-режим" : ""].filter(Boolean).join(", ");
   $("sParent").hidden = !s.parent && !s.series;
-  if (s.parent) $("sParent").innerHTML = `↳ Уточнение к заседанию <a href="#/s/${encodeURIComponent(s.parent.id)}">${esc(s.parent.title || "…")}</a>`;
-  else if (s.series) $("sParent").innerHTML = `↳ ${s.series.summary ? "Сводный отчёт" : `Часть ${s.series.part} из ${s.series.total}`} серии <a href="#/series/${encodeURIComponent(s.series.id)}">${esc(shortTitle(s.series.title || "…", 90))}</a>`;
+  if (s.parent) $("sParent").innerHTML = `Уточнение к заседанию <a href="#/s/${encodeURIComponent(s.parent.id)}">${esc(s.parent.title || "…")}</a>`;
+  else if (s.series) $("sParent").innerHTML = `${s.series.summary ? "Сводный отчёт" : `Часть ${s.series.part} из ${s.series.total}`} серии <a href="#/series/${encodeURIComponent(s.series.id)}">${esc(shortTitle(s.series.title || "…", 90))}</a>`;
   $("nextActions").hidden = !s.done;
   if (!s.done) { $("rateRow").hidden = true; $("costSec").hidden = true; $("pilotSec").hidden = true; }
   else if (!s.rateLoaded) { s.rateLoaded = true; loadRating(s.id); loadCosts(s.id); loadPilot(s); }
   const title = shortTitle(s.question);
-  $("sQuestion").textContent = title;
+  $("sQuestion").textContent = title.replace(/(\d) (?=\d{3}(?!\d))/g, "$1\u00a0");  // «20 000» не рвётся между строками
   const longQuery = !!s.question && s.question.trim() !== title;
   $("sQuery").hidden = !longQuery;
   if (longQuery && $("sQueryBody").dataset.src !== s.question) {
@@ -2016,8 +2107,10 @@ function render(s) {
   $("sCost").textContent = s.cost == null ? "—" : costText(s.cost);
   $("sCost").title = money(s.cost);
   $("session").classList.toggle("finished", finished);
+  $("session").classList.toggle("live", !finished);
+  renderTabs(s);
   const running = !finished;
-  $("sBudget").textContent = s.budget && !s.done ? ` из $${Number(s.budget) % 1 ? Number(s.budget).toFixed(2) : Number(s.budget)}` : "";
+  $("sCostOf").textContent = s.budget && !s.done ? ` из ${Number(s.budget) % 1 ? money(s.budget) : `$${Number(s.budget)}`}` : "";
   $("budgetBtn").hidden = !running || !s.budget;
   $("sBudgetWarn").hidden = !(running && s.budgetWarn);
   if (running && s.budgetWarn) {
@@ -2038,7 +2131,7 @@ function render(s) {
   // расходы по моделям — в журнале
   if (s.done && s.done.stats) {
     $("memberStatus").innerHTML = Object.entries(s.done.stats).map(([n, st]) =>
-      `<span class="chip ${st.failures && st.failures.length ? "fail" : "done"}" title="${st.calls} обращений">${esc(n)} · ${money(st.cost)}</span>`).join("");
+      `<span class="chip ${st.failures && st.failures.length ? "fail" : "done"}" title="${st.calls} ${plural(st.calls, "обращение", "обращения", "обращений")}">${esc(n)} ${money(st.cost)}</span>`).join("");
   } else $("memberStatus").innerHTML = "";
 
   renderVerdict(s);
@@ -2049,8 +2142,46 @@ function render(s) {
   $("failSec").hidden = !s.failures.length;
   $("redoBox").hidden = !(s.done && s.failures.length);
   $("failures").innerHTML = s.failures.map((f) =>
-    `<li><b>${esc(f.member)}</b> (${esc(STAGE_NAME[f.stage] || f.stage)}): ${esc(f.error)}</li>`).join("");
+    `<li><b>${esc(f.member)}</b> (${esc(STAGE_NAME[f.stage] || f.stage)}): ${esc(plainFail(f.error))}</li>`).join("");
 }
+
+// старые заседания хранят ответ сервиса как есть; самую частую причину говорим по-русски
+function plainFail(t) {
+  if (/key.?s? (spend|credit|usage)?\s*limit/i.test(t || "")) return "кончился лимит расходов ключа OpenRouter. Поднимите его на openrouter.ai/settings/keys и нажмите «Доделать»";
+  return t;
+}
+
+// завершённое заседание — четыре раздела вместо одной ленты: ответ → почему → варианты → как шло.
+// Пока идёт (или остановлено без итога) — всё подряд, по порядку этапов
+function renderTabs(s) {
+  const on = !!(s.done && s.verdict);
+  const box = $("session");
+  box.classList.toggle("tabbed", on);
+  $("sNav").hidden = !on;
+  if (!on) { delete box.dataset.tab; return; }
+  const noOptions = !Object.keys(s.proposals).length;  // в «Отборе» вариантов нет
+  if (!s.tab || (noOptions && s.tab === "options")) s.tab = "answer";
+  box.dataset.tab = s.tab;
+  for (const b of $("sNav").querySelectorAll("[data-stab]")) {
+    b.setAttribute("aria-current", String(b.dataset.stab === s.tab));
+    if (b.dataset.stab === "options") b.hidden = noOptions;
+  }
+  $("navFail").hidden = !s.failures.length;
+  $("navFail").textContent = s.failures.length;
+  $("navFail").title = "не ответили на запрос";
+}
+function openTab(name) {
+  if (!current) return;
+  current.tab = name;
+  renderTabs(current);
+  // раздел открывается с начала: если шапка уже прокручена — к полосе разделов
+  const stick = parseFloat(getComputedStyle($("sNav")).top) || 0;
+  const top = $("session").querySelector(".s-head").getBoundingClientRect().bottom + window.scrollY - stick;
+  if (window.scrollY > top) window.scrollTo({ top });
+  markAllScroll($("session"));
+  measureBodies();
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-stab]"); if (b) openTab(b.dataset.stab); });
 
 // «Как совет понял задачу»: уточнённый вопрос, критерии и обязательные требования (после этапа «Постановка»)
 // приостановлено: причина, сколько потрачено, продолжить (с новым бюджетом) или удалить
@@ -2068,9 +2199,12 @@ function renderPaused(s) {
   renderReview(s);  // «Отбор»: остановка «проверьте список» — свой блок вместо «Продолжить»
   renderRewind(s);
   if (!p) return;
+  const review = p.reason === "review" && !!p.review;  // остановка для проверки — это не сбой: сразу к делу
+  $("pTitle").textContent = review ? "Нужна ваша проверка" : "Заседание на паузе";
+  $("pReason").hidden = review;
   $("pReason").innerHTML = `<b>Причина:</b> ${esc(p.reason_text || "")}${p.message && ["error", "credits", "key_limit"].includes(p.reason) ? ` — <span class="muted">${esc(p.message)}</span>` : ""}. ${PAUSE_HELP[p.reason] || ""}`;
-  $("pSpent").textContent = `Потрачено ${money(p.spent || s.cost)} из бюджета ${money(p.budget || s.budget)}`
-    + `${p.stage ? ` · остановилось на этапе «${p.stage}»` : ""}. Уже полученные ответы моделей сохранены: при продолжении они не оплачиваются повторно.`;
+  $("pSpent").textContent = review ? `Потрачено ${money(p.spent || s.cost)} из бюджета ${money(p.budget || s.budget)}. Готовые ответы сохранены.` : `Потрачено ${money(p.spent || s.cost)} из бюджета ${money(p.budget || s.budget)}`
+    + `${p.stage && !(p.stages || []).length ? `, остановилось на этапе «${p.stage}»` : ""}. Уже полученные ответы моделей сохранены: при продолжении они не оплачиваются повторно.`;
   $("pRetryRow").hidden = !(p.failed > 0);
   if (p.failed > 0) $("pRetryHint").textContent = `Запросов, которые не удались раньше: ${p.failed}. Их зададут заново, с вдвое большим временем на ответ; `
     + "готовые ответы остальных — из сохранённого. Этапы после повторённого пройдут заново, уже с новыми ответами.";
@@ -2161,11 +2295,11 @@ function renderResearch(s) {
   $("vCard").innerHTML = card.summary_decision || (card.top_known || []).length
     ? `<div class="decision-card"><div class="dc-title">Карточка решения</div>${card.summary_decision ? `<p class="dc-sum">${inline(card.summary_decision)}</p>` : ""}
       <div class="dc-grid">${cardList("Известно", card.top_known)}${cardList("Главные пробелы", card.key_unknowns)}${cardList("Следующие шаги", card.next_steps)}</div>
-      ${(card.unverified || []).length ? `<div class="dc-unverified">⚠ <b>В карточке не подтверждено:</b> ${card.unverified.map(inline).join("; ")}</div>` : ""}</div>` : "";
+      ${(card.unverified || []).length ? `<div class="dc-unverified"><b>В карточке не подтверждено:</b> ${card.unverified.map(inline).join("; ")}</div>` : ""}</div>` : "";
   let h = `<h3>Что известно, что спорно, чего не знает никто</h3><p class="muted small">«Известно» — только то, что подтвердили найденные источники или ваши документы; согласие моделей сюда не попадает.</p>`;
-  h += `<div class="kcu"><div class="kcu-col ok"><h4>Известно</h4>${(v.known || []).length ? `<ul>${v.known.map((k) => `<li>${inline(k.statement)} ${refs(k.evidence_ids)}${k.volatility === "changes_fast" ? ' <span class="muted small">· быстро меняется</span>' : ""}${knownBasis(k, s)}</li>`).join("")}</ul>` : '<p class="muted small">Подтверждённых источниками утверждений нет.</p>'}</div>`;
-  h += `<div class="kcu-col warn"><h4>Спорно</h4>${(v.contested || []).length ? `<ul>${v.contested.map((c) => `<li><b>${inline(c.issue)}</b>${(c.positions || []).length ? `<div class="small">${c.positions.map(inline).join(" · ")}</div>` : ""}${c.why_they_differ ? `<div class="muted small">почему: ${inline(c.why_they_differ)}</div>` : ""} ${refs(c.evidence_ids)}</li>`).join("")}</ul>` : '<p class="muted small">Нет.</p>'}</div>`;
-  h += `<div class="kcu-col bad"><h4>Неизвестно</h4>${(v.unknown || []).length ? `<ul>${v.unknown.map((u) => `<li>${inline(u.gap)}${u.reason ? ` <span class="muted small">· ${esc(GAP_WORD[u.reason] || u.reason)}</span>` : ""}${u.how_to_check ? `<div class="muted small">как узнать: ${inline(u.how_to_check)}</div>` : ""}</li>`).join("")}</ul>` : '<p class="muted small">Нет.</p>'}</div></div>`;
+  h += `<div class="kcu"><div class="kcu-col ok"><h4>Известно</h4>${(v.known || []).length ? `<ul>${v.known.map((k) => `<li>${inline(k.statement)} ${refs(k.evidence_ids)}${k.volatility === "changes_fast" ? ' <span class="muted small">(быстро меняется)</span>' : ""}${knownBasis(k, s)}</li>`).join("")}</ul>` : '<p class="muted small">Подтверждённых источниками утверждений нет.</p>'}</div>`;
+  h += `<div class="kcu-col warn"><h4>Спорно</h4>${(v.contested || []).length ? `<ul>${v.contested.map((c) => `<li><b>${inline(c.issue)}</b>${(c.positions || []).length ? `<div class="small">${c.positions.map(inline).join("; ")}</div>` : ""}${c.why_they_differ ? `<div class="muted small">почему: ${inline(c.why_they_differ)}</div>` : ""} ${refs(c.evidence_ids)}</li>`).join("")}</ul>` : '<p class="muted small">Нет.</p>'}</div>`;
+  h += `<div class="kcu-col bad"><h4>Неизвестно</h4>${(v.unknown || []).length ? `<ul>${v.unknown.map((u) => `<li>${inline(u.gap)}${u.reason ? ` <span class="muted small">(${esc(GAP_WORD[u.reason] || u.reason)})</span>` : ""}${u.how_to_check ? `<div class="muted small">как узнать: ${inline(u.how_to_check)}</div>` : ""}</li>`).join("")}</ul>` : '<p class="muted small">Нет.</p>'}</div></div>`;
   const subq = s.subq || [];
   if (subq.length) {
     const audit = Object.fromEntries((v.coverage_audit || []).map((c) => [c.subquestion_id, c]));
@@ -2173,7 +2307,7 @@ function renderResearch(s) {
     h += `<h4>Подвопросы</h4><ul class="subq">${subq.map((q, i) => {
       const id = `Q${i + 1}`, a = audit[id] || {}, sec = (s.sections || {})[id] || {};
       const lead = bb[id] || sec.leader;
-      return `<li><span class="rq">${id}</span> ${esc(q)} <span class="muted small">· ${esc(COVER_WORD[a.status] || a.status || "—")}${lead ? ` · каркас — вариант ${esc(lead)}` : ""}</span></li>`;
+      return `<li><span class="rq">${id}</span> ${esc(q)} <span class="muted small">${esc(COVER_WORD[a.status] || a.status || "")}${lead ? `${a.status ? ", " : ""}каркас из варианта ${esc(lead)}` : ""}</span></li>`;
     }).join("")}</ul>`;
   }
   h += entityCoverage(s);
@@ -2189,16 +2323,16 @@ function renderResearch(s) {
         const oc = s.ledger.objects;
         const una = (oc.unanswered || []).length;
         return `<p class="small check-sum ${oc.missing && oc.missing.length ? "warn-text" : ""}">Объектов задания <b>${oc.total}</b>: проверены по источникам <b>${oc.checked}</b> из ${oc.total}, подтверждены <b>${oc.confirmed || 0}</b> из ${oc.total}`
-          + (oc.missing && oc.missing.length ? ` · не проверены: ${esc(oc.missing.slice(0, 15).join(", "))}${oc.missing.length > 15 ? " …" : ""}${una ? ` (по ${una} поиск не ответил)` : ""}` : "") + `</p>`;
+          + (oc.missing && oc.missing.length ? `. Не проверены: ${esc(oc.missing.slice(0, 15).join(", "))}${oc.missing.length > 15 ? " …" : ""}${una ? ` (по ${una} поиск не ответил)` : ""}` : "") + `</p>`;
       })() : "")
       + (s.ledger && s.ledger.conflict_scope && s.ledger.conflict_scope.claims && (s.ledger.conflict_scope.left || s.ledger.conflict_scope.failed)
         ? `<p class="small check-sum warn-text">На противоречия между частями сравнено <b>${s.ledger.conflict_scope.compared || 0}</b> из ${s.ledger.conflict_scope.claims} утверждений</p>` : "")
-      + (lk ? `<p class="small muted check-sum">Ссылок открылось <b>${lk.ok || 0}</b> из ${all} · цитат найдено на самих страницах <b>${lk.quotes_found || 0}</b> из ${lk.quotes_checked || 0}`
-        + `${lk.rescued ? ` · засчитано по найденной цитате: ${lk.rescued}` : ""}${lk.dropped ? ` · снято — цитаты на странице нет: ${lk.dropped}` : ""}${lk.pdf ? ` · PDF прочитано: ${lk.pdf}` : ""}</p>` : "")
+      + (lk ? `<p class="small muted check-sum">Ссылок открылось <b>${lk.ok || 0}</b> из ${all}, цитат найдено на самих страницах <b>${lk.quotes_found || 0}</b> из ${lk.quotes_checked || 0}`
+        + `${lk.rescued ? `, засчитано по найденной цитате: ${lk.rescued}` : ""}${lk.dropped ? `, снято (цитаты на странице нет): ${lk.dropped}` : ""}${lk.pdf ? `, PDF прочитано: ${lk.pdf}` : ""}</p>` : "")
       + `<ul class="claims">${claims.map((c) => {
       const [k, t] = CLAIM_BADGE[c.status] || CLAIM_BADGE.not_checked;
-      return `<li><span class="badge ${k}">${t}</span> <span class="lbl">${esc(c.id)}</span> ${inline(c.text)} ${refs(c.evidence)}${c.quote_found ? ' <span class="badge ok" title="Дословная фраза, которую привёл поиск, найдена на странице источника">цитата найдена на странице</span>' : ""}${(c.notes || []).length ? `<div class="muted small">${c.notes.map(inline).join(" · ")}</div>` : ""}</li>`;
-    }).join("")}</ul><ol class="srcs">${Object.values(ev).map((e) => `<li><b>${esc(e.id)}</b> <a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title || e.url)}</a> <span class="muted small">${esc([e.publisher, e.date].filter(Boolean).join(", "))}${e.search_returned === false ? " · нет в результатах поиска" : ""}</span>${LINK_BADGE[e.link] || ""}</li>`).join("")}</ol></details>`;
+      return `<li><span class="badge ${k}">${t}</span> <span class="rq">${esc(c.id)}</span> ${inline(c.text)} ${refs(c.evidence)}${c.quote_found ? ' <span class="badge ok" title="Дословная фраза, которую привёл поиск, найдена на странице источника">цитата найдена на странице</span>' : ""}${(c.notes || []).length ? `<div class="muted small">${c.notes.map(inline).join("; ")}</div>` : ""}</li>`;
+    }).join("")}</ul><ol class="srcs">${Object.values(ev).map((e) => `<li><b>${esc(e.id)}</b> <a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title || e.url)}</a> <span class="muted small">${esc([e.publisher, e.date].filter(Boolean).join(", "))}${e.search_returned === false ? ", нет в результатах поиска" : ""}</span>${LINK_BADGE[e.link] || ""}</li>`).join("")}</ol></details>`;
   }
   box.innerHTML = h;
 }
@@ -2224,7 +2358,7 @@ function renderFraming(s) {
   $("fLenses").innerHTML = lenses.map((l) => {
     const m = l.match(/^(.{2,60}?)\s*(?::|—| - )\s*(.+)$/s);  // «рынок и данные: цифры, цены…» → заголовок и пояснение
     const authors = who(l);
-    return `<li>${authors.length ? `<div class="lens-who">${authors.map(esc).join(", ")}</div>` : ""}<div class="lens-head"><b>${esc(m ? m[1] : l)}</b></div>`
+    return `<li>${authors.length ? `<div class="lens-who">${authors.map((a) => whoHtml(a)).join("")}</div>` : ""}<div class="lens-head"><b>${esc(m ? m[1] : l)}</b></div>`
       + (m ? `<div class="lens-text">${esc(m[2])}</div>` : "") + "</li>";
   }).join("");
   $("fReqRow").hidden = !reqs.length;
@@ -2240,11 +2374,12 @@ function renderFraming(s) {
       const hint = (x.quotes || [])[0] ? `«${x.quotes[0]}»` : (x.notes || [])[0] || "";
       return `<span class="badge ${k}" title="${esc(hint)}">${esc(l)}: ${t}</span>`;
     }).join(" ");
-    return `<li><span class="rq">${id}</span><span>${esc(r)}${tag ? ` <span class="muted small">· ${tag}</span>` : ""}`
+    return `<li><span class="rq">${id}</span><span>${esc(r)}${tag ? ` <span class="muted small">(${tag})</span>` : ""}`
       + `${marks ? `<div class="small" style="margin-top:.2rem">${marks}</div>` : ""}</span></li>`;
   }).join("");
-  // пока идёт заседание — сразу под вопросом; когда есть решение — ниже решения и обоснования
-  const after = s.verdict ? $("whySec") : document.querySelector("#session .s-head");
+  capList($("fReqs"), s, 8);
+  // пока идёт заседание — сразу после хода; когда есть решение — в «Почему», после голосования
+  const after = s.verdict ? $("tallySec") : $("selLiveSec");
   if (after.nextElementSibling !== $("frameSec")) after.after($("frameSec"));
 }
 
@@ -2291,15 +2426,17 @@ const STALL_SEC = 40;
 
 function phaseText(c) {
   let t = PHASE_TEXT[c.phase] || c.phase;
-  if (c.phase === "thinking") t = c.rchars ? `рассуждает · ≈${approxTokens(c.rchars)} ток.` : "думает над ответом…";
-  if (c.phase === "writing") t = `пишет ответ · ≈${approxTokens(c.chars)} ток.`;
+  if (c.phase === "thinking") t = c.rchars ? `рассуждает, уже ≈${approxTokens(c.rchars)} токенов` : "думает над ответом";
+  if (c.phase === "writing") t = `пишет ответ, уже ≈${approxTokens(c.chars)} токенов`;
   if (c.phase === "sent" && c.attempt > 1) t += ` (попытка ${c.attempt})`;
-  if (c.phase === "retry") t = `повтор: ${c.detail || "временная ошибка"}`;
+  if (c.phase === "retry") t = `повторит запрос: ${c.detail || "временная ошибка"}`;
   if (c.phase === "queued" && c.detail) t = `ждёт: ${c.detail}`;
-  if (c.phase === "done") t = `готово${c.cost != null ? ` · ${money(c.cost)}` : ""}${c.provider ? ` · ${c.provider}` : ""}`;
+  if (c.phase === "done") t = `готово${c.cost != null ? `, ${money(c.cost)}` : ""}${c.provider ? `, через ${c.provider}` : ""}`;
   if (c.phase === "failed") t = `сбой: ${c.detail || ""}`;
   return t;
 }
+const SEAT_WORD = { queued: "ждёт", sent: "думает", thinking: "думает", writing: "пишет", checking: "проверка", retry: "повтор", done: "готово", failed: "сбой" };
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 
 function readyCount(s) {
   const names = Object.keys(s.work);
@@ -2313,7 +2450,7 @@ function stageResult(s, key) {
   if (s.mode === "research") {
     const q = (s.subq || []).length, l = (s.lenses || []).length, v = s.verdict || {};
     if (key === "framing" && q) return `${q} ${plural(q, "подвопрос", "подвопроса", "подвопросов")}${l ? `, ${l} ${plural(l, "угол", "угла", "углов")} зрения` : ""}`;
-    if (key === "verdict" && s.verdict) return `известно ${(v.known || []).length} · спорно ${(v.contested || []).length} · неизвестно ${(v.unknown || []).length}`;
+    if (key === "verdict" && s.verdict) return `известно ${(v.known || []).length}, спорно ${(v.contested || []).length}, неизвестно ${(v.unknown || []).length}`;
   }
   if (key === "framing") return s.criteria.length ? `${s.criteria.length} ${plural(s.criteria.length, "критерий", "критерия", "критериев")}${(s.requirements || []).length ? `, ${s.requirements.length} обязательных ${plural(s.requirements.length, "требование", "требования", "требований")}` : ""}` : "готово";
   if (key === "proposal") return n ? `${n} ${plural(n, "вариант", "варианта", "вариантов")}: ${Object.keys(s.proposals).sort().join(", ")}` : "готово";
@@ -2325,7 +2462,7 @@ function stageResult(s, key) {
     if (!Object.keys(s.facts || {}).length) return "не состоялась";
     return miss.length ? `проверено, кроме ${miss.join(", ")}` : "проверено";
   }
-  if (key === "verdict") return s.verdict ? (s.verdict.acceptable === false ? "ни один вариант не подходит" : `выбран вариант ${s.verdict.winner}`) : "готово";
+  if (key === "verdict") return s.verdict ? (s.verdict.acceptable === false ? "ни один вариант не подходит" : s.verdict.winner ? `выбран вариант ${s.verdict.winner}` : "готово") : "готово";
   return "готово";
 }
 
@@ -2334,81 +2471,129 @@ const CALL_STAGE = { frame: "framing", conclusion: "verdict", angles: "discover"
   sources: "fill", screen_confirm: "screen", sites: "screen", expert: "screen" };
 const sameStage = (call, stage) => !!call && (call.stage === stage || CALL_STAGE[call.stage] === stage);
 
+// «Подробно по моделям»: что каждая делает на текущем этапе
 function workerRows(s, now) {
-  const rows = [];
-  for (const name of Object.keys(s.work)) {
+  return Object.keys(s.work).map((name) => {
     const c = s.calls[name];
+    const sp = typeof selMemberProgress === "function" ? selMemberProgress(s, name) : "";
+    const who = whoHtml(name, memberName(s, name));
     if (!sameStage(c, s.stage)) {
-      const why = s.budgetWarn && !s.done ? "ждёт: бюджет почти исчерпан — запросы идут по два" : "ожидает запуска";
-      const sp = typeof selMemberProgress === "function" ? selMemberProgress(s, name) : "";
-      rows.push(`<li class="w idle"><span class="dot"></span><b>${esc(memberName(s, name))}</b><span class="w-phase">${sp ? esc(sp) : why}</span><span class="w-time"></span></li>`);
-      continue;
+      const why = s.budgetWarn && !s.done ? "ждёт: бюджет почти исчерпан, запросы идут по два" : "ещё не начала";
+      return `<li class="w idle"><b>${who}</b><span class="w-phase">${sp ? esc(sp) : why}</span><span class="w-time"></span></li>`;
     }
     const active = PHASE_ACTIVE.has(c.phase);
     const secs = active ? (now - c.since) / 1000 : (c.final || 0);
-    const cls = ["w", active ? "active" : "", c.phase].join(" ");
-    const sp = typeof selMemberProgress === "function" ? selMemberProgress(s, name) : "";
-    rows.push(`<li class="${cls}"><span class="dot"></span><b>${esc(memberName(s, name))}</b><span class="w-phase">${esc(phaseText(c))}${sp ? `<span class="w-prog">${esc(sp)}</span>` : ""}</span><span class="w-time" title="время этого обращения">${fmtSec(secs)}</span></li>`);
+    return `<li class="${["w", active ? "active" : "", c.phase].join(" ")}"><b>${who}</b><span class="w-phase">${esc(phaseText(c))}${sp ? `<span class="w-prog">${esc(sp)}</span>` : ""}</span><span class="w-time" title="время этого обращения">${fmtSec(secs)}</span></li>`;
+  });
+}
+
+/* ------------------------------------------------------------ стол заседания: кто сидит, что делает, на каком этапе */
+
+function seatNames(s) {
+  // сидят все участники, а не только занятые сейчас; председатель — первым (во главе стола)
+  const all = [...new Set([...(s.members || []).map((m) => (typeof m === "string" ? m : m.name)), ...Object.keys(s.work)])].filter(Boolean);
+  return all.sort((a, b) => (b === s.chair) - (a === s.chair));
+}
+
+function buildCouncil(s, names) {
+  const box = $("council");
+  const round = names.length <= 8, n = Math.max(names.length, 1);
+  box.classList.toggle("many", !round);
+  box.style.setProperty("--th", `${n <= 4 ? 286 : n <= 6 ? 316 : 352}px`);
+  for (const old of box.querySelectorAll(".seat")) old.remove();
+  names.forEach((name, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+    const sin = Math.sin(a), y = n > 6 ? Math.sign(sin) * Math.abs(sin) ** 1.35 : sin;  // тесный стол: соседи не задевают друг друга
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "seat"; b.dataset.seat = name;
+    b.setAttribute("aria-expanded", "false"); b.setAttribute("aria-controls", "seatInfo");
+    b.setAttribute("style", `${seatStyle(name).slice(8, -1)};--x:${Math.cos(a).toFixed(3)};--y:${y.toFixed(3)}`);
+    b.innerHTML = `<b>${esc(memberName(s, name))}</b><small></small>`;
+    box.appendChild(b);
+  });
+}
+
+function seatState(s, name, now) {
+  const c = s.calls[name];
+  if (!sameStage(c, s.stage)) {
+    const judge = name === s.chair && ["proposal", "revision"].includes(s.stage) && s.chairJudge;
+    return ["wait", name === s.chair && !(name in s.work) ? "ведёт" : judge ? "ведёт" : "ждёт"];
   }
-  // председатель без своего варианта: показываем, почему его нет в списке
-  if (["proposal", "revision"].includes(s.stage) && s.chairJudge && s.chair)
-    rows.push(`<li class="w-note"><span class="w-note-ic" aria-hidden="true">⚖️</span><span><b>${esc(s.chair)}</b> — председатель. `
-      + `Своего варианта не предлагает, чтобы не судить самого себя: оценивает варианты остальных и пишет итог.</span></li>`);
-  return rows;
+  const w = SEAT_WORD[c.phase] || c.phase;
+  if (c.phase === "queued") return ["wait", w];
+  if (PHASE_ACTIVE.has(c.phase) && c.phase !== "retry") return ["work", `${w} ${clock((now - c.since) / 1000)}`];
+  return [c.phase, w];
+}
+
+function renderCouncil(s, now) {
+  const names = seatNames(s);
+  const key = `${s.id}|${s.chair}|${names.join("|")}`;
+  const box = $("council");
+  if (box.dataset.key !== key) { box.dataset.key = key; buildCouncil(s, names); }
+  let busyNow = 0;
+  for (const b of box.querySelectorAll(".seat")) {
+    const [cls, word] = seatState(s, b.dataset.seat, now);
+    if (cls === "work") busyNow++;
+    b.className = `seat ${cls}`;
+    const small = b.querySelector("small");
+    if (small.textContent !== word) small.textContent = word;
+    b.setAttribute("aria-expanded", String(s.seatSel === b.dataset.seat));
+  }
+  $("councilHint").textContent = busyNow && !s.seatSel ? "Нажмите на табличку, чтобы прочитать, что модель думает прямо сейчас." : "";
+  renderSeat(s);
 }
 
 function renderActivity(s) {
   const finished = !!(s.done || s.error || s.paused);
   const now = Date.now();
-  $("progressSec").hidden = !!s.done;
+  $("tableSec").hidden = finished;
   $("cancelBtn").hidden = finished || !!s.saving;  // итог уже получен и сохраняется — останавливать нечего
   const plan = stagePlan(s);
   const idx = plan.findIndex(([k]) => k === s.stage);
   const doneN = plan.filter(([k]) => s.doneStages.has(k)).length;
 
-  // строка «что сейчас»
+  // середина стола: этап и сколько готово
   const bar = $("stageBar").parentElement;
-  bar.classList.remove("done", "stopped");
-  if (s.paused) {
-    const at = plan.find(([k]) => !s.doneStages.has(k));
-    $("stageNow").innerHTML = `<b>Приостановлено${at ? ` на этапе «${esc(at[1])}»` : ""}</b> <span class="muted">· пройдено ${doneN} из ${plan.length} · можно продолжить</span>`;
-    bar.classList.remove("indeterminate");
-    bar.classList.add("stopped");
-  } else if (s.error) {
-    const at = plan.find(([k]) => !s.doneStages.has(k));
-    $("stageNow").innerHTML = at ? `<b>Остановлено на этапе «${esc(at[1])}»</b> <span class="muted">· пройдено ${doneN} из ${plan.length}</span>` : "<b>Остановлено</b>";
-    bar.classList.remove("indeterminate");
-    bar.classList.add("stopped");
-  } else if (s.saving) {
-    $("stageNow").innerHTML = `<b>Готовлю отчёты</b> <span class="muted">· PDF, Word и Markdown</span>`;
+  let where = "", name = "", sub = "";
+  if (finished) { /* стола нет — причина и действия выше, этапы ниже */ }
+  else if (s.saving) {
+    where = "Решение готово"; name = "Готовлю отчёты"; sub = "PDF, Word и Markdown";
     bar.classList.add("indeterminate");
-    $("stageBar").style.width = "100%";
   } else if (!s.stage) {
-    $("stageNow").innerHTML = `<b>Заседание запускается…</b> <span class="muted">подключаемся к моделям</span>`;
+    where = "Заседание начинается"; name = "Собираемся"; sub = "подключаемся к моделям";
     bar.classList.add("indeterminate");
   } else {
     const [ready, total] = readyCount(s);
     const stageSec = s.stageStart ? (now - s.stageStart) / 1000 : 0;
     const sp = typeof selProgress === "function" ? selProgress(s, now) : null;
-    const who = sp ? esc(sp.text) : ["framing", "verdict"].includes(s.stage) ? `председатель ${esc(s.chair || "")}` : total ? `готово ${ready} из ${total}` : "";
-    $("stageNow").innerHTML = `<b>Этап ${idx + 1} из ${plan.length}: ${esc((plan[idx] || [])[1] || STAGE_NAME[s.stage] || s.stage)}</b> <span class="muted">· ${who ? `${who} · ` : ""}${fmtSec(stageSec)}</span>`;
-    bar.classList.toggle("indeterminate", false);
+    where = `Этап ${idx + 1} из ${plan.length}`;
+    name = (plan[idx] || [])[1] || STAGE_NAME[s.stage] || s.stage;
+    sub = `${sp ? sp.text : ["framing", "verdict"].includes(s.stage) ? `работает ${s.chair || "председатель"}` : total ? `готово ${ready} из ${total}` : ""}, ${fmtSec(stageSec)}`.replace(/^, /, "");
+    bar.classList.remove("indeterminate");
     const part = sp ? sp.share : total ? ready / total : 0;
     $("stageBar").style.width = `${Math.max(4, Math.round(((doneN + part) / plan.length) * 100))}%`;
   }
+  const put = (id, x) => { if ($(id).textContent !== x) $(id).textContent = x; };
+  put("stageNow", where); put("cName", name); put("cSub", sub);
+  if (!finished) renderCouncil(s, now); else stopThoughts();
 
-  // этапы по порядку; у текущего — строки моделей
-  const rows = !finished && s.stage && !s.saving ? workerRows(s, now) : [];
-  $("timeline").innerHTML = plan.map(([key, name], i) => {
-    const done = s.doneStages.has(key) && s.stage !== key;
+  // этапы по порядку; пауза после перезапуска: событий нет, пройденное — по сохранённым ответам
+  const seen = s.paused && !s.doneStages.size ? (s.paused.stages || []) : [];
+  const stopAt = plan.reduce((m, [k], i) => (seen.some((x) => x === k || CALL_STAGE[x] === k) ? i : m), -1);
+  $("timeline").innerHTML = plan.map(([key, title], i) => {
+    const done = i < stopAt || (s.doneStages.has(key) && (s.stage !== key || !!s.done));
+    const halt = i === stopAt;
     const active = s.stage === key && !finished;
-    const cls = done ? "done" : active ? "active" : "";
+    const cls = done ? "done" : active || halt ? "active" : "";
     const num = done ? '<svg class="ic"><use href="#i-check"/></svg>' : String(i + 1);
     const round = active && (String(s.stageTitle[key] || "").match(/раунд (\d+)\/(\d+)/) || []);
-    const sub = done ? stageResult(s, key) : active ? `${round[2] > 1 ? `раунд ${round[1]} из ${round[2]} — ` : ""}${stageHint(s, key)}` : "";
-    return `<li class="${cls}"${active ? ' aria-current="step"' : ""}><span class="num">${num}</span><div><div class="st-name">${esc(name)}</div>`
-      + `${sub ? `<div class="st-sub">${esc(sub)}</div>` : ""}${active && rows.length ? `<ul class="workers">${rows.join("")}</ul>` : ""}</div></li>`;
+    const text = halt ? "остановились здесь" : done ? stageResult(s, key) : active ? `${round[2] > 1 ? `раунд ${round[1]} из ${round[2]}: ` : ""}${stageHint(s, key)}` : "";
+    return `<li class="${cls}"${active ? ' aria-current="step"' : ""}><span class="num">${num}</span><div><div class="st-name">${esc(title)}</div>`
+      + `${text && text !== "готово" ? `<div class="st-sub">${esc(text.replace(/^./, (c) => c.toUpperCase()))}</div>` : ""}</div></li>`;
   }).join("");
+  const rows = !finished && s.stage && !s.saving ? workerRows(s, now) : [];
+  $("workersBox").hidden = !rows.length;
+  if ($("workersBox").open) $("workers").innerHTML = rows.join("");
 
   // OpenRouter держит баланс под идущие запросы: заседание не зависло — ждёт и повторяет само
   const held = finished ? [] : Object.entries(s.calls).filter(([, c]) => c.phase === "retry" && /зарезервировал баланс/.test(c.detail || "")
@@ -2425,7 +2610,6 @@ function renderActivity(s) {
   const slow = finished ? [] : Object.entries(s.calls).filter(([n, c]) => sameStage(c, s.stage) && ["sent", "thinking"].includes(c.phase)
     && (now - c.since) / 1000 > STALL_SEC && s.work[n] === "work").map(([n]) => n);
   const connOk = now - s.lastMsg < 25000;
-  $("activity").hidden = !slow.length;
   $("stallHint").hidden = !slow.length || !connOk;
   if (slow.length) {
     $("stallHint").textContent = `${slow.join(", ")} ${slow.length > 1 ? "думают" : "думает"} дольше ${STALL_SEC} с. `
@@ -2438,20 +2622,20 @@ function renderActivity(s) {
   else {
     const age = Math.round((now - s.lastMsg) / 1000);
     conn.classList.toggle("bad", !connOk);
-    conn.textContent = connOk ? "связь есть" : `нет связи ${age} с — переподключаюсь…`;
+    conn.textContent = connOk ? "связь есть" : `нет связи ${age} с, переподключаюсь…`;
   }
 
-  renderThoughts(s);
   renderRetry(s, finished);
 
   // журнал (новые сверху)
-  $("logCount").textContent = `${s.log.length} ${plural(s.log.length, "событие", "события", "событий")}${s.done ? ` · ${fmtSec(s.done.duration_s ?? 0)} · ${money(s.cost)}` : ""} ·`;
+  $("logCount").textContent = `${s.log.length} ${plural(s.log.length, "событие", "события", "событий")}${finished ? "" : ","}`;
   if ($("logSec").open && $("log").dataset.n !== String(s.log.length)) {
     $("log").dataset.n = String(s.log.length);
     $("log").innerHTML = s.log.slice().reverse().map((e) =>
       `<li class="${e.kind}"><time>${e.t.toLocaleTimeString("ru-RU")}</time>${esc(e.text)}</li>`).join("");
   }
 }
+$("workersBox").addEventListener("toggle", () => { if (current) renderActivity(current); });
 $("logSec").addEventListener("toggle", () => { if ($("logSec").open && current) { $("log").dataset.n = ""; renderActivity(current); } });
 
 /* ------------------------------------------------------------ повторить не ответивших */
@@ -2490,58 +2674,50 @@ $("retryBtn").addEventListener("click", async () => {
 /* ------------------------------------------------------------ мысли моделей — вживую (не сохраняются) */
 
 let thoughtTimer = null;
-function thinkingNow(s) {
-  // кто сейчас в работе на текущем этапе: отправлен запрос, думает, пишет
-  return Object.entries(s.calls || {}).filter(([, c]) => sameStage(c, s.stage) && ["sent", "thinking", "writing", "checking"].includes(c.phase))
-    .map(([n]) => n);
+// панель под столом: кого выбрали, что делает, черновик рассуждений (не сохраняется)
+function renderSeat(s) {
+  const name = s.seatSel;
+  $("seatInfo").hidden = !name;
+  if (!name) { stopThoughts(); return; }
+  const c = s.calls[name];
+  const label = memberName(s, name), model = c && c.model ? c.model : "";
+  if ($("seatName").textContent !== label) $("seatName").textContent = label;
+  const text = sameStage(c, s.stage) ? phaseText(c) : name === s.chair ? "Председатель: ставит задачу и пишет итог, а пока ждёт остальных" : "Ждёт своей очереди на этом этапе";
+  $("seatPhase").textContent = `${text.replace(/^./, (x) => x.toUpperCase())}${model ? ` (${model.split("/").pop()})` : ""}`;
+  if (!thoughtTimer) { pollThoughts(); thoughtTimer = setInterval(pollThoughts, 1500); }
 }
-function renderThoughts(s) {
-  const box = $("thoughtsBox");
-  const finished = !!(s.done || s.error || s.paused);
-  const who = finished ? [] : thinkingNow(s);
-  box.hidden = finished || (!who.length && !box.open);
-  if (box.hidden) { stopThoughts(); return; }
-  if (!who.includes(s.thoughtSel)) s.thoughtSel = who[0] || s.thoughtSel || "";
-  const key = who.join("|") + "#" + s.thoughtSel;
-  if ($("thoughtChips").dataset.key !== key) {
-    $("thoughtChips").dataset.key = key;
-    $("thoughtChips").innerHTML = who.length ? who.map((n) => `<button type="button" class="chip-tg${n === s.thoughtSel ? " on" : ""}" data-thought="${esc(n)}" aria-pressed="${n === s.thoughtSel}">${esc(memberName(s, n))}</button>`).join("")
-      : `<span class="muted small">Сейчас никто не думает — следующий этап начнётся сам.</span>`;
-  }
-  if (box.open && !thoughtTimer) { pollThoughts(); thoughtTimer = setInterval(pollThoughts, 1500); }
-  if (!box.open) stopThoughts();
+function pickSeat(name) {
+  const s = current;
+  if (!s) return;
+  s.seatSel = s.seatSel === name ? null : name;
+  $("thoughtText").textContent = "";
+  stopThoughts();
+  renderCouncil(s, Date.now());
 }
 function stopThoughts() { if (thoughtTimer) { clearInterval(thoughtTimer); thoughtTimer = null; } }
 async function pollThoughts() {
   const s = current;
-  if (!s || view !== "session" || !$("thoughtsBox").open) { stopThoughts(); return; }
-  const sel = s.thoughtSel;
+  if (!s || view !== "session" || !s.seatSel) { stopThoughts(); return; }
+  const sel = s.seatSel;
   let d;
   try { d = await api(`/api/sessions/${encodeURIComponent(s.id)}/thoughts?member=${encodeURIComponent(sel || "")}`); } catch { return; }
-  if (current !== s || s.thoughtSel !== sel) return;
+  if (current !== s || s.seatSel !== sel) return;
   const pre = $("thoughtText");
   const t = (d.items || {})[sel];
   const c = (s.calls || {})[sel] || {};
   let text;
-  if (!d.running) text = "Заседание не идёт — рассуждения показываются только вживую.";
-  else if (!sel) text = "Сейчас никто не думает.";
+  if (!d.running) text = "Заседание не идёт: рассуждения показываются только вживую.";
+  else if (!sameStage(c, s.stage) || ["queued", "done", "failed"].includes(c.phase)) text = "Сейчас не думает. Рассуждения появятся здесь, когда модель получит следующий запрос.";
   else if (t && t.text) text = (t.chars > t.text.length ? "…" : "") + t.text;
-  else if (t && t.hidden) text = `${sel} не показывает свои рассуждения — провайдер их скрывает. Видно только объём: ≈${approxTokens(c.rchars || 0)} ток.`;
+  else if (t && t.hidden) text = `${sel} не показывает свои рассуждения: провайдер их скрывает. Видно только объём, ≈${approxTokens(c.rchars || 0)} токенов.`;
   else if (c.phase === "writing") text = `${sel} уже пишет ответ${c.rchars ? "" : " — рассуждений модель не прислала"}.`;
-  else if (c.rchars) text = `${sel} рассуждает (≈${approxTokens(c.rchars)} ток.), но текст рассуждения провайдер не отдаёт.`;
-  else text = `${sel} ещё ничего не прислал(а). Некоторые модели (часто GPT и Grok) рассуждения не показывают — тогда здесь будет пусто до ответа.`;
+  else if (c.rchars) text = `${sel} рассуждает (≈${approxTokens(c.rchars)} токенов), но текст рассуждения провайдер не отдаёт.`;
+  else text = "Пока ничего не прислала. Некоторые модели (часто GPT и Grok) рассуждения не показывают — тогда здесь пусто до самого ответа.";
   const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;  // читает сверху — не дёргаем прокрутку
   if (pre.textContent !== text) { pre.textContent = text; if (atEnd) pre.scrollTop = pre.scrollHeight; }
 }
-$("thoughtsBox").addEventListener("toggle", () => { if (current) renderThoughts(current); });
-$("thoughtChips").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-thought]");
-  if (!b || !current) return;
-  current.thoughtSel = b.dataset.thought;
-  $("thoughtText").textContent = "";
-  renderThoughts(current);
-  pollThoughts();
-});
+$("council").addEventListener("click", (e) => { const b = e.target.closest("[data-seat]"); if (b) pickSeat(b.dataset.seat); });
+$("seatClose").addEventListener("click", () => { const n = current && current.seatSel; if (!n) return; pickSeat(n); const b = [...document.querySelectorAll(".seat")].find((x) => x.dataset.seat === n); if (b) b.focus(); });
 
 const IDEA_BADGE = { included: ["ok", "Включена"], rejected: ["bad", "Отклонена"], deferred: ["warn", "Отложена"], not_addressed: ["plain", "Не рассмотрена"] };
 // согласие моделей — не подтверждение фактов: нейтральная метка, основания вывода — отдельной
@@ -2561,59 +2737,69 @@ const AGREE_HINT = {
 // экран решения (этап Г2, council/decision.py): статус итога, что может изменить выбор, допуск вариантов
 const DEC_KIND = { final: "ok", preliminary: "warn", none_fit: "bad", unfinished: "bad", list: "list" };
 const DEC_ROW = { eligible: "ok", pending: "warn", excluded: "bad", open: "plain" };
+const DEC_ICON = { ok: "check", warn: "warn", bad: "x", list: "check" };
 function renderDecision(s) {
-  const box = $("vDecision");
-  const stamp = $("vStamp");
+  const box = $("vDecision"), stamp = $("vStamp"), more = $("vMoreBox");
   const d = s.decision && s.decision.status ? s.decision : null;
-  box.hidden = !d;
-  stamp.hidden = !d;
-  if (!d) { box.innerHTML = ""; stamp.textContent = ""; return null; }
-  // статус итога — «печатью» над заголовком; в поле ниже — причины и что может изменить выбор
-  stamp.className = `stamp ${DEC_KIND[d.status] || "warn"}`;
-  stamp.textContent = d.title;
+  for (const el of [box, stamp, more]) el.hidden = !d;
+  if (!d) { box.innerHTML = stamp.textContent = more.innerHTML = ""; return null; }
+  // статус — строкой над заголовком; под ним — причины; допуск и «что может изменить» — в разделе «Почему»
+  const kind = DEC_KIND[d.status] || "warn";
+  stamp.className = `v-status ${kind}`;
+  stamp.innerHTML = `${icon(DEC_ICON[kind] || "warn")}${esc(d.title)}`;
   const e = d.evidence || {};
   const ev = [];
   if (d.kind === "council") {
     if (e.voters) ev.push(`голосовали ${e.voters}${e.expected > e.voters ? ` из ${e.expected}` : ""} ${plural(e.expected > e.voters ? e.expected : e.voters, "судья", "судьи", "судей")}`
       + (e.models && e.models !== e.voters ? ` (${e.models} ${plural(e.models, "модель", "модели", "моделей")})` : ""));
     const pr = e.pair, [a, b] = e.pair_labels || [];
-    if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}: ${pr.a}–${pr.b}`
+    if (pr && a && b) ev.push(pr.n ? `${a} и ${b} напрямую сравнили ${pr.n} ${plural(pr.n, "судья", "судьи", "судей")}, счёт ${pr.a}:${pr.b}`
       : `${a} и ${b} напрямую никто не сравнил`);
-  } else if (d.kind === "dossier" || d.kind === "creative") { if (d.head) ev.push(d.head.toLowerCase()); }
-  else if (e.objects) ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
-  if (d.scope) ev.push(d.scope);
+  } else if (d.kind === "creative") { if (d.head) ev.push(d.head.toLowerCase().replace(/ · /g, ", ")); }  // «Отбор»: те же числа уже под заголовком
+  else if (e.objects && d.kind !== "dossier") ev.push(`в ранге ${e.objects} ${plural(e.objects, "объект", "объекта", "объектов")}`);
+  if (d.scope && d.kind !== "dossier") ev.push(d.scope);
   const cov = (d.coverage || {}).lines || [];
-  const rows = d.rows || [];
+  const rows = d.rows || [], reasons = d.reasons || [], changes = d.changes || [];
   // счёт допуска — по всем строкам (на карточке «Отбора» — только первые), как в Excel и отчёте (этап Ж)
   const cnt = (k) => d.counts ? (d.counts[k] || 0) : rows.filter((r) => r.status === k).length;
   const sum = d.conditions
-    ? [`допущено ${cnt("eligible")}`, cnt("pending") ? `на уточнении ${cnt("pending")}` : "", cnt("excluded") ? `исключено ${cnt("excluded")}` : ""].filter(Boolean).join(" · ")
-    : "обязательных условий нет — допущены все";
-  const changes = d.changes || [];
+    ? [`допущено ${cnt("eligible")}`, cnt("pending") ? `на уточнении ${cnt("pending")}` : "", cnt("excluded") ? `исключено ${cnt("excluded")}` : ""].filter(Boolean).join(", ")
+    : "обязательных условий нет, допущены все";
   const name = (r) => d.kind === "council" ? `${r.label}${r.title ? ` «${r.title}»` : ""}` : (r.title || r.label);
-  box.className = `dscr stamped ${DEC_KIND[d.status] || "warn"}`;
-  box.innerHTML = `<div class="dscr-label">${esc(d.title)}</div>`
-    + ((d.reasons || []).length ? `<ul>${d.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
-    + (ev.length ? `<div class="dscr-ev muted small">${esc(ev.join(" · ").replace(/^./, (c) => c.toUpperCase()))}</div>` : "")
-    + (cov.length ? `<div class="dscr-cov"><b>Охват:</b> ${esc(cov.join(" "))}</div>` : "")
-    // «что может изменить выбор» — свёрнуто: причины статуса видны сразу, а текст итога не уезжает на второй экран
-    + `<details class="dscr-rows dscr-more"><summary>${esc(d.changes_title || (d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"))}`
-    + ` <span class="muted small">· ${changes.length ? changes.length : "ничего существенного"}</span></summary>`
-    + (changes.length ? `<ul>${changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>`
-      : `<div class="muted small">${d.status === "final" ? "Ничего существенного: условия у решения подтверждены, голоса его различают."
-        : d.status === "list" ? esc(d.quiet || "Ничего существенного: направления поиска выполнены, все найденные получили досье.") : "—"}</div>`)
-    + `</details>`
-    + ((d.ideas || []).length ? `<details class="dscr-rows"><summary>Все идеи совета <span class="muted small">· ${d.ideas.length}</span></summary><ol>`
-      + d.ideas.map((u) => `<li><b>${esc(u.text)}</b>${u.bold ? ` <span class="badge warn">смело</span>` : ""}`
-        + `<div class="why">${esc([u.direction, `${(u.labels || []).length > 1 ? "варианты" : "вариант"} ${(u.labels || []).join(", ")}`].filter(Boolean).join(" · "))}</div></li>`).join("")
-      + `</ol></details>` : "")
-    + (rows.length ? `<details class="dscr-rows"><summary>Допуск вариантов <span class="muted small">· ${esc(sum)}</span></summary><ol>`
-      + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
-        + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">— решение</span>` : ""}`
-        + ((r.issues || []).length ? `<div class="why">${r.issues.map(esc).join("<br>")}</div>` : "") + `</li>`).join("")
-      + `</ol>${d.more ? `<p class="muted small">…ещё ${d.more} — в таблице ранга и в Excel.</p>` : ""}</details>` : "");
+  const long = reasons.length > 3 || reasons.some((x) => x.length > 230);
+  box.className = `dscr ${kind}`;
+  const html = (reasons.length ? `<div class="reasons${long && !s.reasonsOpen ? " clamp" : ""}"><ul>${reasons.map((x) => `<li>${inline(x)}</li>`).join("")}</ul></div>` : "")
+    + (long ? `<button type="button" class="link small" data-reasons aria-expanded="${!!s.reasonsOpen}">${s.reasonsOpen ? "Свернуть" : "Показать полностью"}</button>` : "")
+    + (ev.length ? `<div class="dscr-ev">${esc(ev.join("; ").replace(/^./, (c) => c.toUpperCase()))}.</div>` : "")
+    + (cov.length ? `<div class="dscr-cov"><b>Охват.</b> ${inline(cov.join(" "))}</div>` : "");
+  box.hidden = !html;
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+  // открытые блоки не закрываем при перерисовке
+  const parts = [d.status, changes.length, rows.length].join("|") + s.id;
+  if (more.dataset.key !== parts) {
+    more.dataset.key = parts;
+    const chev = '<svg class="ic chev" aria-hidden="true"><use href="#i-down"/></svg>';
+    more.innerHTML = `<details class="dscr-rows"${changes.length ? " open" : ""}><summary><span>${esc(d.changes_title || (d.kind === "dossier" ? "Что может изменить список" : "Что может изменить выбор"))}`
+      + `${changes.length ? "" : "<small>ничего существенного</small>"}</span>${chev}</summary>`
+      + (changes.length ? `<ul>${changes.map((c) => `<li>${inline(c.text)}</li>`).join("")}</ul>`
+        : `<p class="muted small">${d.status === "final" ? "Условия у решения подтверждены, голоса его различают."
+          : d.status === "list" ? esc(d.quiet || "Направления поиска выполнены, все найденные получили досье.") : "Данных для такого вывода нет."}</p>`)
+      + `</details>`
+      + (rows.length ? `<details class="dscr-rows"><summary><span>Кто прошёл по обязательным условиям<small>${esc(sum)}</small></span>${chev}</summary><ol>`
+        + rows.map((r) => `<li><span class="badge ${DEC_ROW[r.status] || "plain"}">${esc(r.status_ru)}</span> `
+          + `<b>${esc(r.place != null ? `${r.place}. ` : "")}${esc(name(r))}</b>${r.winner ? ` <span class="win">решение</span>` : ""}`
+          + ((r.issues || []).length ? `<div class="why">${r.issues.map(inline).join("<br>")}</div>` : "") + `</li>`).join("")
+        + `</ol>${d.more ? `<p class="muted small">Ещё ${d.more} — в таблице ранга и в Excel.</p>` : ""}</details>` : "")
+      + ((d.ideas || []).length ? `<details class="dscr-rows"><summary><span>Все идеи совета<small>${d.ideas.length} ${plural(d.ideas.length, "идея", "идеи", "идей")} из всех вариантов</small></span>${chev}</summary><ol>${d.ideas.map((u) => `<li><b>${esc(u.text)}</b>${u.bold ? ` <span class="badge warn">смело</span>` : ""}`
+      + `<div class="muted small">${esc([u.direction, `${(u.labels || []).length > 1 ? "варианты" : "вариант"} ${(u.labels || []).join(", ")}`].filter(Boolean).join(", "))}</div></li>`).join("")}</ol></details>` : "");
+  }
   return d;
 }
+$("vDecision").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-reasons]") || !current) return;
+  current.reasonsOpen = !current.reasonsOpen;
+  renderDecision(current);
+});
 
 function renderVerdict(s) {
   const v = s.verdict;
@@ -2625,23 +2811,25 @@ function renderVerdict(s) {
     : s.mode === "selection" ? "Итог отбора"
     : (p && p.title ? p.title : `Вариант ${v.winner}`);
   const row = s.tally && s.tally.find((r) => r.label === v.winner);
-  const firsts = row && row.ballots ? `${row.first_places} из ${row.ballots} ${plural(row.ballots, "голоса", "голосов", "голосов")} за первое место` : "";
+  const firsts = row && row.ballots ? `за первое место ${row.first_places} ${plural(row.first_places, "голос", "голоса", "голосов")} из ${row.ballots}` : "";
+  const longTitle = () => $("vTitle").classList.toggle("long", $("vTitle").textContent.length > 70);
   if (s.mode === "selection" && s.selMethod === "dossier") {
     const g = (s.selDossiers || {}).groups || {};
-    $("vSub").textContent = `подходят ${g.fit || 0} · под вопросом ${g.maybe || 0} · не подходят ${g.unfit || 0}`;
+    $("vSub").textContent = `Подходят ${g.fit || 0}, под вопросом ${g.maybe || 0}, не подходят ${g.unfit || 0}`;
   } else if (s.mode === "selection") {
     const r = s.selRank || {};
-    $("vSub").textContent = [v.winner ? `первым в ранге — ${v.winner}` : "", r.stats ? `подтверждено цитатой ${(r.stats.document || 0) + (r.stats.official || 0) + (r.stats.secondary || 0)} из ${r.stats.total} ячеек` : ""].filter(Boolean).join(" · ");
+    $("vSub").textContent = [v.winner ? `первым в ранге — ${v.winner}` : "", r.stats ? `подтверждено цитатой ${(r.stats.document || 0) + (r.stats.official || 0) + (r.stats.secondary || 0)} из ${r.stats.total} ячеек` : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase());
   } else if (s.mode === "research") {
     const L = s.ledger && s.ledger.claims ? s.ledger.claims.length : 0;
-    $("vSub").textContent = [`ответ по ${(s.subq || []).length || "—"} подвопросам`, L ? "" : "поиск по источникам не проводился"].filter(Boolean).join(" · ");
+    $("vSub").textContent = [`Ответ по ${(s.subq || []).length || "—"} ${plural((s.subq || []).length, "подвопросу", "подвопросам", "подвопросам")}`, L ? "" : "поиск по источникам не проводился"].filter(Boolean).join(", ");
     $("vSub").title = `общий каркас итога — вариант ${v.winner}`;
   } else if (s.mode === "creative") {
-    $("vSub").textContent = [`из идей всех ${Object.keys(s.proposals || {}).length} вариантов`, `лучший набор — вариант ${v.winner}`, firsts].filter(Boolean).join(" · ");
+    $("vSub").textContent = [`Собран из ${Object.keys(s.proposals || {}).length} вариантов`, `лучший набор идей — вариант ${v.winner}`, firsts].filter(Boolean).join(", ");
   } else if (v.acceptable === false) {
     $("vTitle").textContent = "Ни один вариант не подходит";
-    $("vSub").textContent = [`лидер сравнения — вариант ${v.winner}${p && p.title ? ` «${p.title}»` : ""}, но он не рекомендован`, firsts].filter(Boolean).join(" · ");
-  } else $("vSub").textContent = [`Вариант ${v.winner}`, s.authors[v.winner] != null ? (authorOf(s, v.winner) === "автор скрыт" ? "автор скрыт" : `предложил ${authorOf(s, v.winner)}`) : "ваш вариант", firsts].filter(Boolean).join(" · ");
+    $("vSub").textContent = [`Лидер сравнения — вариант ${v.winner}${p && p.title ? ` «${p.title}»` : ""}, но он не рекомендован`, firsts].filter(Boolean).join("; ");
+  } else $("vSub").innerHTML = `${lblHtml(s, v.winner)}<span>${esc([s.authors[v.winner] != null ? (authorOf(s, v.winner) === "автор скрыт" ? "автор скрыт" : `предложил ${authorOf(s, v.winner)}`) : "ваш вариант", firsts].filter(Boolean).join(", "))}</span>`;
+  $("whyTitle").textContent = v.acceptable === false ? "Почему ни один не подходит" : { research: "Почему такой вывод", selection: "Почему такой список", creative: "Почему эти идеи" }[s.mode] || "Почему выбран этот вариант";
 
   // обязательные условия: вариант с установленным «нет» победить не может — «лидер» — лучший по голосам из подходящих
   const copts = (s.conditions || {}).options || {};
@@ -2679,7 +2867,6 @@ function renderVerdict(s) {
   if (basis) badges.unshift(basis);
   if (s.conditions && s.conditions.enforced === false && (s.conditions.items || []).length)
     badges.push(`<span class="badge warn" title="Нарушения обязательных условий показаны для сведения и на выбор не влияли">Правила по условиям выключены</span>`);
-  if (s.mock) badges.push(`<span class="badge plain">демо-режим</span>`);
   $("vBadges").innerHTML = badges.join("");
 
   const warns = [];
@@ -2687,6 +2874,7 @@ function renderVerdict(s) {
   // экран решения (этап Г2) уже говорит о статусе итога, допуске, ничьей, отступлении и фактах — без повторов
   const dec = renderDecision(s);
   if (dec && (dec.status === "unfinished" || dec.status === "none_fit" || (dec.leader || []).length > 1)) $("vTitle").textContent = dec.head;
+  longTitle();
   if (!dec && deviated) warns.push(`Лидер голосования — вариант ${lead}, но председатель выбрал ${v.winner}.${(v.deviation || v.why) ? ` Причина: ${v.deviation || v.why}` : ""}`);
   if (!dec && unfinished) warns.push(`${chairSay} — ${tie ? "выбор между лидерами не сделан" : `показан лидер голосования ${v.winner} без итогового разбора`}.${String(v.unfinished || "").includes("пригодность") ? " Соответствие обязательным условиям никто не проверил." : ""} Чтобы получить окончательный итог, повторите заседание (можно с другим председателем).`);
   if (!dec && tie) warns.push(`Варианты ${coLead.join(", ")} набрали одинаково — по голосам их не различить${coLead.includes(v.winner) && !unfinished ? `; председатель выбрал ${v.winner}` : ""}.`);
@@ -2700,7 +2888,12 @@ function renderVerdict(s) {
   const selCut = s.mode !== "selection" ? -1 : s.selMethod === "dossier"
     ? String(v.final_answer || "").search(/^#{2,4}\s+(Подходят|Под вопросом|Не подходят) \(/m)
     : String(v.final_answer || "").search(/^#{2,4}\s+Ранг[\s(]/m);
-  $("vAnswer").innerHTML = md(selCut > 0 ? v.final_answer.slice(0, selCut) : v.final_answer);
+  // итог перерисовываем только если он изменился: раскрытые разделы не закрываются сами
+  const answer = selCut > 0 ? v.final_answer.slice(0, selCut) : v.final_answer;
+  if ($("vAnswer").dataset.key !== `${s.id}|${String(answer).length}`) {
+    $("vAnswer").dataset.key = `${s.id}|${String(answer).length}`;
+    $("vAnswer").innerHTML = answerHtml(answer);
+  }
   $("vSelFull").hidden = selCut <= 0;
   $("vSelFull").innerHTML = selCut > 0 ? `<summary><svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>Полный отчёт
       <small>${s.selMethod === "dossier" ? "все группы таблицами, не вошедшие в предел" : "ранг, устойчивость, карточки объектов с источниками и цитатами"}</small></summary><div class="md answer">${md(v.final_answer.slice(selCut))}</div>` : "";
@@ -2714,6 +2907,7 @@ function renderVerdict(s) {
   $("vDissent").innerHTML = (v.dissent || []).map((x) => `<li>${inline(x)}</li>`).join("");
   $("vRisksBox").hidden = !(v.risks || []).length;
   $("vRisks").innerHTML = (v.risks || []).map((x) => `<li>${inline(x)}</li>`).join("");
+  capList($("vRisks"), s, 6);
   const ideas = s.ideas || [];
   $("vIdeasBox").hidden = !ideas.length;
   if (ideas.length) {
@@ -2725,13 +2919,10 @@ function renderVerdict(s) {
       const [k, t] = IDEA_BADGE[i.decision] || IDEA_BADGE.not_addressed;
       const reason = i.reason || (i.decision === "not_addressed" ? "председатель не ответил по этой идее" : "");
       return `<li><span class="badge ${k}">${t}</span> <span class="idea-text">${inline(i.idea)}</span>`
-        + `<div class="muted small">вариант ${esc(i.label || "")}${reason ? ` · ${inline(reason)}` : ""}</div></li>`;
+        + `<div class="muted small">Вариант ${esc(i.label || "")}${reason ? `: ${inline(reason)}` : ""}</div></li>`;
     }).join("");
+    capList($("vIdeas"), s, 6);
   }
-  const nr = (v.risks || []).length, nd = (v.dissent || []).length;
-  $("whySum").textContent = ["обоснование", nr ? `${nr} ${plural(nr, "риск", "риска", "рисков")}` : "", nd ? `${nd} ${plural(nd, "особое мнение", "особых мнения", "особых мнений")}` : "",
-    s.facts && Object.keys(s.facts).length ? "проверка фактов" : "",
-    ideas.length ? `${ideas.length} ${plural(ideas.length, "идея", "идеи", "идей")} из других вариантов` : ""].filter(Boolean).join(" · ");
   if (s.done && $("downloads").dataset.id !== s.id) { $("downloads").dataset.id = s.id; $("downloads").innerHTML = downloadLinks(s.id); }
 }
 
@@ -2739,7 +2930,7 @@ const TIE_NAME = { borda: "балл Борда", pairwise: "попарный с�
 const POSITION_NAME = { kept: "позиция сохранена", improved: "доработан в рамках своего подхода", switched: "подход сменён" };
 const FLAG_NAME = { against: "порядок почти обратный общему мнению",
   leader_last: "ставит на последнее место вариант, который остальные считают лучшим" };
-const FACT_ICON = { confirmed: "✅", refuted: "❌", unclear: "❔", user_doc: "📄" };
+const FACT_BADGE = { confirmed: "ok", refuted: "bad", unclear: "warn", user_doc: "plain" };
 // статус обязательного условия у варианта: [класс значка, коротко, словами]
 var COND_BADGE = { pass: ["ok", "да", "выполнено"], fail: ["bad", "нет", "нарушено"], unknown: ["warn", "?", "неизвестно"],
   conflict: ["warn", "спорно", "спорно"] };
@@ -2749,7 +2940,7 @@ function coverageHtml(s) {
   let out = "";
   const c = s.coverage;
   if (c) {
-    if (c.options < 3) out += `<br>⚠️ Вариантов меньше трёх — голосование почти ничего не решает, по сути выбор делает председатель.`;
+    if (c.options < 3) out += `<br>Вариантов меньше трёх — голосование почти ничего не решает, по сути выбор делает председатель.`;
     else out += `<br>Каждая пара вариантов сравнивалась ${c.min === c.max ? c.min : `от ${c.min} до ${c.max}`} раз${c.min < 2 ? " — мало данных, относитесь к порядку осторожно" : ""}.`;
   }
   const d = Object.entries(s.decisive || {});
@@ -2773,7 +2964,7 @@ function flagsHtml(s) {
   const robust = s.leaderWithout && s.leaderWithout !== leader
     ? `<b>Без них лидер был бы ${esc(s.leaderWithout)}</b> — победа зависит от спорных голосов.`
     : "Без них лидер тот же — результат устойчив.";
-  return `<div class="flags">⚠️ <b>Бюллетени против общего мнения</b> (голоса учтены, это только пометка):`
+  return `<div class="flags"><b>Бюллетени против общего мнения</b> (голоса учтены, это только пометка):`
     + f.map(([n, x]) => `<br>• ${esc(n)} — ${x.flags.map((k) => FLAG_NAME[k] || k).join("; ")}${x.tau != null ? ` (τ = ${x.tau.toFixed(2)})` : ""}`).join("")
     + `<br>${robust}</div>`;
 }
@@ -2783,11 +2974,11 @@ function factsHtml(s) {
   const miss = Object.entries(s.factFailed || {});
   return `<h3>Проверка фактов <span class="muted small">(${esc(s.factModel || "")}, поиск в интернете)</span></h3>`
     + (miss.length ? `<p class="alert warn small">Не удалось проверить ${miss.length > 1 ? "варианты" : "вариант"} ${miss.map(([l]) => esc(l)).join(", ")}: ${esc(miss[0][1])}</p>` : "")
-    + Object.entries(s.facts).map(([label, r]) => `<div class="fact-block"><b>Вариант ${esc(label)}</b>${
-      (s.proposals[label] || {}).title ? ` — ${esc(s.proposals[label].title)}` : ""}${r.summary ? `<div class="muted small">${inline(r.summary)}</div>` : ""}
-      <ul>${(r.claims || []).map((c) => `<li class="fact-${esc(c.status)}">${FACT_ICON[c.status] || "❔"} <b>${FACT_NAME[c.status] || esc(c.status)}:</b> ${inline(c.claim)}${
+    + Object.entries(s.facts).map(([label, r]) => `<div class="fact-block">${lblHtml(s, label)} <b>${
+      esc((s.proposals[label] || {}).title || `Вариант ${label}`)}</b>${r.summary ? `<div class="muted small">${inline(r.summary)}</div>` : ""}
+      <ul>${(r.claims || []).map((c) => `<li class="fact-${esc(c.status)}"><span class="badge ${FACT_BADGE[c.status] || "plain"}">${FACT_NAME[c.status] || esc(c.status)}</span> ${inline(c.claim)}${
         c.note ? `<div class="muted small">${inline(c.note)}</div>` : ""}${(c.sources || []).map(safeUrl).filter(Boolean).length
-        ? `<div class="small">${(c.sources || []).map(safeUrl).filter(Boolean).slice(0, 3).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">источник ${i + 1}</a>`).join(" · ")}</div>` : ""}</li>`).join("")}</ul></div>`).join("");
+        ? `<div class="small">${(c.sources || []).map(safeUrl).filter(Boolean).slice(0, 3).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">источник ${i + 1}</a>`).join(", ")}</div>` : ""}</li>`).join("")}</ul></div>`).join("");
 }
 
 // главное о голосовании одной фразой — без терминов
@@ -2812,16 +3003,21 @@ function renderTally(s) {
   if (s.tally) {
     $("tallyLead").textContent = tallyLead(s);
     const max = Math.max(...s.tally.map((r) => r.borda), 0.0001);
-    $("tallyBars").innerHTML = s.tally.map((r, i) => `<div class="tbar ${r.label === win ? "win" : ""}">
-      <span class="lbl">${esc(r.label)}</span>
-      <span class="t-title">${esc((s.proposals[r.label] || {}).title || "")} <small>· ${esc(authorOf(s, r.label))}</small></span>
-      <span class="t-place">${i + 1} место${r.label === win ? " · решение" : ""}</span>
-      <span class="track" role="img" aria-label="Балл ${r.borda.toFixed(2)} из 1"><i style="width:${Math.max(3, (r.borda / max) * 100).toFixed(0)}%"></i></span></div>`).join("");
+    const firstBy = (l) => ballots.filter(([, b]) => (b.ranking || [])[0] === l).map(([n]) => n);
+    $("tallyBars").innerHTML = s.tally.map((r, i) => {
+      const by = firstBy(r.label), a = s.authors[r.label];
+      return `<div class="tbar ${r.label === win ? "win" : ""}"${a != null && authorOf(s, r.label) === a ? seatStyle(a) : ""}>
+      ${lblHtml(s, r.label)}
+      <span class="t-title">${esc((s.proposals[r.label] || {}).title || `Вариант ${r.label}`)}</span>
+      <span class="t-place">${r.label === win ? "решение" : `${i + 1} место`}</span>
+      <span class="track" role="img" aria-label="Балл ${r.borda.toFixed(2)} из 1"><i style="width:${Math.max(3, (r.borda / max) * 100).toFixed(0)}%"></i></span>
+      <span class="t-by">${s.authors[r.label] == null ? "Ваш вариант" : `Автор ${esc(authorOf(s, r.label))}`}. ${by.length ? `Первым поставили: ${by.map(esc).join(", ")}` : "Первым никто не поставил"}</span></div>`;
+    }).join("");
     const sch = s.tally[0] && s.tally[0].schulze != null;
     $("tally").innerHTML = `<thead><tr><th>#</th><th>Вариант</th><th>Автор</th>${sch ? '<th title="Метод Шульце: скольких соперников вариант побеждает в прямых сравнениях — определяет порядок">Шульце</th>' : ""}<th>Борда</th><th title="Попарные сравнения: побед минус поражений">Попарно</th><th>Критика</th><th>1-х мест</th></tr></thead><tbody>${
       s.tally.map((r, i) => `<tr class="${r.label === win ? "winner" : ""}">
         <td class="num">${i + 1}</td>
-        <td><span class="lbl">${esc(r.label)}</span></td>
+        <td>${lblHtml(s, r.label)}</td>
         <td>${esc(authorOf(s, r.label))}</td>
         ${sch ? `<td class="num">${r.schulze} из ${s.tally.length - 1}</td>` : ""}
         <td class="num">${r.borda.toFixed(2)}</td>
@@ -2842,8 +3038,8 @@ function renderTally(s) {
     $("tally").innerHTML = "";
     $("tallyNote").innerHTML = "";
   }
-  $("ballots").innerHTML = ballots.length ? `<h3>Бюллетени</h3>` + ballots.map(([voter, b]) => `<div class="ballot"><b>${esc(voter)}</b>
-    <span class="rank">${b.ranking.map(esc).join(" › ")}</span>${b.rationale ? `<span class="why">${inline(b.rationale)}</span>` : ""}</div>`).join("") : "";
+  $("ballots").innerHTML = ballots.length ? `<h3>Бюллетени</h3>` + ballots.map(([voter, b]) => `<div class="ballot"><b>${whoHtml(voter)}</b>
+    <span class="rank" aria-label="${esc(b.ranking.join(", "))}">${b.ranking.map((l) => lblHtml(s, l)).join("")}</span>${b.rationale ? `<span class="why">${inline(b.rationale)}</span>` : ""}</div>`).join("") : "";
 }
 
 function renderProposals(s) {
@@ -2854,17 +3050,32 @@ function renderProposals(s) {
     const p = s.proposals[l];
     const list = (name, xs) => (xs && xs.length ? `<div><b>${name}:</b> ${xs.map(inline).join("; ")}</div>` : "");
     return `<article class="proposal ${l === win ? "win" : ""}">
-      <header><span class="lbl">${esc(l)}</span><div><h3 class="clickable" data-full="${esc(l)}">${esc(String(p.title || "").replace(/\s*\((доработ\w*|после доработки)\)\s*$/i, ""))}${s.revised[l] ? '<span class="tag">доработан</span>' : ""}${l === win ? ' <span class="tag dec">решение</span>' : ""}</h3>
+      <header>${lblHtml(s, l)}<div><h3 class="clickable" data-full="${esc(l)}">${esc(cleanTitle(p.title))}${s.revised[l] ? '<span class="tag">доработан</span>' : ""}${l === win ? ' <span class="tag dec">решение</span>' : ""}</h3>
       <div class="author">${esc(authorOf(s, l))}</div></div></header>
       <div class="body md">${md(p.summary)}</div>
-      <button class="open-full" type="button" data-full="${esc(l)}"><svg class="ic" aria-hidden="true" style="width:16px;height:16px"><use href="#i-expand"/></svg>Открыть полный ответ</button>
+      <button class="link open-full" type="button" data-full="${esc(l)}">Читать полностью</button>
       <div class="lists">${list("Плюсы", p.pros)}${list("Риски", p.risks)}</div>
       ${p.changes ? `<div class="changes"><b>Что изменено${s.revised[l] && POSITION_NAME[p.position] && p.comparison !== undefined ? ` (${POSITION_NAME[p.position]})` : ""}:</b> ${inline(p.changes)}</div>` : ""}
     </article>`;
   }).join("");
-  for (const body of $("proposals").querySelectorAll(".body")) {
-    if (body.scrollHeight <= body.clientHeight + 2) body.classList.add("short");
+  measureBodies();
+}
+// у обрезанных пересказов — плавный край; мерить можно только на открытом разделе
+function measureBodies() {
+  for (const body of $("proposals").querySelectorAll(".body, .changes")) if (body.clientHeight) body.classList.toggle("short", body.scrollHeight <= body.clientHeight + 2);
+}
+
+// длинный перечень: первые n строк и кнопка «Показать все»; раскрытое не сворачивается при перерисовке
+function capList(ul, s, n) {
+  const items = [...ul.children], open = s.openLists || (s.openLists = new Set());
+  let b = ul.nextElementSibling;
+  if (!b || !b.classList.contains("cap-more")) {
+    b = document.createElement("button"); b.type = "button"; b.className = "link cap-more"; ul.after(b);
   }
+  const extra = items.length > n + 2 && !open.has(ul.id);
+  items.forEach((li, i) => { li.hidden = extra && i >= n; });
+  b.hidden = !extra; b.textContent = `Показать все ${items.length}`;
+  b.onclick = () => { open.add(ul.id); capList(ul, s, n); if (items[n]) { items[n].tabIndex = -1; items[n].focus({ preventScroll: true }); } };
 }
 
 $("proposals").addEventListener("click", (e) => {
@@ -2883,19 +3094,19 @@ function renderMatrix(s) {
     const byLabel = Object.fromEntries(s.critiques[rv].reviews.map((r) => [r.label, r]));
     const cells = labels.map((l) => {
       const r = byLabel[l];
-      if (!r) return `<td class="self">${s.authors[l] === rv ? "свой" : "—"}</td>`;
+      if (!r) return `<td class="self">${s.authors[l] === rv ? "свой" : "нет"}</td>`;
       const v = avg(Object.values(r.scores));
       colSums[l].push(v);
       return `<td class="cell" style="${scoreColor(v)}"><button type="button" data-reviewer="${esc(rv)}" data-label="${esc(l)}" aria-label="${esc(rv)} о варианте ${esc(l)}: ${v.toFixed(1)}. Открыть отзыв">${v.toFixed(1)}</button></td>`;
     }).join("");
-    return `<tr><th scope="row" class="clickable" data-reviewer="${esc(rv)}" tabindex="0" title="Открыть все отзывы">${esc(rv)}</th>${cells}</tr>`;
+    return `<tr><th scope="row" class="clickable" data-reviewer="${esc(rv)}" tabindex="0" title="Открыть все отзывы">${whoHtml(rv)}</th>${cells}</tr>`;
   }).join("");
   const foot = labels.map((l) => {
     if (!colSums[l].length) return "<td></td>";
     const v = avg(colSums[l]);
     return `<td class="num" style="text-align:center;font-weight:700">${v.toFixed(1)}</td>`;
   }).join("");
-  $("matrix").innerHTML = `<thead><tr><th>Рецензент</th>${labels.map((l) => `<th style="text-align:center">${esc(l)}</th>`).join("")}</tr></thead>
+  $("matrix").innerHTML = `<thead><tr><th>Рецензент</th>${labels.map((l) => `<th>${lblHtml(s, l)}</th>`).join("")}</tr></thead>
     <tbody>${rows}</tbody><tfoot><tr><th scope="row">Среднее</th>${foot}</tr></tfoot>`;
 }
 
@@ -2953,6 +3164,7 @@ function connect(s, id, after) {
     if (current !== s) return;
     const ev = JSON.parse(msg.data);
     s.lastMsg = Date.now();
+    if (s.offline) { s.offline = false; scheduleRender(); }
     if (msg.lastEventId) s.lastId = msg.lastEventId;
     apply(s, ev);
     if (ev.type === "ping") return;
@@ -2968,17 +3180,32 @@ function connect(s, id, after) {
   };
   stream.onerror = () => {
     // браузер переподключится сам и продолжит с Last-Event-ID; если заседание уже не найдено — закрываем
-    if (stream && stream.readyState === EventSource.CLOSED) {
-      if (!s.done && !s.error) { s.error = "соединение с сервером потеряно или заседание не найдено"; scheduleRender(); }
-      closeStream();
-    }
+    if (!stream || stream.readyState !== EventSource.CLOSED) return;
+    stream = null;
+    if (s.done || s.error || s.paused) closeStream();
+    else streamRefused(s, id);
   };
+}
+
+// Сервер отказал в потоке. Заседания нет (404) — говорим прямо; вход устарел (401) — на страницу входа;
+// остальное (перезапуск, обрыв) заседание не останавливает: оно идёт на сервере, а мы подключаемся снова
+async function streamRefused(s, id) {
+  const ctl = new AbortController();
+  let code = 0;
+  try { code = (await fetch(`/api/sessions/${encodeURIComponent(id)}/events`, { signal: ctl.signal })).status; } catch { /* сети нет */ }
+  ctl.abort();
+  if (current !== s || stream) return;
+  if (code === 401) { location.reload(); return; }
+  if (code === 404) { s.missing = true; closeStream(); scheduleRender(); return; }
+  if (code !== 200) s.offline = true;
+  scheduleRender();
+  setTimeout(() => { if (current === s && !stream && !s.done && !s.error && !s.paused) connect(s, id, s.lastId || ""); }, code === 200 ? 300 : 4000);
 }
 
 function queryToggle(finished) {
   const b = $("sQueryBody");
   $("sQueryToggle").hidden = !finished && !b.dataset.clipped;
-  $("sQueryToggle").textContent = b.classList.contains("open") ? "Свернуть вопрос" : finished ? "Исходный вопрос ▾" : "Показать вопрос полностью";
+  $("sQueryToggle").textContent = b.classList.contains("open") ? "Свернуть вопрос" : finished ? "Показать вопрос целиком" : "Показать вопрос полностью";
 }
 $("sQueryToggle").addEventListener("click", () => {
   $("sQueryBody").classList.toggle("open");
@@ -3038,7 +3265,7 @@ if (navigator.mediaDevices && window.MediaRecorder && window.isSecureContext) $(
 
 function micLabel() {
   const s = Math.floor((Date.now() - recStart) / 1000);
-  $("micBtn").textContent = `⏹ ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  $("micText").textContent = `Стоп ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   if (s >= MAX_REC_SEC) stopRecording();
 }
 
@@ -3053,7 +3280,7 @@ async function startRecording() {
     stream.getTracks().forEach((t) => t.stop());
     clearInterval(recTimer);
     const blob = new Blob(recChunks, { type: recorder.mimeType || "audio/webm" });
-    $("micBtn").classList.remove("rec"); $("micBtn").classList.add("busy"); $("micBtn").textContent = "Распознаю…";
+    $("micBtn").classList.remove("rec"); $("micBtn").classList.add("busy"); $("micText").textContent = "Распознаю…";
     try {
       const res = await fetch(`/api/transcribe${$("mock").checked ? "?mock=1" : ""}`, { method: "POST", body: blob,
         headers: { "Content-Type": blob.type || "application/octet-stream" } });
@@ -3067,7 +3294,7 @@ async function startRecording() {
     } catch (e) {
       showFormError(`Не удалось распознать речь: ${e.message}`);
     } finally {
-      $("micBtn").classList.remove("busy"); $("micBtn").textContent = "🎤"; recorder = null;
+      $("micBtn").classList.remove("busy"); $("micText").textContent = "Голосом"; recorder = null;
     }
   };
   recorder.start();
@@ -3097,53 +3324,58 @@ async function openStats() {
   try { d = await api("/api/stats"); } catch (e) { $("statsBody").innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
   if (!d.sessions) { $("statsBody").innerHTML = '<div class="arc-empty">Пока нет заседаний — статистика появится после первого.</div>'; return; }
   const dur = (s) => (s >= 60 ? `${Math.floor(s / 60)} мин ${Math.round(s % 60)} с` : `${Math.round(s)} с`);
-  const kpi = (v, l) => `<div class="kpi"><div class="kv">${v}</div><div class="kl">${l}</div></div>`;
+  const kpi = (v, l) => `<div class="kpi"><dt>${l}</dt><dd>${v}</dd></div>`;
   const maxCost = Math.max(...d.months.map((m) => m.cost), 0.0001);
   const monthName = (m) => { const [y, mm] = m.split("-"); const t = new Date(+y, +mm - 1, 1).toLocaleDateString("ru-RU", { month: "long" }); return `${t[0].toUpperCase()}${t.slice(1)} ${y}`; };
   const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
   $("statsBody").innerHTML = (d.demo_only ? '<p class="muted small">Пока только демо-заседания: цифры ниже — демо, не настоящие расходы и модели. С первым настоящим заседанием демо в статистику не входят.</p>' : (d.demo_sessions ? `<p class="muted small">Демо-заседания (${d.demo_sessions}) не учитываются.</p>` : "")) + `
-    <div class="kpis">
-      ${kpi(d.sessions, "заседаний")}
-      ${kpi(money(d.total_cost), "потрачено всего")}
-      ${kpi(money(d.month_cost), `в этом месяце (${d.month_sessions})`)}
-      ${kpi(money(d.avg_cost), "средняя цена заседания")}
-      ${kpi(dur(d.avg_duration), "среднее время")}
-      ${kpi(d.with_files, "с файлами")}
-      ${kpi(d.followups, "уточнений")}
-    </div>
+    <section class="card stat-lead">
+      <div><div class="big-num">${money(d.month_cost)}</div>
+        <div class="big-cap">потрачено в этом месяце, ${d.month_sessions} ${plural(d.month_sessions, "заседание", "заседания", "заседаний")}</div></div>
+      <dl class="kpis">
+        ${kpi(money(d.total_cost), "За всё время")}
+        ${kpi(d.sessions, "Всего заседаний")}
+        ${kpi(money(d.avg_cost), "Средняя цена заседания")}
+        ${kpi(dur(d.avg_duration), "Среднее время")}
+      </dl>
+    </section>
     <div class="stats-grid">
       <div>
         <h2>Расходы по месяцам</h2>
         <div class="mbars">${d.months.map((m) => `<div class="mbar"><span>${esc(monthName(m.month))}</span>
           <div class="track" title="${m.sessions} заседаний"><i style="width:${Math.max(2, (m.cost / maxCost) * 100)}%"></i></div>
           <span class="val">${money(m.cost)}</span></div>`).join("")}</div>
-        ${d.fact_check && d.fact_check.sessions ? `<h2 style="margin-top:1.2rem">Проверка фактов</h2>
-        <p>Заседаний с проверкой: <b>${d.fact_check.sessions}</b> · ✅ ${d.fact_check.confirmed} подтверждено ·
-          ❌ ${d.fact_check.refuted} опровергнуто · ❔ ${d.fact_check.unclear} не удалось проверить</p>` : ""}
-        <h2 style="margin-top:1.2rem">Режимы</h2>
-        <div class="chips">${d.modes.map((m) => `<span class="chip">${esc(m.name)}: ${m.count}</span>`).join("")}</div>
+        ${d.fact_check && d.fact_check.sessions ? `<h2>Проверка фактов</h2>
+        <p>Проверяли в ${d.fact_check.sessions} ${plural(d.fact_check.sessions, "заседании", "заседаниях", "заседаниях")}.</p>
+        <dl class="kpis"><div class="kpi"><dt>Подтверждено</dt><dd>${d.fact_check.confirmed}</dd></div><div class="kpi"><dt>Опровергнуто</dt><dd>${d.fact_check.refuted}</dd></div><div class="kpi"><dt>Не удалось проверить</dt><dd>${d.fact_check.unclear}</dd></div></dl>` : ""}
       </div>
       <div>
+        <h2>Режимы</h2>
+        <div class="mbars">${d.modes.map((m) => `<div class="mbar wide"><span>${esc(MODE_NAME[m.key || m.mode] || m.name)}</span>
+          <div class="track"><i style="width:${Math.max(2, (m.count / Math.max(...d.modes.map((x) => x.count), 1)) * 100)}%"></i></div><span class="val">${m.count}</span></div>`).join("")}</div>
+        <p class="muted small">${d.with_files ? `С файлами: ${d.with_files}. ` : ""}${d.followups ? `Уточнений к прошлым заседаниям: ${d.followups}.` : ""}</p>
+      </div>
+      <div class="full">
         <h2>Модели</h2>
         <div class="table-wrap"><table class="table">
-          <thead><tr><th>Участник</th><th>Заседаний</th><th title="Сколько её вариантов совет выбрал решением — из предложенных ею">Выбрано лучшим</th><th>Доля</th><th>Ср. оценка</th><th>Сбоев</th><th>Расходы</th></tr></thead>
+          <thead><tr><th>Участник</th><th>Заседаний</th><th title="Сколько её вариантов совет выбрал решением — из предложенных ею">Выбрали решением</th><th>Доля</th><th>Ср. оценка</th><th>Сбоев</th><th>Расходы</th></tr></thead>
           <tbody>${d.models.map((m) => `<tr>
-            <td><b>${esc(m.name)}</b><div class="muted small">${esc(m.model)}</div></td>
+            <td><b>${whoHtml(m.name)}</b><div class="muted small">${esc(m.model)}</div></td>
             <td class="num">${m.sessions}</td>
             <td class="num">${m.proposals ? `${m.wins} из ${m.proposals}` : '<span class="muted" title="Своих вариантов не писала — например, была председателем">не предлагала</span>'}</td>
-            <td>${m.proposals ? `<div class="win-cell"><div class="bar"><i style="width:${Math.round((m.win_rate || 0) * 100)}%"></i></div>${pct(m.win_rate)}</div>` : '<span class="muted">—</span>'}</td>
+            <td>${m.proposals ? `<div class="win-cell"${seatStyle(m.name)}><div class="bar"><i style="width:${Math.round((m.win_rate || 0) * 100)}%"></i></div>${pct(m.win_rate)}</div>` : '<span class="muted">—</span>'}</td>
             <td class="num">${m.avg_score == null ? "—" : m.avg_score.toFixed(1)}</td>
             <td class="num" style="${m.failures ? "color:var(--bad)" : ""}">${m.failures}</td>
             <td class="num" title="в среднем ${money(m.cost_per_session)} за заседание">${money(m.cost)}</td></tr>`).join("")}</tbody>
         </table></div>
-        <p class="muted small">«Выбрано лучшим» — сколько вариантов модели совет выбрал решением в <b>ваших</b> заседаниях; на малом числе заседаний это не рейтинг моделей вообще.
+        <p class="muted small">«Выбрали решением» — сколько вариантов модели совет выбрал решением в <b>ваших</b> заседаниях; на малом числе заседаний это не рейтинг моделей вообще.
           «Не предлагала» — своих вариантов не было (обычно председатель). «Ни один не подходит» победой не считается.
           Средняя оценка — как её варианты оценивали другие модели (1–10). Сбои — пустые ответы, ошибки формата и связи.</p>
-        ${(d.chairs || []).length ? `<h2 style="margin-top:1.2rem">Председатели</h2>
+        ${(d.chairs || []).length ? `</div><div class="full"><h2>Председатели</h2>
         <div class="table-wrap"><table class="table">
           <thead><tr><th>Председатель</th><th>Заседаний</th><th>Выбрал не лидера</th><th>Доля</th><th>Ср. согласие</th></tr></thead>
           <tbody>${d.chairs.map((c) => `<tr>
-            <td><b>${esc(c.name)}</b>${c.fallbacks ? `<div class="muted small">не ответил: ${c.fallbacks}</div>` : ""}</td>
+            <td><b>${whoHtml(c.name)}</b>${c.fallbacks ? `<div class="muted small">не ответил: ${c.fallbacks}</div>` : ""}</td>
             <td class="num">${c.sessions}</td>
             <td class="num" title="${esc((c.examples || []).map((e) => `${e.title}: лидер ${e.leader}, выбран ${e.winner}`).join("\n"))}">${c.overrides} из ${c.decisions}</td>
             <td class="num">${pct(c.override_rate)}</td>
@@ -3154,9 +3386,9 @@ async function openStats() {
           Согласие — насколько одинаково модели ранжировали варианты (τ: 1 — полностью, 0 — никак).</p>` : ""}
       </div>
     </div>
-    ${(d.stages || []).length ? `<h2 style="margin-top:1.4rem">Куда уходят деньги</h2>
+    ${(d.stages || []).length ? `<section class="card"><h2>На что уходят деньги</h2>
       <p class="muted small">По всем заседаниям: доля каждого этапа в расходах, повторы и продолжения, вход из кэша.</p>
-      ${costTable(d.stages)}` : ""}
+      ${costTable(d.stages)}</section>` : ""}
     ${pilotHtml(d)}`;
 }
 $("statsBtn").addEventListener("click", async () => { await openStats(); markAllScroll($("statsBody")); });
@@ -3167,26 +3399,25 @@ function pilotHtml(d) {
   if (!rows.length) return "";
   const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
   const stars = (r) => (r ? "★".repeat(r) + "☆".repeat(5 - r) : '<span class="muted">—</span>');
-  const links = (r) => (r.links_checked ? `${r.links_ok} из ${r.links_checked}${r.links_dead ? ` <span class="bad-text">· мёртвых ${r.links_dead}</span>` : ""}` : "—");
+  const links = (r) => (r.links_checked ? `${r.links_ok} из ${r.links_checked}${r.links_dead ? `<div class="bad-text small">не открылось ${r.links_dead}</div>` : ""}` : "—");
   const runRow = (r) => `<tr>
-      <td class="pilot-title"><a href="#/s/${encodeURIComponent(r.id)}" title="${esc(r.title)}">${esc(shortTitle(r.title, 80))}</a><div class="muted small">${esc(r.date)} · ${esc(MODE_NAME[r.mode] || r.mode)}</div></td>
+      <td class="pilot-title"><a href="#/s/${encodeURIComponent(r.id)}" title="${esc(r.title)}">${esc(shortTitle(r.title, 80))}</a><div class="muted small">${esc(r.date)}, ${esc((MODE_NAME[r.mode] || r.mode).toLowerCase())}</div></td>
       <td class="num">${r.checked ? `${r.confirmed} из ${r.checked}` : "—"}<div class="muted small">${pct(r.confirmed_share)}</div></td>
-      <td class="num">${r.known == null ? "—" : `${r.known} · ${r.contested} · ${r.unknown}`}</td>
+      <td class="num">${r.known == null ? "—" : `${r.known} / ${r.contested} / ${r.unknown}`}</td>
       <td class="num">${links(r)}</td>
       <td class="num">${r.subq ? `${r.covered} из ${r.subq}${r.partial ? ` <span class="muted small">(+${r.partial} частично)</span>` : ""}` : "—"}</td>
       <td class="num">${money(r.cost)}</td>
       <td class="num" style="${r.failures ? "color:var(--bad)" : ""}">${r.failures}</td>
       <td class="stars-cell" title="${esc(r.note || "")}">${stars(r.rating)}</td><td class="stars-cell">${stars(r.solo_rating)}</td></tr>`;
-  const head = `<thead><tr><th>Заседание</th><th>Подтверждено</th><th>Известно · спорно · неизвестно</th><th>Живые ссылки</th>
+  const head = `<thead><tr><th>Заседание</th><th>Подтверждено</th><th>Известно / спорно / неизвестно</th><th>Ссылки открылись</th>
       <th>Подвопросы раскрыты</th><th>Цена</th><th>Сбои</th><th>Ваша оценка</th><th title="оценка ответа одной модели с поиском на тот же вопрос">Одна модель</th></tr></thead>`;
   const pairs = (d.pairs || []).map((p) => `<h3 class="pair-title">${esc(p.title)}</h3>
       <div class="table-wrap"><table class="table pilot">${head}<tbody>${p.runs.map(runRow).join("")}</tbody></table></div>`).join("");
-  return `<section class="pilot-sec"><h2 style="margin-top:1.4rem">Пилот: исследования</h2>
-    <p class="muted small">Подтверждено — сколько проверенных поиском утверждений источники подтвердили. Живые ссылки —
-      сколько ссылок реестра открылось при проверке. Оценку пользы ставьте под решением каждого заседания (★ 1–5):
-      по ней видно, окупается ли исследование.</p>
+  return `<section class="card pilot-sec"><h2>Исследования: окупаются ли они</h2>
+    <p class="muted small">Подтверждено — сколько проверенных поиском утверждений источники подтвердили. Оценку от 1 до 5 ставьте
+      под решением каждого заседания: по ней видно, стоит ли исследование своих денег.</p>
     <div class="table-wrap"><table class="table pilot">${head}<tbody>${rows.slice().reverse().map(runRow).join("")}</tbody></table></div>
-    ${pairs ? `<h2 style="margin-top:1.2rem">Один вопрос — разные режимы</h2>
+    ${pairs ? `<h2>Один вопрос в разных режимах</h2>
       <p class="muted small">Заседания с тем же текстом вопроса в разных режимах — для прямого сравнения.</p>${pairs}`
       : '<p class="muted small">Чтобы сравнить режимы, задайте тот же вопрос в «Подробном обсуждении» и в «Исследовании» — кнопка «Повторить» под решением.</p>'}</section>`;
 }
@@ -3203,33 +3434,33 @@ function renderPilot(s, p) {
   const solo = p.solo, rep = p.replay;
   const row = (k, a, b) => `<tr><td>${k}</td><td class="num">${a ?? "—"}</td><td class="num">${b ?? "—"}</td></tr>`;
   const stars = (val) => [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star${n <= (val || 0) ? " on" : ""}" data-srate="${n}" aria-label="${n} из 5">${n <= (val || 0) ? "★" : "☆"}</button>`).join("");
-  $("pilotSum").textContent = [solo ? "есть ответ одной модели" : "", rep ? `арбитраж: подтверждено ${rep.after.confirmed} из ${rep.after.checked}` : ""].filter(Boolean).join(" · ")
-    || "сравнить с одной моделью, переиграть проверку";
+  $("pilotSum").textContent = [solo ? "есть ответ одной модели" : "", rep ? `повторная проверка: подтверждено ${rep.after.confirmed} из ${rep.after.checked}` : ""].filter(Boolean).join(", ")
+    || "спросить то же самое у одной модели и сравнить";
   $("pilotBody").innerHTML = `
     <h4>Ответ одной модели с поиском</h4>
-    <p class="muted small">Контрольная группа: тот же вопрос — одной модели (${esc(p.solo_model || "")}) с поиском. Если её ответ не хуже решения совета,
-      совет не окупается. Сравните и поставьте оценку обоим (решению совета — звёздами выше).</p>
+    <p class="muted small">Тот же вопрос задаётся одной модели (${esc(p.solo_model || "")}) с поиском. Если её ответ не хуже решения совета,
+      для таких вопросов совет не нужен. Сравните и оцените оба (решение совета — под ответом).</p>
     ${solo ? `${solo.truncated ? `<div class="alert warn small">Ответ упёрся в предел длины даже после продолжений и может быть оборван в конце.
         «Спросить заново» запросит его ещё раз.</div>` : ""}
       <div class="solo-answer md" id="soloAnswer">${md(solo.answer)}</div>
       ${(solo.citations || []).length ? `<details class="solo-src"><summary>Источники поиска (${solo.citations.length})</summary><ol>
         ${solo.citations.map((u) => `<li><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a></li>`).join("")}</ol></details>` : ""}
-      <p class="muted small">${esc(solo.model)} · ${money(solo.cost)} · ${(solo.answer || "").split(/\s+/).filter(Boolean).length} слов${solo.parts > 1 ? ` · дописан в ${solo.parts} частях` : ""}${solo.mock ? " · демо" : ""}</p>
+      <p class="muted small">${esc(solo.model)}, ${money(solo.cost)}, ${(solo.answer || "").split(/\s+/).filter(Boolean).length} слов${solo.parts > 1 ? `, дописан в ${solo.parts} частях` : ""}${solo.mock ? ", демо" : ""}</p>
       <div class="solo-actions"><button type="button" class="btn small" id="soloCopy">Скопировать</button>
         <button type="button" class="btn small" id="soloSave">Скачать .md</button>
         <button type="button" class="btn small" id="soloAgain">Спросить заново</button></div>
       <div class="rate-row"><span class="muted small">Оценка ответа одной модели:</span><span class="stars" id="soloStars">${stars(p.solo_rating)}</span></div>`
       : `<button type="button" class="btn" id="soloBtn">Получить ответ одной модели</button> <span class="muted small">обычно $0,2–0,5</span>`}
-    ${s.mode === "research" ? `<h4>Переиграть проверку утверждений</h4>
+    ${s.mode === "research" ? `<h4>Проверить утверждения ещё раз</h4>
       <p class="muted small">Отбор утверждений и поиск заново — с текущими настройками исследования, на сохранённых вариантах и критике. Варианты не
         пишутся заново, поэтому это центы, а не новое заседание.</p>
       ${rep ? `<div class="table-wrap"><table class="table"><thead><tr><th></th><th class="num">Было</th><th class="num">Стало</th></tr></thead><tbody>
         ${row("Проверено утверждений", rep.before.checked, rep.after.checked)}${row("Подтверждено", rep.before.confirmed, rep.after.confirmed)}
         ${row("Не удалось проверить", rep.before.unclear, rep.after.unclear)}${row("Опровергнуто", rep.before.refuted, rep.after.refuted)}
         ${row("Непубличное — сразу в «неизвестно»", rep.before.deferred, rep.after.deferred)}${row("Источников", rep.before.sources, rep.after.sources)}
-        ${row("Живых ссылок", rep.before.links_ok, rep.after.links_ok)}</tbody></table></div>
-        <p class="muted small">Стоило ${money(rep.cost)} · настройки: ${esc(Object.entries(rep.settings || {}).map(([k, v]) => `${k}=${v}`).join(", "))}</p>` : ""}
-      <button type="button" class="btn" id="replayBtn">${rep ? "Переиграть ещё раз" : "Переиграть проверку"}</button> <span class="muted small">обычно $0,2–0,8</span>` : ""}`;
+        ${row("Открылось ссылок", rep.before.links_ok, rep.after.links_ok)}</tbody></table></div>
+        <p class="muted small">Стоило ${money(rep.cost)}, настройки: ${esc(Object.entries(rep.settings || {}).map(([k, v]) => `${k}=${v}`).join(", "))}</p>` : ""}
+      <button type="button" class="btn" id="replayBtn">${rep ? "Проверить ещё раз" : "Проверить заново"}</button> <span class="muted small">обычно $0,2–0,8</span>` : ""}`;
   for (const id of ["soloBtn", "soloAgain"]) {
     const sb = document.getElementById(id);
     if (!sb) continue;
@@ -3257,7 +3488,7 @@ function renderPilot(s, p) {
   if (rb) rb.addEventListener("click", async () => {
     rb.disabled = true; rb.textContent = "Ищу заново…";
     try { await api(`/api/sessions/${encodeURIComponent(s.id)}/replay`, { method: "POST" }); loadPilot(s); }
-    catch (e) { toast(e.message); rb.disabled = false; rb.textContent = "Переиграть проверку"; }
+    catch (e) { toast(e.message); rb.disabled = false; rb.textContent = "Проверить заново"; }
   });
   for (const b of $("pilotBody").querySelectorAll("[data-srate]")) b.addEventListener("click", async () => {
     const n = +b.dataset.srate === p.solo_rating ? 0 : +b.dataset.srate;
@@ -3270,7 +3501,7 @@ function renderPilot(s, p) {
 const costTable = (rows, total) => `<div class="table-wrap"><table class="table cost-table"><thead><tr><th>Этап</th>
   <th class="num">Обращений</th><th class="num" title="Ответ не по схеме, обрезан или дописывался продолжением">Повторы</th>
   <th class="num" title="Какая часть входных токенов прочитана из кэша провайдера (дешевле)">Из кэша</th><th class="num">Стоимость</th><th>Доля</th></tr></thead>
-  <tbody>${rows.map((r) => `<tr><td>${esc(r.stage_name)}${r.member ? ` <span class="muted small">${esc(r.member)}</span>` : ""}</td>
+  <tbody>${rows.map((r) => `<tr><td>${esc(r.stage_name)}${r.member ? `<div class="small">${whoHtml(r.member)}</div>` : ""}</td>
     <td class="num">${r.requests}</td><td class="num" style="${r.extra ? "color:var(--warn)" : ""}">${r.extra}</td>
     <td class="num">${Math.round(r.cache_share * 100)}%</td><td class="num">${money(r.cost)}</td>
     <td><div class="win-cell"><div class="bar"><i style="width:${Math.round(r.share * 100)}%"></i></div>${Math.round(r.share * 100)}%</div></td></tr>`).join("")}</tbody></table></div>`;
@@ -3280,7 +3511,7 @@ async function loadCosts(sid) {
   try { c = await api(`/api/sessions/${encodeURIComponent(sid)}/costs`); } catch { return; }
   if (!c.stages || !c.stages.length) return;
   $("costSec").hidden = false;
-  $("costSum").textContent = `${c.cost_unknown ? "не меньше " : ""}${money(c.total)} · из кэша ${Math.round(c.cache_share * 100)}% входа${c.extra_cost ? ` · на повторы ${money(c.extra_cost)}` : ""}${c.cost_unknown ? ` · цена неизвестна у ${c.cost_unknown} попыт.` : ""}`;
+  $("costSum").textContent = `${c.cost_unknown ? "не меньше " : ""}${money(c.total)} в сумме${c.extra_cost ? `, из них ${money(c.extra_cost)} на повторы` : ""}${c.cost_unknown ? `, цена неизвестна у ${c.cost_unknown} попыт.` : ""}`;
   const top = c.members.slice(0, 8);
   $("costBody").innerHTML = `<h4>По этапам</h4>${costTable(c.stages)}
     <h4>Самые дорогие участники на этапах</h4>${costTable(top)}
@@ -3300,7 +3531,7 @@ async function loadRating(sid) {
 function renderStars(sid, value) {
   $("rateStars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star${n <= value ? " on" : ""}" role="radio"
     aria-checked="${n === value}" aria-label="${n} из 5" data-rate="${n}">${n <= value ? "★" : "☆"}</button>`).join("");
-  $("rateNote").textContent = value ? "спасибо — учтено в «Статистике»" : "";
+  $("rateNote").textContent = value ? "Учтено в статистике" : "";
   for (const b of $("rateStars").querySelectorAll("[data-rate]")) b.addEventListener("click", async () => {
     const n = +b.dataset.rate === value ? 0 : +b.dataset.rate;  // повторное нажатие — убрать оценку
     try { await api(`/api/sessions/${encodeURIComponent(sid)}/rating`, { method: "POST", body: { rating: n } }); renderStars(sid, n); }
@@ -3316,15 +3547,15 @@ function updateTitle() {
   const s = current;
   if (!s || view !== "session") { document.title = BASE_TITLE; return; }
   const t = shortTitle(s.question).slice(0, 40);
-  if (s.error) document.title = `⚠️ Прервано — ${t}`;
-  else if (s.done) document.title = `✅ Готово — ${t}`;
-  else if (s.saving) document.title = "⏳ Отчёты… — Совет";
+  if (s.error) document.title = `Прервано: ${t}`;
+  else if (s.done) document.title = `Готово: ${t}`;
+  else if (s.saving) document.title = "Готовлю отчёты — Совет";
   else if (s.stage) {
     const names = Object.keys(s.work);
     const ready = names.filter((n) => s.work[n] !== "work"
       || (sameStage(s.calls[n], s.stage) && ["done", "failed"].includes(s.calls[n].phase))).length;
-    document.title = `⏳ ${STAGE_NAME[s.stage] || s.stage} ${ready}/${names.length} — Совет`;
-  } else document.title = "⏳ Запуск — Совет";
+    document.title = `${ready} из ${names.length}: ${STAGE_NAME[s.stage] || s.stage} — Совет`;
+  } else document.title = "Запуск — Совет";
 }
 
 function beep() {
@@ -3435,13 +3666,13 @@ function openProposal(s, label) {
   for (const [rv, cs] of Object.entries(s.critiques)) for (const r of cs.reviews || []) if (r.label === label) reviews.push(reviewHtml(rv, r));
   if (reviews.length) tabs.push({ name: `Оценки (${reviews.length})`, html: reviews.join("") });
   const votes = Object.entries(s.ballots).filter(([, b]) => b.ranking.includes(label)).map(([voter, b]) =>
-    `<li><b>${esc(voter)}</b>: место ${b.ranking.indexOf(label) + 1} из ${b.ranking.length} — <span class="muted">${esc(b.ranking.join(" › "))}</span></li>`);
+    `<li><b>${esc(voter)}</b>: место ${b.ranking.indexOf(label) + 1} из ${b.ranking.length} — <span class="muted">${esc(b.ranking.join(", "))}</span></li>`);
   if (votes.length) tabs.push({ name: "Голоса", html: `<ul>${votes.join("")}</ul>` });
   const place = s.tally ? s.tally.findIndex((r) => r.label === label) + 1 : 0;
   const win = s.verdict && s.verdict.winner === label;
-  const sub = [`Автор: <b>${esc(authorOf(s, label))}</b>`, place ? `место в голосовании: ${place}` : "", win ? "🏆 победитель" : "",
-    s.revised[label] ? "доработан после критики" : ""].filter(Boolean).join(" · ");
-  const foot = s.done ? `<a class="button secondary" href="${reportUrl(s.id, "html")}#proposal-${label}" target="_blank" rel="noopener">Открыть в отчёте ↗</a>` : "";
+  const sub = [`Автор: <b>${esc(authorOf(s, label))}</b>`, place ? `место в голосовании: ${place}` : "", win ? "решение совета" : "",
+    s.revised[label] ? "доработан после критики" : ""].filter(Boolean).join(", ");
+  const foot = s.done ? `<a class="button secondary" href="${reportUrl(s.id, "html")}#proposal-${label}" target="_blank" rel="noopener">Открыть в отчёте</a>` : "";
   const target = `#/s/${encodeURIComponent(s.id)}/p/${label}`;
   if (!sameHash(location.hash, target)) {
     if (/\/p\/[A-Z]$/.test(location.hash)) history.replaceState(null, "", target);  // другой вариант из открытого окна
@@ -3504,7 +3735,7 @@ function route() {
   } else if (location.hash === "#/stats") {
     if (view !== "stats") openStats().then(() => markAllScroll($("statsBody")));
   } else if (location.hash.startsWith("#/settings")) {
-    if (view !== "settings" && window.openSettings) window.openSettings();
+    if (window.settingsRoute) window.settingsRoute(location.hash.split("/")[2] || "");
   } else if (!location.hash || location.hash === "#" || location.hash === "#/") {
     closeModal(true);
     if (view !== "empty") { goCompose(); window.scrollTo({ top: 0 }); }
@@ -3576,22 +3807,22 @@ function renderAdvice(r) {
   const src = r.source === "advisor" ? `советник: ${esc((r.advisor_model || "").split("/").pop())}`
     : "подобрано по настройкам и возможностям моделей — без модели-советника";
   const cost = [src, r.cost ? `$${r.cost.toFixed(3)}` : "", r.dossiers_built ? `обзоров собрано ${r.dossiers_built}` : "",
-    r.dossiers_cached ? `из памяти ${r.dossiers_cached}` : ""].filter(Boolean).join(" · ");
+    r.dossiers_cached ? `из памяти ${r.dossiers_cached}` : ""].filter(Boolean).join(", ");
   const newMode = a.mode && a.mode !== mode;
   const picks = (a.picks || []).map((p, i) => {
     const [cls, role] = ROLE_BADGE[p.role] || ROLE_BADGE.member;
     const x = f[p.model] || {}, d = ds[p.model];
     const [prov, ...rest] = p.model.split("/");
     const meta = [x.reasoning ? "рассуждает" : "без рассуждений", x.context ? `контекст ${k(x.context)}` : "",
-      x.max_out ? `ответ до ${k(x.max_out)}` : "", x.price_out ? `$${x.price_in} / $${x.price_out} за 1M` : ""].filter(Boolean).join(" · ");
+      x.max_out ? `ответ до ${k(x.max_out)}` : "", x.price_out ? `$${x.price_in} / $${x.price_out} за 1M` : ""].filter(Boolean).join(", ");
     const issues = d ? (d.weaknesses || []).concat(d.known_issues || []) : [];
     const rev = d && ((d.strengths || []).length || issues.length) ? `<details class="adv-rev"><summary>Что пишут о модели</summary>
       ${(d.strengths || []).length ? `<p><b>Сильные стороны.</b> ${d.strengths.map(esc).join("; ")}</p>` : ""}
       ${issues.length ? `<p><b>Слабые стороны.</b> ${issues.map(esc).join("; ")}</p>` : ""}
-      ${(d.sources || []).length ? `<p class="small">${d.sources.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0])}</a>`).join(" · ")}</p>` : '<p class="muted small">ссылок от поиска нет — проверьте сами</p>'}</details>` : "";
+      ${(d.sources || []).length ? `<p class="small">${d.sources.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0])}</a>`).join(", ")}</p>` : '<p class="muted small">ссылок от поиска нет — проверьте сами</p>'}</details>` : "";
     return `<li class="adv-pick r-${esc(p.role)}">
       <div class="adv-role"><label class="adv-take"><input type="checkbox" data-pi="${i}" checked> <span class="role-tag ${cls}">${role}</span></label>
-        ${p.web_search ? `<label class="adv-take small"><input type="checkbox" data-pw="${i}" checked> 🌐 с поиском</label>` : ""}</div>
+        ${p.web_search ? `<label class="adv-take small"><input type="checkbox" data-pw="${i}" checked> с поиском</label>` : ""}</div>
       <div class="adv-main">
         <div class="adv-name"><b>${esc(rest.join("/") || p.model)}</b> <span class="muted small">${esc(prov)}</span>
           <button type="button" class="link small adv-card" data-card="${esc(p.model)}">О модели</button></div>
@@ -3603,9 +3834,9 @@ function renderAdvice(r) {
   const avoid = (a.avoid || []).length ? `<h4>Хуже подходят для этого вопроса</h4><ul class="adv-avoid">${a.avoid.map((x) =>
     `<li><b>${esc(x.model.split("/").pop())}</b> — ${esc(x.why)} ${basis(x.basis)}</li>`).join("")}</ul>` : "";
   $("adviceBox").innerHTML = `
-    <div class="adv-top"><h3>✨ Рекомендация</h3><span class="muted small">${cost}</span></div>
+    <div class="adv-top"><h3>Рекомендация советника</h3><span class="muted small">${cost}</span></div>
     <dl class="adv-sum">
-      <dt>Задача</dt><dd><b>${esc(t.kind || "—")}</b>${t.size ? ` · ${esc(SIZE_TEXT[t.size] || t.size)}` : ""}${(t.needs || []).map((n) => ` <span class="need">${esc(n)}</span>`).join("")}
+      <dt>Задача</dt><dd><b>${esc(t.kind || "—")}</b>${t.size ? `, ${esc(SIZE_TEXT[t.size] || t.size)}` : ""}${(t.needs || []).map((n) => ` <span class="need">${esc(n)}</span>`).join("")}
         ${t.summary ? `<div class="muted small">${esc(t.summary)}</div>` : ""}</dd>
       <dt>Режим</dt><dd>${newMode ? `<label class="adv-take"><input type="checkbox" id="advMode" checked> <b>${esc(MODE_NAME[a.mode] || a.mode)}</b></label> <span class="muted small">(сейчас выбран «${esc(MODE_NAME[mode] || mode)}»)</span>`
         : `<b>${esc(MODE_NAME[a.mode || mode] || mode)}</b>`}
@@ -3614,7 +3845,7 @@ function renderAdvice(r) {
     ${Object.keys(a.research_settings || {}).length ? `<h4>Настройки исследования для этого вопроса</h4>
       <ul class="adv-rs">${Object.entries(a.research_settings).map(([k, v]) => `<li><label class="rs-row"><input type="checkbox" data-rs="${esc(k)}" checked>
         <span class="rs-body"><span class="rs-name">${esc(RS_NAME[k] || k)}:</span> <b>${esc(rsVal(v))}</b>
-          <span class="muted small">(сейчас ${esc(rsVal((config.research_all || {})[k]))}${(a.research_cost || {})[k] != null ? ` · ${a.research_cost[k] >= 0 ? "+" : "−"}$${Math.abs(a.research_cost[k]).toFixed(2)} к цене${r.research_cost_by === "estimate" ? " (расчёт по каталогу)" : " (оценка советника)"}` : ""})</span>
+          <span class="muted small">(сейчас ${esc(rsVal((config.research_all || {})[k]))}${(a.research_cost || {})[k] != null ? `, ${a.research_cost[k] >= 0 ? "+" : "−"}$${Math.abs(a.research_cost[k]).toFixed(2)} к цене${r.research_cost_by === "estimate" ? " (расчёт по каталогу)" : " (оценка советника)"}` : ""})</span>
           ${(a.research_why || {})[k] ? `<span class="rs-why">${esc(a.research_why[k])}</span>` : ""}</span></label></li>`).join("")}</ul>` : ""}
     ${a.baseline ? `<p class="muted small adv-base"><b>Исходная точка:</b> ${esc(a.baseline)}</p>` : ""}
     <h4>Состав</h4><ol class="adv-picks">${picks}</ol>
@@ -3735,7 +3966,7 @@ function knownBasis(k, s) {
   });
   const sem = s && s.semantic && s.semantic.items && s.semantic.items[k.item_id];
   if (sem && sem.status !== "supported") out.push(`<div class="small"><span class="badge warn" title="Теневая сверка смысла одной моделью — только для сведения, статус не менялся">сверка смысла: ${sem.status === "contradicted" ? "противоречит опоре" : "следует не полностью"}</span> <span class="muted">${esc([sem.reason, (sem.unsupported_parts || []).join("; ")].filter(Boolean).join(" — "))}</span></div>`);
-  if (trust.length) out.push(`<div class="trust small">${trust.map(esc).join(" · ")}${quote ? ' · <span class="ok-text">цитата найдена на странице</span>' : ""}</div>`);
+  if (trust.length) out.push(`<div class="trust small">${trust.map(esc).join("; ")}${quote ? '; <span class="ok-text">цитата найдена на странице</span>' : ""}</div>`);
   if (v.length) out.push(`<div class="muted small">проверено: «${v.map(esc).join("», «")}»</div>`);
   if ((k.evidence_ids || []).includes("DOC")) out.push(`<div class="muted small">по вашему документу${k.doc_ref ? ` (${esc(k.doc_ref)})` : ""}${k.doc_quote ? `: «${esc(k.doc_quote)}»` : ""} — не независимая проверка</div>`);
   return out.join("");
@@ -3752,7 +3983,7 @@ function basisBadge(s) {
     return `<span class="badge ${kind}" title="Сколько проверенных утверждений подтвердили найденные источники; остальное — в «спорно» и «неизвестно»">Основания: подтверждено ${ok} из ${own.length}</span>`;
   }
   const facts = s.facts ? Object.values(s.facts).flatMap((r) => r.claims || []) : [];
-  if (!facts.length && s.mode === "creative") return '<span class="badge plain" title="Креатив: идеи, а не факты — товарные знаки и домены проверьте отдельно">Идеи · знаки не проверялись</span>';
+  if (!facts.length && s.mode === "creative") return '<span class="badge plain" title="Креатив: идеи, а не факты — товарные знаки и домены проверьте отдельно">Товарные знаки не проверялись</span>';
   if (!facts.length && Object.keys(s.factFailed || {}).length)
     return `<span class="badge warn" title="${esc(Object.values(s.factFailed)[0])}">Проверка фактов не состоялась</span>`;
   if (!facts.length) return '<span class="badge plain" title="Факты поиском не проверялись — вывод опирается на рассуждения моделей">Факты не проверялись</span>';
@@ -3833,10 +4064,10 @@ $("depth").addEventListener("change", () => {
   const rs = researchTuned;
   $("depthHint").textContent = (rs.catalog ? `Каталог: число проверок и утверждений у автора программа посчитает по числу объектов в задании × «фактов на объект» (${base.facts_per_object || 1}; до 100 проверок), не меньше значений ниже. ` : "")
     + `${noLimit() ? "вариант без ограничения длины" : `вариант до ${$("researchWords").value} слов`}`
-    + ` · утверждений у автора до ${rs.max_claims} · проверка ${rs.arbitration_claims} утв. · второй поиск ${rs.recheck_unclear}`
+    + `, утверждений у автора до ${rs.max_claims}, проверка ${rs.arbitration_claims} утв., второй поиск ${rs.recheck_unclear}`
     + (budgetManual && Number($("budget").value) !== d.budget
-      ? ` · бюджет — ваш: $${$("budget").value} (профиль предлагает $${d.budget})`
-      : ` · бюджет $${$("budget").value}`)
+      ? `. Бюджет ваш: $${$("budget").value} (профиль предлагает $${d.budget})`
+      : `, бюджет $${$("budget").value}`)
     + `. Правила «известно» не ослабляются.`
     + (lower.length ? ` Ниже ваших настроек: ${lower.join("; ")}.` : "");
   renderResearchTuned(); formChanged();

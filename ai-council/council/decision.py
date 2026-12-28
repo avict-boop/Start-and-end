@@ -432,7 +432,7 @@ def _dossier(d: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "dossier", "status": "list", "title": TITLE["list"], "leader": [],
             "head": f"Подходят {fit} · под вопросом {maybe} · не подходят {unfit}", "covers": [], "reasons": [],
             "rows": [], "changes": changes[:8], "conditions": False,
-            "scope": "в вашем списке" if sel.get("start") == "check" else "среди найденных — лучших выберут «Дебаты»",
+            "scope": "в вашем списке" if sel.get("start") == "check" else "среди найденных; лучших выберет обсуждение",
             "evidence": {"objects": fit + maybe + unfit}, "coverage": cov}
 
 
